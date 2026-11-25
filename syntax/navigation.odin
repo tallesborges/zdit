@@ -1,0 +1,557 @@
+// Names in one file for gd (go to declaration) and gr (list uses): two Tree-sitter
+// queries over one parse. Not a language server: names match by text, and scopes are
+// syntax nodes, so this is a good guess, not name resolution.
+//
+// The declarations of the Cmd-R list (the @name of the symbols query) count as
+// declarations for the whole file (impl blocks excepted). The navigation query
+// (`navigation` in syntax/languages.manifest, syntax/queries/<lang>-navigation.scm)
+// adds the rest with these captures:
+//   @local[.var]       a name declared for the rest of its innermost @scope; wins over
+//                      a Cmd-R declaration of the same node (a function in a function)
+//   @after             with @local: the local is visible from the end of this node
+//                      (`let x = x + 1` uses the outer x on the right)
+//   @definition[.var]  a name declared for the whole file that Cmd-R does not list
+//   @member            a field or variant, reached through @reference.member uses only;
+//                      right after `=` it is a value, so a use (Odin `A = LIMIT`)
+//   @scope             a node that limits @local names (block, function, ...)
+//   @reference[.var]   a name that may be a use; declaration names are dropped
+//   @reference.member  a name that is never a local: after `.`, a path segment
+//                      (a::b), or a struct literal key
+// `.var` is the only namespace: Bash variables, apart from functions and commands.
+// Predicates: #match? and #not-match? (regular expressions on a capture's text); others
+// are ignored.
+// Comments and strings are skipped because the grammars have no name nodes in them.
+package syntax
+
+import "base:runtime"
+import "core:slice"
+import "core:strings"
+import "core:text/regex"
+
+// In order of strength: when one node has two captures, the first one here wins.
+Nav_Decl :: enum u8 {
+	None, // a use
+	Local,
+	Global, // in the Cmd-R list
+	Member,
+	Definition,
+}
+
+Nav_Name :: struct {
+	start, end: u32,
+	decl:       Nav_Decl,
+	member:     bool, // a use that is never a local (@reference.member)
+	ns:         u8, // 0, or 1 for `.var`
+	sym:        Symbol_Kind, // for Global: the Cmd-R kind
+	scope:      i32, // innermost @scope that holds the name, or -1
+	vis:        u32, // Local: visible from here (start, or the end of its @after node)
+}
+
+Nav_Index :: struct {
+	names:  []Nav_Name, // sorted by start; one per range
+	scopes: [][2]u32, // start, end
+}
+
+@(private)
+Nav_Role :: enum u8 {
+	None,
+	Local,
+	Definition,
+	Member,
+	Scope,
+	After,
+	Reference,
+	Reference_Member,
+}
+
+@(private)
+Nav_Lang :: struct {
+	loaded: bool,
+	query:  ^TS_Query,
+	roles:  []Nav_Role, // by capture id
+	ns:     []u8, // by capture id
+	preds:  [][]Nav_Pred, // by pattern
+}
+
+@(private)
+Nav_Pred :: struct {
+	capture: u32,
+	re:      regex.Regular_Expression,
+	negate:  bool,
+}
+
+// Whether gd and gr support `lang`.
+navigation_supported :: proc(lang: Language) -> bool {
+	return len(LANGS[lang].navigation) > 0 && symbols_supported(lang)
+}
+
+@(private)
+nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
+	nl := &ctx.nav[lang]
+	if nl.loaded {
+		return nl if nl.query != nil else nil
+	}
+	nl.loaded = true
+	src := LANGS[lang].navigation
+	if len(src) == 0 || LANGS[lang].language == nil {
+		return nil
+	}
+	err_off: u32
+	err_type: TS_Query_Error
+	nl.query = ts_query_new(LANGS[lang].language(), raw_data(src), u32(len(src)), &err_off, &err_type)
+	if nl.query == nil {
+		return nil
+	}
+	n := ts_query_capture_count(nl.query)
+	nl.roles = make([]Nav_Role, n)
+	nl.ns = make([]u8, n)
+	for id in 0 ..< n {
+		name := capture_name(nl.query, id)
+		ns := u8(0)
+		if strings.has_suffix(name, ".var") {
+			ns = 1
+			name = name[:len(name) - len(".var")]
+		}
+		nl.ns[id] = ns
+		switch name {
+		case "local":
+			nl.roles[id] = .Local
+		case "definition":
+			nl.roles[id] = .Definition
+		case "member":
+			nl.roles[id] = .Member
+		case "scope":
+			nl.roles[id] = .Scope
+		case "after":
+			nl.roles[id] = .After
+		case "reference":
+			nl.roles[id] = .Reference
+		case "reference.member":
+			nl.roles[id] = .Reference_Member
+		}
+	}
+	nl.preds = make([][]Nav_Pred, ts_query_pattern_count(nl.query))
+	for pi in 0 ..< u32(len(nl.preds)) {
+		count: u32
+		steps := ts_query_predicates_for_pattern(nl.query, pi, &count)
+		list: [dynamic]Nav_Pred
+		start := u32(0)
+		for k in 0 ..< count {
+			if steps[k].type != .Done {
+				continue
+			}
+			st := steps[start:k]
+			start = k + 1
+			if len(st) != 3 || st[0].type != .String || st[1].type != .Capture || st[2].type != .String {
+				continue
+			}
+			op := query_string(nl.query, st[0].value_id)
+			if op != "match?" && op != "not-match?" {
+				continue
+			}
+			if re, err := regex.create(query_string(nl.query, st[2].value_id)); err == nil {
+				append(&list, Nav_Pred{st[1].value_id, re, op == "not-match?"})
+			}
+		}
+		nl.preds[pi] = list[:]
+	}
+	return nl
+}
+
+@(private)
+nav_preds_pass :: proc(nl: ^Nav_Lang, m: ^TS_Query_Match, text: []u8) -> bool {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // regex.match allocates per call
+	for p in nl.preds[m.pattern_index] {
+		node, found := capture_node(m, p.capture)
+		if !found {
+			continue
+		}
+		_, ok := regex.match(p.re, node_text(text, node), context.temp_allocator, context.temp_allocator)
+		if ok == p.negate {
+			return false
+		}
+	}
+	return true
+}
+
+nav_index_destroy :: proc(idx: ^Nav_Index, allocator := context.allocator) {
+	delete(idx.names, allocator)
+	delete(idx.scopes, allocator)
+	idx^ = {}
+}
+
+// Parses `text` once and collects its names and scopes. ok is false for languages
+// without a navigation query, inputs over MAX_BYTES, and setup failures.
+navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator := context.allocator) -> (idx: Nav_Index, ok: bool) {
+	if len(text) > MAX_BYTES || !navigation_supported(lang) {
+		return {}, false
+	}
+	sl := symbol_lang(ctx, lang)
+	nl := nav_lang(ctx, lang)
+	if sl == nil || nl == nil {
+		return {}, false
+	}
+	if len(text) == 0 {
+		return {make([]Nav_Name, 0, allocator), make([][2]u32, 0, allocator)}, true
+	}
+	tree := symbol_parse(sl, text)
+	if tree == nil {
+		return {}, false
+	}
+	defer ts_tree_delete(tree)
+
+	raw := make([dynamic]Nav_Name, context.temp_allocator)
+	scopes := make([dynamic][2]u32, context.temp_allocator)
+	for s in collect_symbols(ctx, sl, tree, text, lang, context.temp_allocator) {
+		if s.kind != .Impl && s.kind != .Heading {
+			append(&raw, Nav_Name{start = s.name_start, end = s.name_end, decl = .Global, sym = s.kind, scope = -1})
+		}
+	}
+	ts_query_cursor_set_byte_range(ctx.cursor, 0, u32(len(text)))
+	ts_query_cursor_exec(ctx.cursor, nl.query, ts_tree_root_node(tree))
+	m: TS_Query_Match
+	for ts_query_cursor_next_match(ctx.cursor, &m) {
+		if len(nl.preds[m.pattern_index]) > 0 && !nav_preds_pass(nl, &m, text) {
+			continue
+		}
+		after := u32(0)
+		for i in 0 ..< int(m.capture_count) {
+			if nl.roles[m.captures[i].index] == .After {
+				after = ts_node_end_byte(m.captures[i].node)
+			}
+		}
+		for i in 0 ..< int(m.capture_count) {
+			c := m.captures[i]
+			a, b := ts_node_start_byte(c.node), ts_node_end_byte(c.node)
+			n := Nav_Name{start = a, end = b, ns = nl.ns[c.index], scope = -1, vis = a}
+			switch nl.roles[c.index] {
+			case .None, .After:
+				continue
+			case .Scope:
+				append(&scopes, [2]u32{a, b})
+				continue
+			case .Local:
+				n.decl = .Local
+				n.vis = max(a, after)
+			case .Definition:
+				n.decl = .Definition
+			case .Member:
+				n.decl = .Member
+				if after_equals(text, a) {
+					n.decl = .None // a value: A = LIMIT
+				}
+			case .Reference:
+			case .Reference_Member:
+				n.member = true
+			}
+			if b > a && !(b - a == 1 && text[a] == '_') {
+				append(&raw, n)
+			}
+		}
+	}
+	slice.sort_by(raw[:], proc(x, y: Nav_Name) -> bool {
+		if x.start != y.start {
+			return x.start < y.start
+		}
+		return x.end < y.end
+	})
+	// One name per range: a declaration wins over a use (in Nav_Decl order), and the
+	// declaration's namespace is kept.
+	names := make([dynamic]Nav_Name, 0, len(raw), allocator)
+	for n in raw {
+		if len(names) > 0 {
+			last := &names[len(names) - 1]
+			if last.start == n.start && last.end == n.end {
+				last.member |= n.member
+				if n.decl != .None && (last.decl == .None || n.decl < last.decl) {
+					last.decl, last.ns, last.sym, last.vis = n.decl, n.ns, n.sym, n.vis
+				}
+				continue
+			}
+		}
+		append(&names, n)
+	}
+	// Innermost scope of each name: scopes nest, so a stack sweep over sorted starts.
+	slice.sort_by(scopes[:], proc(x, y: [2]u32) -> bool {
+		if x[0] != y[0] {
+			return x[0] < y[0]
+		}
+		return x[1] > y[1]
+	})
+	out_scopes := make([][2]u32, len(scopes), allocator)
+	copy(out_scopes, scopes[:])
+	stack := make([dynamic]i32, context.temp_allocator)
+	next := 0
+	for &n in names {
+		for next < len(out_scopes) && out_scopes[next][0] <= n.start {
+			for len(stack) > 0 && out_scopes[stack[len(stack) - 1]][1] <= out_scopes[next][0] {
+				pop(&stack)
+			}
+			append(&stack, i32(next))
+			next += 1
+		}
+		for len(stack) > 0 && out_scopes[stack[len(stack) - 1]][1] <= n.start {
+			pop(&stack)
+		}
+		if len(stack) > 0 {
+			n.scope = stack[len(stack) - 1]
+		}
+	}
+	return {names[:], out_scopes}, true
+}
+
+// Whether the text before `pos` (spaces skipped) is a lone `=`.
+@(private)
+after_equals :: proc(text: []u8, pos: u32) -> bool {
+	p := int(pos)
+	for p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t') {
+		p -= 1
+	}
+	if p == 0 || text[p - 1] != '=' {
+		return false
+	}
+	return p < 2 || !strings.contains_rune("=!<>:+-*/%&|^", rune(text[p - 2]))
+}
+
+nav_text :: proc(idx: Nav_Index, text: []u8, i: int) -> string {
+	n := idx.names[i]
+	return string(text[n.start:n.end])
+}
+
+// The name under `pos`; else, like Vim's gd, the first name after it on the same line.
+// -1 when there is none.
+nav_name_at :: proc(idx: Nav_Index, text: []u8, pos: int) -> int {
+	names := idx.names
+	// The last name that starts at or before `pos`.
+	lo, hi := 0, len(names)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if int(names[mid].start) <= pos {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo > 0 && pos < int(names[lo - 1].end) {
+		return lo - 1
+	}
+	if lo < len(names) {
+		line_end := pos
+		for line_end < len(text) && text[line_end] != '\n' {
+			line_end += 1
+		}
+		if int(names[lo].start) < line_end {
+			return lo
+		}
+	}
+	return -1
+}
+
+// Names with the same text and namespace as `i`, in file order (temp allocator).
+@(private)
+same_names :: proc(idx: Nav_Index, text: []u8, i: int) -> []int {
+	out := make([dynamic]int, context.temp_allocator)
+	for _, j in idx.names {
+		if same_name(idx, text, i, j) {
+			append(&out, j)
+		}
+	}
+	return out[:]
+}
+
+@(private)
+same_name :: proc(idx: Nav_Index, text: []u8, i, j: int) -> bool {
+	a, b := idx.names[i], idx.names[j]
+	return a.ns == b.ns && a.end - a.start == b.end - b.start && string(text[a.start:a.end]) == string(text[b.start:b.end])
+}
+
+// For each name in `same` (same text, file order): the @local it refers to, or -1.
+// One pass: a local becomes visible at its `vis` offset, inside its scope; a use refers
+// to the visible one in the innermost scope, then the latest. Member uses never refer
+// to a local; declarations map to themselves when they are locals.
+@(private)
+resolve_locals :: proc(idx: Nav_Index, same: []int) -> []int {
+	Event :: struct {
+		pos:   u32,
+		local: bool, // a local becoming visible (before a use at the same offset)
+		k:     int, // index into `same`
+	}
+	events := make([dynamic]Event, 0, len(same), context.temp_allocator)
+	any_local := false
+	for j, k in same {
+		n := idx.names[j]
+		if n.decl == .Local {
+			append(&events, Event{n.vis, true, k})
+			any_local = true
+		}
+		if n.decl == .None {
+			append(&events, Event{n.start, false, k})
+		}
+	}
+	out := make([]int, len(same), context.temp_allocator)
+	for &o, k in out {
+		o = same[k] if idx.names[same[k]].decl == .Local else -1
+	}
+	if !any_local {
+		return out
+	}
+	slice.sort_by(events[:], proc(a, b: Event) -> bool {
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return a.local && !b.local
+	})
+	// Visible locals, outer scopes first; a scope ends before the scopes around it.
+	stack := make([dynamic]int, context.temp_allocator) // indices into idx.names
+	scope_end :: proc(idx: Nav_Index, l: int) -> u32 {
+		s := idx.names[l].scope
+		return max(u32) if s < 0 else idx.scopes[s][1]
+	}
+	for e in events {
+		for len(stack) > 0 && scope_end(idx, stack[len(stack) - 1]) <= e.pos {
+			pop(&stack)
+		}
+		j := same[e.k]
+		if e.local {
+			append(&stack, j)
+			continue
+		}
+		if idx.names[j].member {
+			continue
+		}
+		// The innermost scope that holds the use: scopes nest, so the deepest is the one
+		// that starts last; among locals of one scope, the latest.
+		best := -1
+		best_scope := u32(0)
+		for t := len(stack) - 1; t >= 0; t -= 1 {
+			l := stack[t]
+			s := idx.names[l].scope
+			ss, se := u32(0), max(u32)
+			if s >= 0 {
+				ss, se = idx.scopes[s][0], idx.scopes[s][1]
+			}
+			if e.pos < ss || e.pos >= se {
+				continue
+			}
+			if best < 0 || ss > best_scope {
+				best, best_scope = l, ss
+			}
+		}
+		out[e.k] = best
+	}
+	return out
+}
+
+// The local declaration that the use at `i` refers to, or -1.
+nav_visible_local :: proc(idx: Nav_Index, text: []u8, i: int) -> int {
+	same := same_names(idx, text, i)
+	res := resolve_locals(idx, same)
+	for j, k in same {
+		if j == i {
+			return res[k]
+		}
+	}
+	return -1
+}
+
+Nav_Goto :: enum u8 {
+	On_Declaration, // `i` is a declaration name
+	Found, // one declaration: out[0]
+	Choices, // several declarations with that name
+	Out_Of_Scope, // only local declarations whose scope does not hold `i`
+	Not_Found,
+}
+
+// Declarations for the name at `i`, in file order (see Nav_Goto). A plain use looks
+// for a visible local, then file-level declarations; a member use (p.x, a::b) for
+// fields, variants, and file-level declarations other than variables (methods, types,
+// constants), never locals.
+nav_declarations :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> Nav_Goto {
+	clear(out)
+	n := idx.names[i]
+	if n.decl != .None {
+		append(out, i)
+		return .On_Declaration
+	}
+	same := same_names(idx, text, i)
+	if !n.member {
+		res := resolve_locals(idx, same)
+		for j, k in same {
+			if j == i && res[k] >= 0 {
+				append(out, res[k])
+				return .Found
+			}
+		}
+	}
+	for j in same {
+		#partial switch idx.names[j].decl {
+		case .Global:
+			// p.x is a field or a method, never a file-level variable.
+			if !n.member || idx.names[j].sym != .Variable {
+				append(out, j)
+			}
+		case .Member:
+			if n.member {
+				append(out, j)
+			}
+		case .Definition:
+			if !n.member {
+				append(out, j)
+			}
+		}
+	}
+	switch len(out) {
+	case 1:
+		return .Found
+	case 0:
+	case:
+		return .Choices
+	}
+	if n.member {
+		return .Not_Found // p.x, a::b: a local named x is not it
+	}
+	for j in same {
+		if idx.names[j].decl == .Local {
+			append(out, j)
+		}
+	}
+	return .Out_Of_Scope if len(out) > 0 else .Not_Found
+}
+
+// Uses of the name at `i`, in file order, declaration names left out. A local and its
+// uses go together: when `i` is (or refers to) a local, only the uses that refer to it
+// are listed. Otherwise the plain uses that no local shadows; member uses (p.x) when
+// `i` is a field or a member use; and both for a file-level declaration with no field
+// of that name (methods called as p.m(), items as a::m). Returns the local the list is
+// limited to, or -1.
+nav_uses :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> (local: int) {
+	clear(out)
+	n := idx.names[i]
+	same := same_names(idx, text, i)
+	res := resolve_locals(idx, same)
+	local = -1
+	for j, k in same {
+		if j == i {
+			local = res[k]
+		}
+	}
+	has_member := false
+	for j in same {
+		if idx.names[j].decl == .Member {
+			has_member = true
+		}
+	}
+	member_side := n.decl == .Member || (n.decl == .None && n.member)
+	plain := local >= 0 || !member_side
+	members := local < 0 && (member_side || !has_member)
+	for j, k in same {
+		u := idx.names[j]
+		if u.decl != .None {
+			continue
+		}
+		if u.member ? members : (plain && res[k] == local) {
+			append(out, j)
+		}
+	}
+	return
+}

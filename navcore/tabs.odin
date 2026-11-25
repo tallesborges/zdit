@@ -1,0 +1,138 @@
+package navcore
+
+import "core:strings"
+
+// File tabs: one tab per open file, in app.tabs. The active tab is the one showing
+// app.doc. Every way of showing a file (tree, picker, search, changes, jumps) goes
+// through switch_doc, which adds the file's tab or focuses the one it already has.
+// Each document keeps its own view (doc.last), so a tab comes back where it was left.
+// Switching tabs is not a jump: Ctrl-O / Ctrl-I history is separate.
+
+// Index of `d` in app.tabs, or -1.
+tab_index :: proc(app: ^App, d: ^Document) -> int {
+	if d == nil {
+		return -1
+	}
+	for t, i in app.tabs {
+		if t == d {
+			return i
+		}
+	}
+	return -1
+}
+
+// Adds a tab for `d` right of the active tab, unless it has one. Called by switch_doc
+// before app.doc changes.
+@(private)
+tab_add :: proc(app: ^App, d: ^Document) {
+	if tab_index(app, d) >= 0 {
+		return
+	}
+	at := tab_index(app, app.doc)
+	inject_at(&app.tabs, at + 1 if at >= 0 else len(app.tabs), d)
+}
+
+// Shows the tab at `delta` from the active one, wrapping around (Cmd-Shift-] / [).
+tab_cycle :: proc(app: ^App, delta: int) {
+	n := len(app.tabs)
+	if n == 0 {
+		set_message(app, "no open tabs")
+		return
+	}
+	cur := tab_index(app, app.doc)
+	if n == 1 && cur == 0 {
+		set_message(app, "only one tab")
+		return
+	}
+	i := ((max(cur, 0) + delta) % n + n) % n
+	tab_show(app, app.tabs[i])
+}
+
+// Shows the tab of `d` with the view it was left in. Not a jump.
+tab_show :: proc(app: ^App, d: ^Document) {
+	d := d
+	if d.stale {
+		d = reload_doc(app, d)
+	}
+	if d != app.doc {
+		switch_doc(app, d, d.last if d.has_last else View_State{})
+		ensure_visible(app, false)
+		highlight_prioritize(&app.hl, d)
+	}
+	app.message = ""
+	if app.mode != .Tree {
+		app.mode = .Normal
+	}
+}
+
+// Cmd-W (when no panel is open): closes the active tab and shows the tab used before
+// it (Zed: tabs.activate_on_close = "history"). Closing the last tab keeps the window
+// and focuses the folder tree. Returns false in single-file mode (no folder), where
+// the caller closes the window.
+tab_close :: proc(app: ^App) -> bool {
+	if !app.has_files {
+		return false
+	}
+	i := tab_index(app, app.doc)
+	if i < 0 {
+		set_message(app, "no tab to close: Cmd-Q quits")
+		return true
+	}
+	d := app.doc
+	d.last = app.view
+	d.has_last = true
+	ordered_remove(&app.tabs, i)
+	visual_cancel(app)
+	if len(app.tabs) == 0 {
+		app.doc = nil
+		app.view = {}
+		app.tree_shown = true
+		app.mode = .Tree
+		set_message(app, "closed %s", d.path)
+		return true
+	}
+	next := app.tabs[min(i, len(app.tabs) - 1)]
+	for p in app.mru {
+		if p == d.path {
+			continue
+		}
+		if dd, ok := app.docs[p]; ok && tab_index(app, dd) >= 0 {
+			next = dd
+			break
+		}
+	}
+	// Show the next tab without saving the closed one's view again.
+	app.doc = nil
+	tab_show(app, next)
+	set_message(app, "closed %s", d.path)
+	return true
+}
+
+// Called by reload_doc when `old` is replaced by `new`.
+@(private)
+tab_remap :: proc(app: ^App, old, new: ^Document) {
+	for &t in app.tabs {
+		if t == old {
+			t = new
+		}
+	}
+}
+
+// Label for a tab: the file name, plus its parent folder when another tab has the
+// same file name.
+tab_label :: proc(app: ^App, d: ^Document, allocator := context.temp_allocator) -> string {
+	name := d.path[strings.last_index_byte(d.path, '/') + 1:]
+	for t in app.tabs {
+		if t == d {
+			continue
+		}
+		if t.path[strings.last_index_byte(t.path, '/') + 1:] == name {
+			parent := d.path[:max(strings.last_index_byte(d.path, '/'), 0)]
+			if len(parent) == 0 {
+				return name
+			}
+			return strings.concatenate({parent[strings.last_index_byte(parent, '/') + 1:], "/", name}, allocator)
+		}
+	}
+	return name
+}

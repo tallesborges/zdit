@@ -1,0 +1,19 @@
+# Größe: a comment with UTF-8
+title = "demo"
+version = 3
+ratio = 0.5
+enabled = true
+when = 1979-05-27T07:32:00Z
+
+[package]
+name = "demo"
+"quoted key" = 'literal'
+dotted.key = "x"
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+
+[[bin]]
+name = "tool"
+inline = { a = 1, b = "two" }

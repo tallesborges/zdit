@@ -1,0 +1,141 @@
+# Languages zdit highlights, and the pinned Tree-sitter sources they are built from.
+# tools/genlang reads this file and writes syntax/languages_gen.odin (the Language enum,
+# the grammar table, and file-name rules) and build/grammars.txt (what tools/deps.sh
+# fetches and build.sh compiles into build/libzdit_ts.a). Nothing is fetched at run
+# time: the grammars and queries are compiled into the zdit binary.
+#
+# Adding a language:
+#   1. Add a `language` block. Pin `repo` to a full commit (a tag alone is not enough).
+#      The grammar's src/ must have parser.c and may have scanner.c (scanner.cc, C++,
+#      is not supported). Its ABI (LANGUAGE_VERSION in parser.c) must be 13 to 15.
+#   2. Point `highlights` at the repo's highlights.scm and set `precedence`: `first`
+#      when the query puts specific patterns before general ones (tree-sitter-highlight
+#      style), `last` when general patterns come first (Neovim style).
+#   3. Optional: `symbols` (a local query for Cmd-R, see syntax/queries/), `navigation`
+#      (a local query for gd / gr; needs `symbols`, see syntax/navigation.odin), `fences`
+#      (Markdown code fence names), `files` (exact file names), `shebangs` (interpreter
+#      names, used only for files without an extension), `extra_highlights` (local
+#      patterns appended to the upstream query, when it misses something; with
+#      `precedence last` they win over upstream patterns on the same node).
+#   4. ./build.sh test, then add a sample to syntax/testdata/ and a test that checks a
+#      few tokens (see syntax/syntax_test.odin).
+#
+# Keys (one per line, values separated by spaces):
+#   repo        <git url> <commit> [tag]    required
+#   grammar     <folder in the repo with src/>          default: the repo root
+#   include     <folder in the repo>... extra include folders for scanner.c
+#   symbol      <C function>                default: tree_sitter_<name>
+#   highlights  <path in the repo>          required unless `internal`
+#   extra_highlights <path from the project root>      optional
+#   precedence  first | last                required unless `internal`
+#   extensions, files, fences, shebangs: lowercase names, optional
+#   symbols     <path from the project root>                optional
+#   navigation  <path from the project root>                optional, needs symbols
+#   internal                                not selected by file name (Markdown inline)
+
+runtime tree-sitter https://github.com/tree-sitter/tree-sitter.git 7f534862c3ec939c3a6ee147f7600ef5c1bf900f v0.26.9
+
+language odin
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-odin.git d2ca8efb4487e156a60d5bd6db2598b872629403
+	highlights  queries/highlights.scm
+	precedence  last
+	extensions  odin
+	fences      odin
+	symbols     syntax/queries/odin-symbols.scm
+	navigation  syntax/queries/odin-navigation.scm
+
+language rust
+	repo        https://github.com/tree-sitter/tree-sitter-rust.git 77a3747266f4d621d0757825e6b11edcbf991ca5
+	highlights  queries/highlights.scm
+	precedence  last
+	extensions  rs
+	fences      rust rs
+	symbols     syntax/queries/rust-symbols.scm
+	navigation  syntax/queries/rust-navigation.scm
+
+language go
+	repo        https://github.com/tree-sitter/tree-sitter-go.git 2346a3ab1bb3857b48b29d779a1ef9799a248cd7
+	highlights  queries/highlights.scm
+	precedence  first
+	extensions  go
+	fences      go golang
+	symbols     syntax/queries/go-symbols.scm
+	navigation  syntax/queries/go-navigation.scm
+
+# Markdown is two grammars from one repo: blocks, and the inline text inside them.
+# highlight.odin runs the inline grammar and fenced code as extra layers.
+language markdown
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-markdown.git 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
+	grammar     tree-sitter-markdown
+	include     common
+	highlights  tree-sitter-markdown/queries/highlights.scm
+	precedence  last
+	extensions  md markdown
+	fences      markdown md
+	symbols     syntax/queries/markdown-symbols.scm
+
+language markdown_inline
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-markdown.git 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
+	grammar     tree-sitter-markdown-inline
+	include     common
+	highlights  tree-sitter-markdown-inline/queries/highlights.scm
+	precedence  last
+	internal
+
+# Bash. POSIX sh files (.sh, #!/bin/sh) use the same grammar: sh is close to a subset
+# of Bash, so most sh scripts parse well, but sh is not Bash. zsh, ksh, and fish are
+# not mapped: their syntax differs.
+language bash
+	repo        https://github.com/tree-sitter/tree-sitter-bash.git a06c2e4415e9bc0346c6b86d401879ffb44058f7 v0.25.1
+	highlights  queries/highlights.scm
+	precedence  first
+	extensions  sh bash
+	files       .bashrc .bash_profile .bash_login .bash_logout .bash_aliases .profile
+	shebangs    bash sh
+	fences      bash sh shell shell-script
+	symbols     syntax/queries/bash-symbols.scm
+	navigation  syntax/queries/bash-navigation.scm
+
+# JSON. The grammar accepts // comments, but JSON with comments or trailing commas
+# (.jsonc, JSON5) is not mapped. Keys use @string.special.key, colored as properties.
+language json
+	repo        https://github.com/tree-sitter/tree-sitter-json.git ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24 v0.24.8
+	highlights  queries/highlights.scm
+	precedence  first
+	extensions  json
+	fences      json
+
+# go.mod only: other .mod files are not Go modules. The upstream query colors keywords,
+# versions, and comments; module paths stay plain.
+language go_mod
+	repo        https://github.com/camdencheek/tree-sitter-go-mod.git 3b01edce2b9ea6766ca19328d1850e456fde3103 v1.1.0
+	symbol      tree_sitter_gomod
+	highlights  queries/highlights.scm
+	precedence  first
+	files       go.mod
+	fences      gomod go.mod
+
+# TOML, and Cargo.lock (TOML too). Other .lock files are not TOML by rule, so they are
+# not mapped. The extra patterns tell table headers (types) from keys (properties).
+language toml
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-toml.git 64b56832c2cffe41758f28e05c756a3a98d16f41 v0.7.0
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/toml-highlights.scm
+	precedence  last
+	extensions  toml
+	files       cargo.lock
+	fences      toml
+
+# Just (justfile). Recipe bodies are shell (or another language set by `set shell` or a
+# #! line); zdit does not highlight them as such: only {{ }} interpolations inside are
+# colored. The extra patterns color variable names, which the upstream query leaves
+# as @variable (plain in zdit).
+language just
+	repo        https://github.com/casey/tree-sitter-just.git 5685543a6e64f66335e25518c9ae8ffa1dae3d01 v0.2.0
+	highlights  queries/just/highlights.scm
+	extra_highlights syntax/queries/just-highlights.scm
+	precedence  last
+	extensions  just
+	files       justfile .justfile
+	fences      just justfile
+	symbols     syntax/queries/just-symbols.scm

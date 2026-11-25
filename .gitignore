@@ -1,0 +1,4 @@
+build/
+*.png
+third_party/
+syntax/languages_gen.odin

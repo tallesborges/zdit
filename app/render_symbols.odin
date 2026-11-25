@@ -1,0 +1,148 @@
+package main
+
+import "base:runtime"
+import "core:fmt"
+import "core:unicode/utf8"
+
+import nav "../navcore"
+import "../syntax"
+
+// Secondary text in the panel (scope, line numbers, placeholder): the comment gray,
+// which reads better on the panel than C_DIM (4.0:1 against 2.5:1).
+SYM_MUTED :: Color{127, 132, 142, 255}
+
+// Kind tag colors, from the syntax palette: what the name is colored as in the code.
+sym_kind_color :: proc(k: syntax.Symbol_Kind) -> Color {
+	switch k {
+	case .Function, .Method:
+		return KIND_COLOR[.Function]
+	case .Struct, .Enum, .Union, .Interface, .Trait, .Type, .Impl:
+		return KIND_COLOR[.Type]
+	case .Constant:
+		return KIND_COLOR[.Constant]
+	case .Variable:
+		return KIND_COLOR[.Attribute]
+	case .Macro:
+		return KIND_COLOR[.Keyword]
+	case .Module:
+		return KIND_COLOR[.Namespace]
+	case .Heading:
+		return KIND_COLOR[.Heading]
+	}
+	return C_FG
+}
+
+// The same color halfway to white: readable on the selection (palette colors on C_SELECT
+// fall to 2.2-3.5:1; lifted, all are 4.6:1 or more).
+on_select :: proc(c: Color) -> Color {
+	return {u8((int(c.r) + 255) / 2), u8((int(c.g) + 255) / 2), u8((int(c.b) + 255) / 2), 255}
+}
+
+// Cells for the kind tag column ("struct", "method": 6, then two spaces).
+@(private = "file")
+SYM_TAG_CELLS :: 8
+
+// Symbol list panel (Cmd-R): query line, then one row per symbol: the kind tag in its
+// syntax color, the scope muted, the name (matched letters marked as in project search),
+// and the line number on the right.
+build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	gc := &r.gc
+	s := &app.symbols
+	px, py, pw, ph := l.panel[0], l.panel[1], l.panel[2], l.panel[3]
+	push_rect(r, px - 2, py - 2, pw + 4, ph + 4, C_BORDER)
+	push_rect(r, px, py, pw, ph, C_PANEL)
+	x := px + gc.cell_w
+	max_cells := (pw - 2 * gc.cell_w) / gc.cell_w
+
+	n := push_str(r, "@ ", x, py, C_ACCENT)
+	n += push_str(r, string(s.query[:]), x + n * gc.cell_w, py, C_FG)
+	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	if len(s.query) == 0 {
+		n += 1 + push_str(r, "go to a symbol in this file: type its name", x + (n + 1) * gc.cell_w, py, SYM_MUTED)
+	}
+
+	info: string
+	color := SYM_MUTED
+	res := s.result
+	ready := nav.symbols_ready(app)
+	switch {
+	case !ready:
+		info = "reading symbols…"
+	case !res.ok && !syntax.symbols_supported(res.lang):
+		info = nav.SYMBOLS_UNSUPPORTED
+	case !res.ok:
+		info = "cannot parse this file"
+		color = C_ERROR
+	case len(res.entries) == 0:
+		info = "no symbols in this file"
+	case len(s.query) > 0 && len(s.matches) == 0:
+		info = "no matching symbol"
+	case:
+		info = fmt.tprintf("%d/%d symbols", len(s.matches), len(res.entries))
+	}
+	info_n := utf8.rune_count(info)
+	if info_n < max_cells - n - 2 {
+		push_str(r, info, px + pw - (info_n + 1) * gc.cell_w, py, color)
+	}
+	push_rect(r, px, py + gc.line_h, pw, max(1, gc.cell_w / 8), C_BORDER)
+	if !ready {
+		return
+	}
+
+	query := string(s.query[:])
+	positions: [256]int
+	use_pos := len(query) > 0 && len(query) <= len(positions)
+	end := min(s.scroll + app.picker_rows, len(s.matches))
+	for i in s.scroll ..< end {
+		e := res.entries[s.matches[i].index]
+		ry := py + (i - s.scroll + 1) * gc.line_h + gc.line_h / 8
+		selected := i == s.sel
+		if selected {
+			push_rect(r, px, ry, pw, gc.line_h, C_SELECT)
+		}
+		muted := on_select(SYM_MUTED) if selected else SYM_MUTED
+		kind := sym_kind_color(e.kind)
+		push_str(r, nav.symbol_kind_tag(e), x, ry, on_select(kind) if selected else kind)
+		cell := SYM_TAG_CELLS
+		// Unfiltered, the list keeps the file's nesting; filtered, it is flat.
+		if len(query) == 0 {
+			cell += min(e.depth, 8) * 2
+		}
+		num := fmt.tprintf("%d", e.line + 1)
+		avail := max_cells - cell - len(num) - 2
+		npos := 0
+		if use_pos {
+			if _, ok := nav.fuzzy_match(e.label, e.lower, e.base, query, nav.ascii_lower(query, context.temp_allocator), positions[:len(query)]); ok {
+				npos = len(query)
+			}
+		}
+		k := 0
+		col := 0
+		for ch, b in e.label {
+			if col >= avail {
+				break
+			}
+			for k < npos && positions[k] < b {
+				k += 1
+			}
+			cx := x + (cell + col) * gc.cell_w
+			c := muted if b < e.scope else C_FG
+			if k < npos && positions[k] == b {
+				// Inset, so matches in the same column of adjacent rows stay apart.
+				inset := max(1, gc.line_h / 10)
+				push_rect(r, cx, ry + inset, gc.cell_w, gc.line_h - 2 * inset, C_MATCH)
+				c = C_ACCENT
+			}
+			if col == avail - 1 && b + utf8.rune_size(ch) < len(e.label) {
+				push_rune(r, '…', cx, ry, muted)
+				break
+			}
+			if ch != ' ' {
+				push_rune(r, ch, cx, ry, c)
+			}
+			col += 1
+		}
+		push_str(r, num, px + pw - (len(num) + 1) * gc.cell_w, ry, muted)
+	}
+}

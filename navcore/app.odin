@@ -1,0 +1,980 @@
+package navcore
+
+import "core:fmt"
+import "core:strings"
+import "core:time"
+import "core:unicode/utf8"
+
+Mode :: enum {
+	Normal, // the code view has focus
+	Picker,
+	Search,
+	Tree, // the folder sidebar has focus
+	Grep, // project-wide search panel
+	Changes, // Git changes panel
+	Symbols, // symbols in the current file (symbols.odin)
+	Locations, // gd / gr results with several places (navigation.odin)
+}
+
+Key :: enum {
+	Escape,
+	Enter,
+	Backspace,
+	Up,
+	Down,
+	Left,
+	Right,
+	Page_Up,
+	Page_Down,
+	Ctrl_P,
+	Ctrl_N,
+	Ctrl_O,
+	Ctrl_D,
+	Ctrl_U,
+	Toggle_Tree,
+	Grep, // open project-wide search
+	Changes, // open the Git changes view
+	Ctrl_I, // jump forward
+	Tab, // jump forward in the reader
+	Files, // Cmd-P: toggle the file picker
+	Reveal, // Cmd-Shift-E: show the current file in the tree, or go back to the code
+	Symbols, // Cmd-R: symbols in the current file
+	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
+	Prev_Tab, // Cmd-Shift-[: previous file tab
+}
+
+Event :: union {
+	rune,
+	Key,
+}
+
+Jump :: struct {
+	doc:  ^Document,
+	view: View_State,
+}
+
+Picker :: struct {
+	query:      [dynamic]u8,
+	last_query: [dynamic]u8,
+	matches:    [dynamic]Match,
+	scratch:    [dynamic]Match,
+	sel:        int,
+	scroll:     int,
+	filtered:   bool, // matches reflect `snap`
+	snap:       ^Snapshot,
+}
+
+MAX_JUMPS :: 100
+SCROLL_OFF :: 3
+
+App :: struct {
+	root:         string,
+	files:        File_List,
+	docs:         map[string]^Document,
+	mru:          [dynamic]string,
+	doc:          ^Document,
+	view:         View_State,
+	jumps:        [dynamic]Jump,
+	jump_pos:     int, // position in jumps; len(jumps) = at the newest place (shortcuts.odin)
+	mode:         Mode,
+	pending_g:    bool,
+	picker:       Picker,
+	search_input: [dynamic]u8,
+	last_search:  string,
+	search_word:  bool, // last_search came from * or #: match whole words only
+	msg_buf:      [256]u8,
+	message:      string,
+	rows:         int, // visible text rows, set by the UI
+	cols:         int, // visible text columns, set by the UI
+	picker_rows:  int, // visible picker rows, set by the UI
+	snap:         ^Snapshot, // file list shown in the picker and the tree
+	files_done:   bool, // the file list worker finished and its last snapshot is applied
+	has_files:    bool, // a file list was started (folder mode)
+	tree:         Tree,
+	tree_shown:   bool, // the folder sidebar is visible
+	tree_rows:    int, // visible sidebar rows, set by the UI
+	tree_cols:    int, // sidebar width in cells set by dragging its edge; 0: automatic
+	pending_space: bool,
+	picker_return: Mode,
+	hl:           Highlighter,
+	hl_seen:      int, // highlight jobs already reflected on screen
+	watcher:      Watcher,
+	file_watch:   File_Watch,
+	watch_started: bool,
+	rescan:       ^File_List, // a new file list being collected after files were added or removed
+	rescan_again: bool, // more changes arrived while `rescan` ran
+	rescans:      int, // file list refreshes started (for tests and diagnostics)
+	reload_tick:  time.Tick, // when the open file was last replaced or found deleted (diagnostics)
+	rescan_tick:  time.Tick, // when the last file list refresh was applied (diagnostics)
+	ignored_dirs: map[string]bool, // `git check-ignore` results for unlisted folders (owned keys)
+	grep:         Grep,
+	changes:      Changes,
+	symbols:      Symbols, // symbols in the current file (symbols.odin)
+	nav:          Navigation, // gd / gr (navigation.odin)
+	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
+	visual:       Visual, // reader selection (visual.odin)
+	// Puts text on the clipboard; set by the UI. Returns false on failure.
+	copy:         proc(text: string) -> bool,
+}
+
+// Folder mode: lists the files in the background and focuses the folder tree.
+app_init :: proc(app: ^App, root: string) {
+	app_init_viewer(app, root)
+	file_list_start(&app.files, root)
+	app.has_files = true
+	app.tree_shown = true
+	app.mode = .Tree
+}
+
+// State for a single-file viewer: no file list, no tree, no picker.
+app_init_viewer :: proc(app: ^App, root: string) {
+	app.root = root
+	app.rows = 40
+	app.cols = 120
+	app.picker_rows = 15
+}
+
+set_message :: proc(app: ^App, format: string, args: ..any) {
+	app.message = fmt.bprintf(app.msg_buf[:], format, ..args)
+}
+
+// Called once per frame. Returns true when the state changed.
+app_tick :: proc(app: ^App) -> bool {
+	hl_changed := false
+	if n := highlight_done_count(&app.hl); n != app.hl_seen {
+		app.hl_seen = n
+		hl_changed = true
+	}
+	highlight_reap(&app.hl)
+	hl_changed |= grep_poll(app)
+	hl_changed |= watch_tick(app)
+	hl_changed |= apply_fs_changes(app)
+	hl_changed |= finish_rescan(app)
+	hl_changed |= changes_poll(app)
+	hl_changed |= symbols_poll(app)
+	hl_changed |= nav_poll(app)
+	hl_changed |= ignored_poll(app)
+	if app.files_done {
+		return hl_changed
+	}
+	// Read `done` before the snapshot, so a snapshot published just before `done` is not missed.
+	done := file_list_done(&app.files)
+	changed := false
+	if latest := file_list_latest(&app.files); latest != app.snap {
+		app.snap = latest
+		changed = true
+		tree_build(&app.tree, latest)
+		if app.mode == .Picker {
+			refilter(app, keep_selection = true)
+		}
+	}
+	if done {
+		app.files_done = true
+		changed = true
+		if app.snap == nil {
+			set_message(app, "file list: %s", app.files.error)
+		} else if app.files.truncated {
+			set_message(app, "not a Git folder: listed the first %d files only", MAX_WALK_FILES)
+		}
+	}
+	return changed || hl_changed
+}
+
+set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
+	changed := rows != app.rows || cols != app.cols
+	panel_changed := max(picker_rows, 1) != app.picker_rows
+	app.rows = max(rows, 1)
+	app.cols = max(cols, 1)
+	app.picker_rows = max(picker_rows, 1)
+	if changed && app.doc != nil {
+		ensure_visible(app, false)
+	}
+	if panel_changed && app.mode == .Changes {
+		changes_move(app, 0) // keep the selection in the resized panel
+	}
+	if panel_changed && app.mode == .Locations {
+		locations_move(app, 0)
+	}
+	if panel_changed && app.mode == .Symbols {
+		symbols_move(app, 0)
+	}
+}
+
+handle_event :: proc(app: ^App, ev: Event) {
+	defer visual_check(app)
+	if k, ok := ev.(Key); ok {
+		#partial switch k {
+		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
+			// A g or Space typed before a global shortcut must not prefix the next key.
+			app.pending_g = false
+			app.pending_space = false
+		}
+	}
+	if k, ok := ev.(Key); ok && k == .Toggle_Tree {
+		toggle_tree(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Grep {
+		open_grep(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Changes {
+		open_changes(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Symbols {
+		open_symbols(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Files {
+		toggle_picker(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Reveal {
+		reveal_toggle(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && (k == .Next_Tab || k == .Prev_Tab) {
+		// From a panel, switching tabs closes it first, as in Zed.
+		if close_panel(app) && app.mode != .Tree {
+			app.mode = .Normal
+		}
+		tab_cycle(app, 1 if k == .Next_Tab else -1)
+		return
+	}
+	switch app.mode {
+	case .Normal:
+		normal_event(app, ev)
+	case .Picker:
+		picker_event(app, ev)
+	case .Search:
+		search_event(app, ev)
+	case .Tree:
+		tree_event(app, ev)
+	case .Grep:
+		grep_event(app, ev)
+	case .Changes:
+		changes_event(app, ev)
+	case .Symbols:
+		symbols_event(app, ev)
+	case .Locations:
+		locations_event(app, ev)
+	}
+}
+
+// ---------------------------------------------------------------- normal mode
+
+@(private)
+normal_event :: proc(app: ^App, ev: Event) {
+	app.message = ""
+	pending_g := app.pending_g
+	app.pending_g = false
+	pending_space := app.pending_space
+	app.pending_space = false
+	if visual_event(app, ev) {
+		return
+	}
+	switch e in ev {
+	case Key:
+		switch e {
+		case .Ctrl_P:
+			open_picker(app)
+		case .Ctrl_O:
+			jump_back(app)
+		case .Ctrl_I, .Tab:
+			jump_forward(app)
+		case .Ctrl_D:
+			scroll_cursor(app, max(app.rows / 2, 1))
+		case .Ctrl_U:
+			scroll_cursor(app, -max(app.rows / 2, 1))
+		case .Page_Down:
+			scroll_cursor(app, max(app.rows - 2, 1))
+		case .Page_Up:
+			scroll_cursor(app, -max(app.rows - 2, 1))
+		case .Left:
+			normal_event(app, 'h')
+		case .Right:
+			normal_event(app, 'l')
+		case .Up:
+			normal_event(app, 'k')
+		case .Down:
+			normal_event(app, 'j')
+		case .Ctrl_N, .Escape, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Next_Tab, .Prev_Tab:
+		}
+	case rune:
+		if e == '/' && pending_g {
+			open_grep(app) // g / (Zed Vim mode)
+			return
+		}
+		if e == '/' {
+			app.mode = .Search
+			clear(&app.search_input)
+			return
+		}
+		if e == ' ' {
+			app.pending_space = true
+			return
+		}
+		if pending_space && e == 'e' {
+			reveal_in_tree(app)
+			return
+		}
+		if app.doc == nil {
+			return
+		}
+		d := app.doc
+		v := &app.view
+		switch e {
+		case 'h':
+			ls := line_start(d, line_of(d, v.cursor))
+			if v.cursor > ls {
+				v.cursor = prev_cp(d.text, v.cursor)
+			}
+			v.want_col = visual_col(d, v.cursor)
+		case 'l':
+			line := line_of(d, v.cursor)
+			n := next_cp(d.text, v.cursor)
+			if n < line_end(d, line) {
+				v.cursor = n
+			}
+			v.want_col = visual_col(d, v.cursor)
+		case 'j':
+			move_lines(app, 1)
+		case 'k':
+			move_lines(app, -1)
+		case 'w':
+			v.cursor = word_forward(d, v.cursor)
+			v.want_col = visual_col(d, v.cursor)
+		case 'b':
+			v.cursor = word_backward(d, v.cursor)
+			v.want_col = visual_col(d, v.cursor)
+		case '0':
+			v.cursor = line_start(d, line_of(d, v.cursor))
+			v.want_col = 0
+		case '$':
+			v.cursor = last_char(d, line_of(d, v.cursor))
+			v.want_col = max(int)
+			ensure_visible(app, false)
+			return
+		case 'g':
+			if !pending_g {
+				app.pending_g = true
+				return
+			}
+			jump_to(app, first_non_blank(d, 0), false)
+			return
+		case 'd':
+			if pending_g {
+				nav_request(app, .Declaration) // gd
+			}
+			return
+		case 'r':
+			if pending_g {
+				nav_request(app, .Uses) // gr
+			}
+			return
+		case 'G':
+			jump_to(app, first_non_blank(d, line_count(d) - 1), false)
+			return
+		case 'n':
+			search_next(app, true)
+			return
+		case 'N':
+			search_next(app, false)
+			return
+		case '*':
+			search_word_under_cursor(app, true)
+			return
+		case '#':
+			search_word_under_cursor(app, false)
+			return
+		case:
+			return
+		}
+		ensure_visible(app, false)
+	}
+}
+
+@(private)
+move_lines :: proc(app: ^App, delta: int) {
+	d := app.doc
+	line := clamp(line_of(d, app.view.cursor) + delta, 0, line_count(d) - 1)
+	app.view.cursor = offset_at_col(d, line, app.view.want_col)
+}
+
+@(private)
+scroll_cursor :: proc(app: ^App, delta: int) {
+	if app.doc == nil {
+		return
+	}
+	d := app.doc
+	last := line_count(d) - 1
+	app.view.top = clamp(app.view.top + delta, 0, max(0, last - app.rows + 1))
+	move_lines(app, delta)
+	ensure_visible(app, false)
+}
+
+// Scroll the view by `delta` lines and keep the cursor inside it (mouse wheel).
+scroll_view :: proc(app: ^App, delta: int) {
+	if app.doc == nil || (app.mode != .Normal && app.mode != .Tree) || delta == 0 {
+		return
+	}
+	d := app.doc
+	last := line_count(d) - 1
+	app.view.top = clamp(app.view.top + delta, 0, max(0, last - app.rows + 1))
+	line := line_of(d, app.view.cursor)
+	so := min(SCROLL_OFF, (app.rows - 1) / 2)
+	lo := app.view.top + so if app.view.top > 0 else 0
+	hi := app.view.top + app.rows - 1 - so
+	if line < lo {
+		app.view.cursor = offset_at_col(d, min(lo, last), app.view.want_col)
+	} else if line > hi {
+		app.view.cursor = offset_at_col(d, clamp(hi, 0, last), app.view.want_col)
+	}
+}
+
+ensure_visible :: proc(app: ^App, center: bool) {
+	d := app.doc
+	v := &app.view
+	rows := max(app.rows, 1)
+	line := line_of(d, v.cursor)
+	so := min(SCROLL_OFF, (rows - 1) / 2)
+	if center && (line < v.top || line >= v.top + rows) {
+		v.top = max(0, line - rows / 2)
+	} else {
+		if line < v.top + so {
+			v.top = max(0, line - so)
+		}
+		if line > v.top + rows - 1 - so {
+			v.top = min(line - rows + 1 + so, max(0, line_count(d) - rows))
+		}
+	}
+	col := visual_col(d, v.cursor)
+	cols := max(app.cols, 1)
+	margin := min(4, cols / 4)
+	if col < v.left + margin {
+		v.left = max(0, col - margin)
+	} else if col >= v.left + cols - margin {
+		v.left = col - cols + 1 + margin
+	}
+}
+
+// ---------------------------------------------------------------- jumps
+
+// Records the current place before a jump. Places after the current history position
+// (reached with Ctrl-O) are dropped: the new jump starts a new branch.
+@(private)
+push_jump :: proc(app: ^App) {
+	if app.doc == nil {
+		return
+	}
+	resize(&app.jumps, min(app.jump_pos, len(app.jumps)))
+	if len(app.jumps) >= MAX_JUMPS {
+		ordered_remove(&app.jumps, 0)
+	}
+	append(&app.jumps, Jump{app.doc, app.view})
+	app.jump_pos = len(app.jumps)
+}
+
+@(private)
+jump_to :: proc(app: ^App, pos: int, center: bool) {
+	push_jump(app)
+	app.view.cursor = pos
+	app.view.want_col = visual_col(app.doc, pos)
+	ensure_visible(app, center)
+}
+
+// Ctrl-O: back to the previous place. The place it leaves is kept, so Ctrl-I returns.
+jump_back :: proc(app: ^App) {
+	app.jump_pos = min(app.jump_pos, len(app.jumps))
+	if app.doc != nil {
+		here := Jump{app.doc, app.view}
+		if app.jump_pos == len(app.jumps) {
+			if len(app.jumps) == 0 {
+				set_message(app, "at the oldest jump")
+				return
+			}
+			append(&app.jumps, here)
+		} else if app.jumps[app.jump_pos].doc == app.doc {
+			// Same file: Ctrl-I returns to this exact place. After a tab switch (not a
+			// jump), the history entry stays as it was.
+			app.jumps[app.jump_pos] = here
+		}
+	}
+	i := app.jump_pos - 1
+	for i > 0 && same_place(app, app.jumps[i]) {
+		i -= 1
+	}
+	if i < 0 || same_place(app, app.jumps[i]) {
+		set_message(app, "at the oldest jump")
+		return
+	}
+	jump_go(app, i)
+}
+
+@(private)
+switch_doc :: proc(app: ^App, d: ^Document, view: View_State) {
+	tab_add(app, d)
+	if app.doc != nil {
+		app.doc.last = app.view
+		app.doc.has_last = true
+	}
+	app.doc = d
+	app.view = view
+	touch_mru(app, d.path)
+}
+
+@(private)
+touch_mru :: proc(app: ^App, path: string) {
+	for p, i in app.mru {
+		if p == path {
+			ordered_remove(&app.mru, i)
+			break
+		}
+	}
+	inject_at(&app.mru, 0, path)
+}
+
+open_path :: proc(app: ^App, rel: string) -> bool {
+	d, cached := app.docs[rel]
+	if !cached {
+		ok: bool
+		d, ok = doc_load(app.root, rel)
+		if !ok {
+			set_message(app, "cannot read %s", rel)
+			return false
+		}
+		app.docs[d.path] = d
+		highlight_request(&app.hl, d)
+	} else if d.stale {
+		d = reload_doc(app, d)
+	}
+	highlight_prioritize(&app.hl, d)
+	if d == app.doc {
+		return true
+	}
+	push_jump(app)
+	view := d.last if d.has_last else View_State{}
+	switch_doc(app, d, view)
+	ensure_visible(app, false)
+	if d.binary {
+		set_message(app, "binary file")
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- search
+
+@(private)
+search_event :: proc(app: ^App, ev: Event) {
+	switch e in ev {
+	case rune:
+		if e >= 32 {
+			buf, n := utf8.encode_rune(e)
+			append(&app.search_input, ..buf[:n])
+		}
+	case Key:
+		#partial switch e {
+		case .Escape:
+			app.mode = .Normal
+		case .Backspace:
+			if len(app.search_input) == 0 {
+				app.mode = .Normal
+			} else {
+				pop_rune(&app.search_input)
+			}
+		case .Enter:
+			app.mode = .Normal
+			if len(app.search_input) > 0 {
+				delete(app.last_search)
+				app.last_search = strings.clone(string(app.search_input[:]))
+				app.search_word = false
+			}
+			search_next(app, true)
+		}
+	}
+}
+
+search_next :: proc(app: ^App, forward: bool) {
+	if len(app.last_search) == 0 {
+		set_message(app, "no previous search")
+		return
+	}
+	if app.doc == nil || app.doc.binary {
+		return
+	}
+	find := find_word if app.search_word else find_literal
+	pos, wrapped, found := find(app.doc.text, app.last_search, app.view.cursor, forward)
+	if !found {
+		set_message(app, "pattern not found: %s", app.last_search)
+		return
+	}
+	jump_to(app, pos, true)
+	if wrapped {
+		set_message(app, "search wrapped" if forward else "search wrapped to bottom")
+	} else {
+		set_message(app, "/%s%s", app.last_search, " (whole word)" if app.search_word else "")
+	}
+}
+
+// Finds `pat` after (or before) `from`, wrapping around the end of the text.
+find_literal :: proc(text: []u8, pat: string, from: int, forward: bool) -> (pos: int, wrapped: bool, found: bool) {
+	s := string(text)
+	if len(pat) == 0 || len(pat) > len(s) {
+		return 0, false, false
+	}
+	if forward {
+		start := min(from + 1, len(s))
+		if i := strings.index(s[start:], pat); i >= 0 {
+			return start + i, false, true
+		}
+		limit := min(from + len(pat), len(s))
+		if i := strings.index(s[:limit], pat); i >= 0 {
+			return i, true, true
+		}
+	} else {
+		if i := strings.last_index(s[:min(from + len(pat) - 1, len(s))], pat); i >= 0 && i < from {
+			return i, false, true
+		}
+		if i := strings.last_index(s, pat); i >= 0 {
+			return i, true, true
+		}
+	}
+	return 0, false, false
+}
+
+// ---------------------------------------------------------------- picker
+
+open_picker :: proc(app: ^App) {
+	if !app.has_files {
+		set_message(app, "no file list: open a folder to use Ctrl-P")
+		return
+	}
+	if app.mode != .Picker {
+		app.picker_return = app.mode
+	}
+	app.mode = .Picker
+	clear(&app.picker.query)
+	refilter(app)
+}
+
+@(private)
+picker_event :: proc(app: ^App, ev: Event) {
+	p := &app.picker
+	switch e in ev {
+	case rune:
+		if e >= 32 && e != ' ' {
+			buf, n := utf8.encode_rune(e)
+			append(&p.query, ..buf[:n])
+			refilter(app)
+		}
+	case Key:
+		#partial switch e {
+		case .Escape:
+			if app.picker_return == .Tree && app.tree_shown {
+				app.mode = .Tree
+			} else if app.doc != nil {
+				app.mode = .Normal
+			}
+		case .Backspace:
+			if len(p.query) > 0 {
+				pop_rune(&p.query)
+				refilter(app)
+			}
+		case .Up, .Ctrl_P:
+			picker_move(app, -1)
+		case .Down, .Ctrl_N:
+			picker_move(app, 1)
+		case .Page_Up:
+			picker_move(app, -app.picker_rows)
+		case .Page_Down:
+			picker_move(app, app.picker_rows)
+		case .Enter:
+			if p.sel < len(p.matches) {
+				path := app.snap.paths[p.matches[p.sel].index]
+				if open_path(app, path) {
+					app.mode = .Normal
+				}
+			}
+		}
+	}
+}
+
+@(private)
+picker_move :: proc(app: ^App, delta: int) {
+	p := &app.picker
+	if len(p.matches) == 0 {
+		return
+	}
+	p.sel = clamp(p.sel + delta, 0, len(p.matches) - 1)
+	if p.sel < p.scroll {
+		p.scroll = p.sel
+	} else if p.sel >= p.scroll + app.picker_rows {
+		p.scroll = p.sel - app.picker_rows + 1
+	}
+}
+
+refilter :: proc(app: ^App, keep_selection := false) {
+	p := &app.picker
+	selected := -1
+	if keep_selection && p.filtered && p.snap != nil && p.sel < len(p.matches) {
+		// By path: the file list may have been replaced since the matches were made.
+		if app.snap != nil {
+			if i, ok := app.snap.index_of[p.snap.paths[p.matches[p.sel].index]]; ok {
+				selected = i
+			}
+		}
+	}
+	p.sel = 0
+	p.scroll = 0
+	if app.snap == nil {
+		clear(&p.matches)
+		p.filtered = false
+		return
+	}
+	defer if selected >= 0 {
+		for m, i in p.matches {
+			if int(m.index) == selected {
+				picker_move(app, i)
+				break
+			}
+		}
+	}
+	paths := app.snap.paths
+	query := string(p.query[:])
+	if len(query) == 0 {
+		clear(&p.matches)
+		// Recent files first, the current file last among them.
+		for path in app.mru {
+			if app.doc != nil && path == app.doc.path {
+				continue
+			}
+			if i, ok := app.snap.index_of[path]; ok {
+				append(&p.matches, Match{i32(i), 0})
+			}
+		}
+		if app.doc != nil {
+			if i, ok := app.snap.index_of[app.doc.path]; ok {
+				append(&p.matches, Match{i32(i), 0})
+			}
+		}
+		for _, i in paths {
+			if !is_recent(app, paths[i]) {
+				append(&p.matches, Match{i32(i), 0})
+			}
+		}
+	} else {
+		last := string(p.last_query[:])
+		narrow := p.filtered && p.snap == app.snap && len(last) > 0 && strings.has_prefix(query, last)
+		candidates: []Match = p.matches[:] if narrow else nil
+		fuzzy_filter(app.snap, candidates, query, &p.scratch)
+		p.matches, p.scratch = p.scratch, p.matches
+	}
+	clear(&p.last_query)
+	append(&p.last_query, ..p.query[:])
+	p.filtered = true
+	p.snap = app.snap
+}
+
+@(private)
+is_recent :: proc(app: ^App, path: string) -> bool {
+	if len(app.mru) == 0 {
+		return false
+	}
+	for p in app.mru {
+		if p == path {
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
+pop_rune :: proc(buf: ^[dynamic]u8) {
+	_, w := utf8.decode_last_rune(buf[:])
+	resize(buf, len(buf) - max(w, 1))
+}
+
+app_destroy :: proc(app: ^App) {
+	delete(app.tabs)
+	watcher_stop(&app.watcher)
+	grep_stop(&app.grep)
+	changes_stop(&app.changes)
+	symbols_stop(&app.symbols)
+	nav_stop(&app.nav)
+	file_watch_stop(&app.file_watch)
+	for k in app.ignored_dirs {
+		delete(k)
+	}
+	delete(app.ignored_dirs)
+	if app.rescan != nil {
+		file_list_destroy(app.rescan)
+		free(app.rescan)
+	}
+	highlight_stop(&app.hl)
+	for _, d in app.docs {
+		doc_destroy(d)
+	}
+	delete(app.docs)
+	delete(app.mru)
+	delete(app.jumps)
+	delete(app.picker.query)
+	delete(app.picker.last_query)
+	delete(app.picker.matches)
+	delete(app.picker.scratch)
+	delete(app.search_input)
+	delete(app.last_search)
+	tree_destroy(&app.tree)
+	file_list_destroy(&app.files)
+}
+
+// ---------------------------------------------------------------- tree
+
+toggle_tree :: proc(app: ^App) {
+	if !app.has_files {
+		return
+	}
+	app.tree_shown = !app.tree_shown
+	if !app.tree_shown && app.mode == .Tree {
+		app.mode = .Normal
+	} else if app.tree_shown && app.doc == nil && app.mode == .Normal {
+		app.mode = .Tree
+	}
+}
+
+// Shows the current file in the tree and focuses the tree.
+reveal_in_tree :: proc(app: ^App) {
+	if !app.has_files {
+		return
+	}
+	if app.doc == nil {
+		app.tree_shown = true
+		app.mode = .Tree
+		return
+	}
+	if !tree_reveal(&app.tree, app.doc.path, app.tree_rows) {
+		set_message(app, "not in the file list: %s", app.doc.path)
+		return
+	}
+	app.tree_shown = true
+	app.mode = .Tree
+}
+
+@(private)
+tree_event :: proc(app: ^App, ev: Event) {
+	t := &app.tree
+	app.message = ""
+	pending_g := app.pending_g
+	app.pending_g = false
+	pending_space := app.pending_space
+	app.pending_space = false
+	page := max(app.tree_rows - 2, 1)
+	switch e in ev {
+	case Key:
+		#partial switch e {
+		case .Escape:
+			if app.doc != nil {
+				app.mode = .Normal
+			}
+		case .Enter:
+			tree_activate(app, true)
+		case .Up:
+			tree_move(t, -1, app.tree_rows)
+		case .Down:
+			tree_move(t, 1, app.tree_rows)
+		case .Left:
+			tree_collapse_or_parent(app)
+		case .Right:
+			tree_activate(app, false)
+		case .Page_Up, .Ctrl_U:
+			tree_move(t, -page, app.tree_rows)
+		case .Page_Down, .Ctrl_D:
+			tree_move(t, page, app.tree_rows)
+		case .Ctrl_P:
+			open_picker(app)
+		case .Ctrl_O:
+			jump_back(app)
+			if app.doc != nil {
+				app.mode = .Normal
+			}
+		case .Ctrl_I:
+			jump_forward(app)
+			if app.doc != nil {
+				app.mode = .Normal
+			}
+		}
+	case rune:
+		switch e {
+		case '/':
+			if pending_g {
+				open_grep(app) // g / (Zed Vim mode)
+			}
+		case 'j':
+			tree_move(t, 1, app.tree_rows)
+		case 'k':
+			tree_move(t, -1, app.tree_rows)
+		case 'l':
+			tree_activate(app, false)
+		case 'h':
+			tree_collapse_or_parent(app)
+		case 'I':
+			toggle_ignored(app)
+		case 'G':
+			tree_move(t, len(t.rows), app.tree_rows)
+		case 'g':
+			if pending_g {
+				tree_move(t, -len(t.rows), app.tree_rows)
+			} else {
+				app.pending_g = true
+			}
+		case ' ':
+			app.pending_space = true
+		case 'e':
+			if pending_space {
+				reveal_in_tree(app)
+			}
+		}
+	}
+}
+
+// Enter toggles a folder; `l` and Right only expand it. Both open a file.
+@(private)
+tree_activate :: proc(app: ^App, toggle: bool) {
+	t := &app.tree
+	n := tree_selected(t)
+	if n == nil {
+		return
+	}
+	if n.is_dir {
+		expanded := t.expanded[n.path]
+		if toggle || !expanded {
+			tree_set_expanded(t, n, !expanded)
+		}
+		tree_scroll_to_sel(t, app.tree_rows)
+		return
+	}
+	if open_path(app, n.path) {
+		app.mode = .Normal
+	}
+}
+
+@(private)
+tree_collapse_or_parent :: proc(app: ^App) {
+	t := &app.tree
+	n := tree_selected(t)
+	if n == nil {
+		return
+	}
+	if n.is_dir && t.expanded[n.path] {
+		tree_set_expanded(t, n, false)
+	} else if n.parent > 0 {
+		parent := t.nodes[n.parent].path
+		for r, i in t.rows {
+			if t.nodes[r].path == parent && t.nodes[r].is_dir {
+				t.sel = i
+				break
+			}
+		}
+	}
+	tree_scroll_to_sel(t, app.tree_rows)
+}

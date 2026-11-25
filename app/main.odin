@@ -1,0 +1,707 @@
+// zdit: read-only code navigator for macOS. AppKit window, Core Text glyphs, Metal rendering.
+package main
+
+import "base:intrinsics"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:time"
+import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
+import CA "vendor:darwin/QuartzCore"
+import stbi "vendor:stb/image"
+
+import nav "../navcore"
+import "../perf"
+
+DEFAULT_FONT_SIZE :: 15
+
+msgSend :: intrinsics.objc_send
+
+Launch :: struct {
+	start, main, device, shaders, app, window, font, shown, first_commit, first_present: f64,
+}
+
+State :: struct {
+	app:       nav.App,
+	window:    ^NS.Window,
+	view:      ^NS.View,
+	layer:     ^CA.MetalLayer,
+	r:         Renderer,
+	scale:     f64,
+	px_w:      int,
+	px_h:      int,
+	dirty:     bool,
+	quit:      bool,
+	input_t:   f64, // oldest key event not yet rendered
+	handled_t: f64,
+	layout:    Layout,
+	test:      ^Self_Test,
+	quit_by_key: bool, // Cmd-Q, or Cmd-W with no panel open
+	vtest:     ^Visual_Test,
+	ktest:     ^Keys_Test,
+	mtest:     ^Memory_Test,
+	mstest:    ^Mouse_Test,
+}
+
+Options :: struct {
+	dir:      string,
+	file:     string,
+	measure:  bool,
+	shot:     string,
+	selftest: bool,
+	shots:    string,
+	bench:    bool,
+	colors:   bool,
+	refresh:  bool,
+	grep:     string,
+	changes:  bool,
+	visual:   bool,
+	keys:     bool,
+	memory:   bool,
+	mouse:    bool,
+}
+
+main :: proc() {
+	t_main := perf.now()
+	opt := Options{dir = "."}
+	args := os.args[1:]
+	positional := 0
+	for i := 0; i < len(args); i += 1 {
+		a := args[i]
+		switch a {
+		case "-h", "--help":
+			usage()
+			return
+		case "--measure":
+			opt.measure = true
+		case "--selftest":
+			opt.selftest = true
+		case "--bench":
+			opt.bench = true
+		case "--check-colors":
+			opt.colors = true
+		case "--selftest-refresh":
+			opt.refresh = true
+		case "--selftest-changes":
+			opt.changes = true
+		case "--selftest-visual":
+			opt.visual = true
+		case "--selftest-keys":
+			opt.keys = true
+		case "--selftest-memory":
+			opt.memory = true
+		case "--selftest-mouse":
+			opt.mouse = true
+		case "--selftest-grep":
+			if i + 1 >= len(args) {
+				usage()
+				os.exit(2)
+			}
+			opt.grep = args[i + 1]
+			opt.selftest = true
+			i += 1
+		case "--shot", "--shots":
+			if i + 1 >= len(args) {
+				usage()
+				os.exit(2)
+			}
+			if a == "--shot" {
+				opt.shot = args[i + 1]
+			} else {
+				opt.shots = args[i + 1]
+			}
+			i += 1
+		case:
+			if strings.has_prefix(a, "-") || positional >= 2 {
+				usage()
+				os.exit(2)
+			}
+			if positional == 0 {
+				opt.dir = a
+			} else {
+				opt.file = a
+			}
+			positional += 1
+		}
+	}
+	if (opt.measure || len(opt.shot) > 0 || opt.colors) && len(opt.file) == 0 {
+		fmt.eprintln("zdit: --measure, --shot, and --check-colors need a file")
+		os.exit(2)
+	}
+	os.exit(run(opt, t_main))
+}
+
+usage :: proc() {
+	fmt.println(`usage: zdit [folder] [file]
+       zdit <folder> <file> --measure | --shot out.png
+       zdit [folder] [file] --selftest [--shots <dir>]
+       zdit <empty-folder> --selftest-refresh [--shots <dir>]
+       zdit <empty-folder> --selftest-changes [--shots <dir>]
+       zdit <folder> <file> --selftest-grep <text> [--shots <dir>]
+       zdit <empty-folder> --selftest-visual [--shots <dir>]
+       zdit <empty-folder> --selftest-keys
+       zdit <empty-folder> --selftest-memory
+       zdit <empty-folder> --selftest-mouse [--shots <dir>]
+       zdit [folder] --bench
+
+Opens a folder (default: the current one) with a file tree on the left.
+The file is relative to the folder. Files come from Git (tracked, then untracked
+and not ignored); outside Git, from a walk of the folder.
+Syntax colors (Tree-sitter) for Odin, Rust, Go, Markdown, Bash (.sh, .bash, .bashrc,
+and files without an extension that start with #! bash or sh), JSON, TOML (and
+Cargo.lock), go.mod, and Just (justfile, .justfile, .just); other files are plain.
+The languages are listed in syntax/languages.manifest.
+A file shows as plain text first and gets its colors when the background parse ends.
+Files that change on disk (an editor or agent writes, renames over, deletes, or adds
+files) refresh by themselves; the reading position stays on the same text.
+
+Tree:  j/k or arrows move, Enter opens a file or toggles a folder, l/h expand/collapse,
+       gg/G first/last, Esc back to the code. I shows or hides Git-ignored paths
+       (dimmed; also the "ignored" box in the tree header). They stay out of Ctrl-P and
+       project search; an ignored folder is read when it is expanded.
+Mouse: click a folder to open or close it, a file or a tab to show it; the wheel or
+       trackpad scrolls the pane under the pointer; drag the tree's right edge to
+       resize it. In the code, click moves the cursor, drag selects (as v), double-click
+       selects a word, triple-click a line, Shift-click extends; y or Cmd-C copies.
+Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
+       v selects characters, V whole lines; motions extend the selection; y or Cmd-C
+       copies it to the clipboard; Esc cancels.
+Search: Ctrl-Shift-F finds literal, case-sensitive text in all files (ripgrep, honors
+       .gitignore); Up/Down choose, Enter jumps to the line, Esc closes.
+Changes: Ctrl-Shift-G lists the Git changes, read-only: STAGED hunks (index vs HEAD),
+       UNSTAGED hunks (working tree vs index), and UNTRACKED files. j/k or arrows
+       choose, Enter jumps to the hunk in the working tree (a removal: the line before
+       it), r refreshes, Esc closes, Ctrl-O goes back. "≈" marks a staged hunk under
+       unstaged edits (the line is near). Deleted files are listed but cannot be
+       opened. The list refreshes when files or the Git index change while it is open
+       (from a subfolder of a repository, staging needs r).
+Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
+       functions, types, impls, modules, macros, file-level constants and variables;
+       Markdown headings; Bash functions; Just recipes). Type to filter by name, Up/Down choose, Enter jumps to the
+       name, Esc closes without moving, Ctrl-O goes back. Only the open file is read.
+Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
+       Go, Odin, Bash; current file only). Names match by text, with scopes from the
+       syntax tree: a local wins over a file-level name, p.x looks for fields and
+       methods. Several matches open a list (Up/Down, Enter jumps, Esc closes); Ctrl-O
+       goes back. Not a language server: no types, imports, or other files. Bash:
+       functions and the commands that call them, and $variables (every assignment
+       counts as a declaration).
+Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
+       drops the places ahead. * / # find the word under the cursor (whole word).
+Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E show the
+       file in the tree (from the tree: back to the code), Cmd-W closes the open panel
+       (picker, search, changes, / input), else the active tab. g / also opens project
+       search.
+Tabs:  one tab per open file; opening a file that has a tab shows that tab, with its
+       cursor and scroll. Cmd-Shift-] / Cmd-Shift-[ next / previous tab (not jumps:
+       Ctrl-O / Ctrl-I history is separate). Closing a tab shows the one used before
+       it; closing the last one keeps the window and focuses the tree.
+Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
+       Space e show the current file in the tree, Cmd-B show/hide the tree, Cmd-Q quit.
+
+  --measure   file only, no tree: scripted keys, print launch and key-to-present timings
+  --shot      file only, no tree: save the first frame (device pixels) as PNG, with
+              syntax colors (waits up to 5 s for highlighting)
+  --check-colors  file only: render the file and check that each highlighted token on
+              screen is drawn in its kind's color; exit 0 when all pass
+  --selftest  drive the folder UI with posted key events, check the state, exit 0 on pass
+              (with a file: walk the tree to it, open it, use Ctrl-P, Ctrl-O, Space e, Cmd-B)
+  --selftest-refresh  write test files into an empty folder, open them, then change them
+              from a shell (in-place write, rename over, delete, recreate, add) and check
+              that zdit shows each change
+  --selftest-changes  make a Git repository with staged, unstaged, untracked, and
+              deleted changes in an empty folder, open the changes view, jump to
+              staged and unstaged hunks, Ctrl-O back, then stage and edit from a shell
+              and check that the view refreshes
+  --selftest-visual  write a sample file into an empty folder, then select with v / V,
+              copy with y and Cmd-C to a private pasteboard, change the file from a
+              shell while selecting, and check text, pixels, and the system clipboard
+  --selftest-keys  write sample files into an empty folder and drive Ctrl-O / Ctrl-I /
+              Tab, * and #, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and Cmd-W on each
+              panel through the key handler; the last Cmd-W must quit
+  --selftest-memory  write sample files into an empty folder and repeat a round of
+              redraws (scrolling, picker, project search, changes, symbols, tabs, tree,
+              an external edit) 40 times; check that the main thread's temporary
+              allocator does not grow, and report resident size and footprint
+  --selftest-mouse  make a small Git folder in an empty folder and drive the mouse with
+              Core Graphics events posted to this process at screen points: tree
+              clicks, tabs, scrolling, hover, code click / drag / double-click /
+              Shift-click, Cmd-C, sidebar resize, and the ignored toggle
+  --selftest-grep  open the file, search the project for <text> with Ctrl-Shift-F, check
+              every match against the files, jump to one, Ctrl-O back, refine the query
+  --bench     headless: file list, fuzzy match, tree build, and file load timings
+Env: ZDIT_FONT_SIZE (points).`)
+}
+
+run :: proc(opt: Options, t_main: f64) -> int {
+	NS.scoped_autoreleasepool()
+	launch: Launch
+	launch.main = t_main
+	launch.start, _ = perf.process_start()
+
+	opt := opt
+	if opt.refresh {
+		if !refresh_setup(opt.dir) {
+			return 1
+		}
+		opt.selftest = true
+		opt.file = REFRESH_TARGET
+	}
+	if opt.visual && !visual_setup(opt.dir) {
+		return 1
+	}
+	if opt.keys && !keys_setup(opt.dir) {
+		return 1
+	}
+	if opt.memory && !memory_setup(opt.dir) {
+		return 1
+	}
+	if opt.mouse && !mouse_setup(opt.dir) {
+		return 1
+	}
+	if opt.changes {
+		if !changes_setup(opt.dir) {
+			return 1
+		}
+		opt.selftest = true
+		opt.file = CHANGES_TARGET
+	}
+	root, err := os.get_absolute_path(opt.dir, context.allocator)
+	if err != nil || !os.is_dir(root) {
+		fmt.eprintfln("zdit: not a directory: %s", opt.dir)
+		return 1
+	}
+	st := new(State)
+	measure, shot := opt.measure, opt.shot
+	still := len(shot) > 0 || opt.colors // one frame, then exit
+	// --measure and --shot keep the earlier single-file view, so timings stay comparable.
+	if measure || still {
+		nav.app_init_viewer(&st.app, root)
+	} else {
+		nav.app_init(&st.app, root)
+	}
+	if opt.bench {
+		return run_bench(&st.app)
+	}
+	if len(opt.file) > 0 && !opt.selftest {
+		if !nav.open_path(&st.app, opt.file) {
+			fmt.eprintfln("zdit: %s", st.app.message)
+			return 1
+		}
+		st.app.mode = .Normal
+		st.app.message = ""
+	}
+	if opt.selftest {
+		st.test = selftest_make(opt.file, opt.shots)
+		st.test.refresh = opt.refresh
+		st.test.changes = opt.changes
+		st.test.grep = opt.grep
+		st.test.root = root
+	}
+	st.app.copy = clipboard_copy
+	if opt.visual {
+		st.vtest = vtest_make(root, opt.shots)
+	}
+	if opt.keys {
+		st.ktest = ktest_make(root)
+	}
+	if opt.memory {
+		st.mtest = mtest_make(root)
+	}
+	if opt.mouse {
+		st.mstest = mstest_make(root, opt.shots)
+	}
+	// Wake the event loop when a file's syntax colors are ready.
+	st.app.hl.notify = proc() {
+		perf.post_app_event()
+	}
+
+	app := NS.Application_sharedApplication()
+	app->setActivationPolicy(.Regular)
+	launch.app = perf.now()
+
+	device := MTL.CreateSystemDefaultDevice()
+	launch.device = perf.now()
+	if device == nil || !renderer_init(&st.r, device) {
+		fmt.eprintln("zdit: Metal is not available")
+		return 1
+	}
+	launch.shaders = perf.now()
+
+	rect := NS.Rect{{0, 0}, {1200, 800}}
+	style := NS.WindowStyleMaskTitled | NS.WindowStyleMaskClosable | NS.WindowStyleMaskMiniaturizable | NS.WindowStyleMaskResizable
+	st.window = NS.Window.alloc()->initWithContentRect(rect, style, .Buffered, false)
+	title := NS.String.alloc()->initWithOdinString(fmt.tprintf("zdit: %s", opt.file if len(opt.file) > 0 else root))
+	st.window->setTitle(title)
+	st.window->center()
+	st.window->setReleasedWhenClosed(false)
+	msgSend(nil, st.window, "setAnimationBehavior:", NS.Integer(2)) // NSWindowAnimationBehaviorNone
+	st.view = st.window->contentView()
+	mouse_init(st)
+
+	st.layer = CA.MetalLayer.layer()
+	st.layer->setDevice(device)
+	st.layer->setPixelFormat(.BGRA8Unorm)
+	st.layer->setFramebufferOnly(!still && len(opt.shots) == 0)
+	st.layer->setMaximumDrawableCount(3)
+	msgSend(nil, st.layer, "setContentsGravity:", NS.AT("topLeft"))
+	st.view->setLayer(st.layer)
+	st.view->setWantsLayer(true)
+	st.scale = f64(st.window->backingScaleFactor())
+	msgSend(nil, st.layer, "setContentsScale:", NS.Float(st.scale))
+	launch.window = perf.now()
+
+	size_pt := f64(DEFAULT_FONT_SIZE)
+	if s, ok := os.lookup_env("ZDIT_FONT_SIZE", context.temp_allocator); ok {
+		if v, ok2 := strconv.parse_f64(s); ok2 && v >= 6 && v <= 72 {
+			size_pt = v
+		}
+	}
+	glyph_cache_init(&st.r.gc, device, size_pt, st.scale)
+	launch.font = perf.now()
+
+	app->finishLaunching()
+	if measure || len(shot) > 0 || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse {
+		perf.show_without_focus(st.window)
+	} else {
+		st.window->makeKeyAndOrderFront(nil)
+		app->activateIgnoringOtherApps(true)
+	}
+	// Commit the window to the window server now, so the first drawable is not dropped.
+	CA.transaction_flush()
+	launch.shown = perf.now()
+
+	update_size(st)
+	l := layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+	capture: Capture
+	if still {
+		wait_for_highlight(&st.app, 5)
+		l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+	}
+	first := render(&st.r, st.layer, &st.app, l, 0, 0, &capture if still else nil)
+	launch.first_commit = perf.now()
+	if still {
+		code := 0
+		if opt.colors {
+			code = check_colors(st, &capture, l) // reads BGRA, so before save_capture
+		}
+		if len(shot) > 0 {
+			code = max(code, save_capture(&capture, shot))
+		}
+		return code
+	}
+
+	script: ^perf.Key_Script
+	if measure {
+		script = perf.script_make(perf.window_number(st.window))
+		fmt.printfln("WINDOW %d", script.window_number)
+		perf.script_start(script)
+	}
+
+	for !st.quit {
+		NS.scoped_autoreleasepool()
+		// Frame scratch (fmt.tprintf, sort keys, ...) lives for one pass of this loop.
+		// Nothing kept across passes may point into it; worker threads have their own.
+		free_all(context.temp_allocator)
+		if nav.app_tick(&st.app) {
+			st.dirty = true
+		}
+		if st.test != nil && !st.test.started && st.app.files_done {
+			selftest_start(st)
+		}
+		if st.vtest != nil && !st.vtest.started && st.app.files_done {
+			vtest_start(st)
+		}
+		if st.ktest != nil && !st.ktest.started && st.app.files_done {
+			ktest_start(st)
+		}
+		if st.mtest != nil && !st.mtest.started && st.app.files_done {
+			mtest_start(st)
+		}
+		if st.mstest != nil && !st.mstest.started && st.app.files_done {
+			mstest_start(st)
+		}
+		wait := NS.Date.distantFuture()
+		if st.dirty {
+			wait = NS.Date.distantPast()
+		} else if st.app.has_files && !st.app.files_done {
+			wait = NS.Date_dateWithTimeIntervalSinceNow(0.016) // poll the background file list
+		}
+		ev := app->nextEventMatchingMask(NS.EventMaskAny, wait, NS.DefaultRunLoopMode, true)
+		for ev != nil {
+			if ev->type() == .KeyDown {
+				handle_key(st, ev)
+			} else if ev->type() == .ApplicationDefined && ev->subtype() == SELFTEST_EVENT && st.test != nil {
+				selftest_check(st, int(ev->data1()))
+			} else if ev->type() == .ApplicationDefined && ev->subtype() == VISUAL_TEST_EVENT && st.vtest != nil {
+				vtest_check(st, int(ev->data1()))
+			} else if ev->type() == .ApplicationDefined && ev->subtype() == KEYS_TEST_EVENT && st.ktest != nil {
+				ktest_check(st, int(ev->data1()))
+			} else if ev->type() == .ApplicationDefined && ev->subtype() == MEMORY_TEST_EVENT && st.mtest != nil {
+				mtest_check(st, int(ev->data1()))
+			} else if ev->type() == .ApplicationDefined && ev->subtype() == MOUSE_TEST_EVENT && st.mstest != nil {
+				mstest_check(st, int(ev->data1()))
+			} else {
+				mouse_event(st, ev)
+				app->sendEvent(ev)
+			}
+			ev = app->nextEventMatchingMask(NS.EventMaskAny, NS.Date.distantPast(), NS.DefaultRunLoopMode, true)
+		}
+		app->updateWindows()
+		if !msgSend(NS.BOOL, st.window, "isVisible") {
+			break
+		}
+		if update_size(st) {
+			st.dirty = true
+		}
+		if st.dirty {
+			l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+			st.layout = l
+			render(&st.r, st.layer, &st.app, l, st.input_t, st.handled_t)
+			st.dirty = false
+			st.input_t = 0
+			st.handled_t = 0
+		}
+		if st.mtest != nil {
+			mtest_frame_done(st)
+		}
+		if script != nil && perf.script_done(script) {
+			break
+		}
+	}
+	if st.test != nil {
+		return selftest_finish(st)
+	}
+	if st.vtest != nil {
+		return vtest_finish(st)
+	}
+	if st.ktest != nil {
+		return ktest_finish(st)
+	}
+	if st.mtest != nil {
+		return mtest_finish(st)
+	}
+	if st.mstest != nil {
+		return mstest_finish(st)
+	}
+	if script != nil {
+		// Let the last presented handlers arrive.
+		deadline := perf.now() + 0.5
+		for perf.now() < deadline {
+			last := (st.r.frame_count - 1) % MAX_FRAME_RECORDS
+			if sync.atomic_load(&st.r.frames[last].presented) != 0 {
+				break
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+		launch.first_present = sync.atomic_load(&st.r.frames[first].presented)
+		if perf.key_lines_enabled() {
+			fmt.printfln("LAUNCH %.6f %.6f", launch.start, launch.first_commit)
+		}
+		report(st, script, launch)
+	}
+	return 0
+}
+
+// Tracks the content size in device pixels and the backing scale.
+update_size :: proc(st: ^State) -> bool {
+	scale := f64(st.window->backingScaleFactor())
+	b := st.view->bounds()
+	w := int(f64(b.size.width) * scale + 0.5)
+	h := int(f64(b.size.height) * scale + 0.5)
+	changed := false
+	if scale != st.scale {
+		st.scale = scale
+		msgSend(nil, st.layer, "setContentsScale:", NS.Float(scale))
+		glyph_cache_set_scale(&st.r.gc, scale)
+		changed = true
+	}
+	if w != st.px_w || h != st.px_h {
+		st.px_w = w
+		st.px_h = h
+		st.layer->setDrawableSize(NS.Size{NS.Float(w), NS.Float(h)})
+		changed = true
+	}
+	return changed
+}
+
+handle_key :: proc(st: ^State, ev: ^NS.Event) {
+	flags := ev->modifierFlags()
+	if .Command in flags {
+		st.dirty = true
+		if .Shift in flags {
+			// Zed macOS aliases.
+			switch ev->keyCode() {
+			case 3: // F
+				nav.handle_event(&st.app, nav.Key.Grep)
+			case 14: // E
+				nav.handle_event(&st.app, nav.Key.Reveal)
+			case 33: // [ (Cmd-{)
+				nav.handle_event(&st.app, nav.Key.Prev_Tab)
+			case 30: // ] (Cmd-})
+				nav.handle_event(&st.app, nav.Key.Next_Tab)
+			}
+			return
+		}
+		switch ev->charactersIgnoringModifiers()->odinString() {
+		case "q":
+			st.quit = true
+			st.quit_by_key = true
+		case "w":
+			// Closes the focused panel first, else the active tab. Only single-file mode
+			// (no folder, no tabs) closes the window; in a folder Cmd-Q quits.
+			if !nav.close_panel(&st.app) && !nav.tab_close(&st.app) {
+				st.quit = true
+				st.quit_by_key = true
+			}
+		case "p":
+			nav.handle_event(&st.app, nav.Key.Files)
+		case "r":
+			nav.handle_event(&st.app, nav.Key.Symbols)
+		case "b":
+			nav.handle_event(&st.app, nav.Key.Toggle_Tree)
+			st.dirty = true
+		case "c":
+			if st.app.mode == .Normal {
+				nav.visual_copy(&st.app)
+				st.dirty = true
+			}
+		}
+		return
+	}
+	if st.input_t == 0 {
+		st.input_t = f64(ev->timestamp())
+	}
+	st.dirty = true
+	app := &st.app
+	switch ev->keyCode() {
+	case 48: // Tab (Shift-Tab is ignored)
+		if .Shift not_in flags && .Control not_in flags {
+			nav.handle_event(app, nav.Key.Tab)
+		}
+	case 53:
+		nav.handle_event(app, nav.Key.Escape)
+	case 36, 76:
+		nav.handle_event(app, nav.Key.Enter)
+	case 51:
+		nav.handle_event(app, nav.Key.Backspace)
+	case 123:
+		nav.handle_event(app, nav.Key.Left)
+	case 124:
+		nav.handle_event(app, nav.Key.Right)
+	case 125:
+		nav.handle_event(app, nav.Key.Down)
+	case 126:
+		nav.handle_event(app, nav.Key.Up)
+	case 116:
+		nav.handle_event(app, nav.Key.Page_Up)
+	case 121:
+		nav.handle_event(app, nav.Key.Page_Down)
+	case:
+		if .Control in flags && .Shift in flags {
+			switch ev->keyCode() {
+			case 3: // F
+				nav.handle_event(app, nav.Key.Grep)
+			case 5: // G
+				nav.handle_event(app, nav.Key.Changes)
+			}
+		} else if .Control in flags {
+			switch ev->charactersIgnoringModifiers()->odinString() {
+			case "o":
+				nav.handle_event(app, nav.Key.Ctrl_O)
+			case "d":
+				nav.handle_event(app, nav.Key.Ctrl_D)
+			case "u":
+				nav.handle_event(app, nav.Key.Ctrl_U)
+			case "p":
+				nav.handle_event(app, nav.Key.Ctrl_P)
+			case "n":
+				nav.handle_event(app, nav.Key.Ctrl_N)
+			case "i":
+				nav.handle_event(app, nav.Key.Ctrl_I)
+			}
+		} else {
+			for r in ev->characters()->odinString() {
+				// Skip control characters, DEL, and AppKit function-key code points.
+				if r >= 32 && r != 0x7f && !(r >= 0xF700 && r <= 0xF8FF) {
+					nav.handle_event(app, r)
+				}
+			}
+		}
+	}
+	st.handled_t = perf.now()
+}
+
+save_capture :: proc(c: ^Capture, path: string) -> int {
+	px := c.buffer->contentsAsSlice([]u8)[:c.w * c.h * 4]
+	for i := 0; i < len(px); i += 4 {
+		px[i], px[i + 2] = px[i + 2], px[i] // BGRA -> RGBA
+	}
+	cpath := strings.clone_to_cstring(path, context.temp_allocator)
+	if stbi.write_png(cpath, i32(c.w), i32(c.h), 4, raw_data(px), i32(c.w * 4)) == 0 {
+		fmt.eprintfln("zdit: cannot write %s", path)
+		return 1
+	}
+	fmt.printfln("wrote %s (%dx%d device pixels)", path, c.w, c.h)
+	return 0
+}
+
+report :: proc(st: ^State, s: ^perf.Key_Script, l: Launch) {
+	scale, fps := perf.screen_info(st.window)
+	fmt.printfln("zdit (AppKit + Core Text + Metal), scale %.1f, screen max %d fps, drawable %dx%d", scale, fps, st.px_w, st.px_h)
+	ms :: proc(a, b: f64) -> f64 {
+		return (b - a) * 1000
+	}
+	fmt.println("launch (process start = fork time from proc_pidinfo):")
+	fmt.printfln("  main() entered            %7.1f ms   CPU timestamp", ms(l.start, l.main))
+	fmt.printfln("  NSApplication             %7.1f ms   CPU timestamp", ms(l.start, l.app))
+	fmt.printfln("  Metal device              %7.1f ms   CPU timestamp", ms(l.start, l.device))
+	fmt.printfln("  shaders + pipeline        %7.1f ms   CPU timestamp", ms(l.start, l.shaders))
+	fmt.printfln("  window + layer            %7.1f ms   CPU timestamp", ms(l.start, l.window))
+	fmt.printfln("  font + ASCII atlas        %7.1f ms   CPU timestamp", ms(l.start, l.font))
+	fmt.printfln("  window shown              %7.1f ms   CPU timestamp", ms(l.start, l.shown))
+	fmt.printfln("  first text frame commit   %7.1f ms   CPU timestamp", ms(l.start, l.first_commit))
+	if l.first_present > 0 {
+		fmt.printfln("  first text frame on glass %7.1f ms   REAL: CAMetalDrawable.presentedTime", ms(l.start, l.first_present))
+	} else {
+		fmt.println("  first text frame on glass       n/a   (presentedTime was 0; see tools/measure.py)")
+	}
+
+	n := perf.script_count(s)
+	handled, commit, present, build: [dynamic]f64
+	missing := 0
+	for i in 0 ..< n {
+		t := s.posted[i]
+		found := false
+		for &f in st.r.frames[:min(st.r.frame_count, MAX_FRAME_RECORDS)] {
+			if abs(f.input_t - t) < 1e-4 {
+				append(&handled, ms(t, f.handled_t))
+				append(&commit, ms(t, f.commit_t))
+				append(&build, f.build_ms)
+				p := sync.atomic_load(&f.presented)
+				if p > 0 {
+					append(&present, ms(t, p))
+				}
+				if perf.key_lines_enabled() {
+					fmt.printfln("KEY %d %.6f %.6f %.6f", i, t, f.commit_t, p)
+				}
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing += 1
+		}
+	}
+	fmt.printfln("scripted keys: %d posted, %d rendered, %d presented (25 PageDown, 25 PageUp, 20 j; 120 ms apart)", n, len(commit), len(present))
+	perf.print_stats("key post -> navcore handled (CPU)", handled[:])
+	perf.print_stats("frame build + encode + commit (CPU)", build[:])
+	perf.print_stats("key post -> frame committed (CPU)", commit[:])
+	perf.print_stats("key post -> presented (REAL presentedTime)", present[:])
+	if missing > 0 {
+		fmt.printfln("  %d keys had no frame", missing)
+	}
+}
