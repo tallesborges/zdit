@@ -180,8 +180,10 @@ Changes: Ctrl-Shift-G lists the Git changes, read-only: STAGED hunks (index vs H
        (from a subfolder of a repository, staging needs r).
 Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
-       Markdown headings; Bash functions; Just recipes). Type to filter by name, Up/Down choose, Enter jumps to the
-       name, Esc closes without moving, Ctrl-O goes back. Only the open file is read.
+       Markdown headings; Bash functions; Just recipes). Rust, Go, and Odin functions
+       and methods show their parameters and result as the source declares them. Type
+       to filter by name, Up/Down choose, Enter jumps to the name, Esc closes without
+       moving, Ctrl-O goes back. Only the open file is read.
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash; current file only). Names match by text, with scopes from the
        syntax tree: a local wins over a file-level name, p.x looks for fields and

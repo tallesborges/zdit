@@ -12,8 +12,10 @@ import "core:unicode/utf8"
 import "../syntax"
 
 // Symbols in the current file (Cmd-R): declarations from a Tree-sitter query (see
-// syntax/symbols.odin), fuzzy-filtered by name. Enter jumps to the name (Ctrl-O goes
-// back); Esc closes without moving. No project index: only the open file is parsed.
+// syntax/symbols.odin), fuzzy-filtered by name. Functions and methods also show the
+// signature their source declares (syntax/signature.odin); it is not matched. Enter
+// jumps to the name (Ctrl-O goes back); Esc closes without moving. No project index:
+// only the open file is parsed.
 //
 // A background thread parses a copy of the text. A result is shown only while its text
 // is byte-for-byte the current document's text, so a file changed on disk or a switch
@@ -24,6 +26,7 @@ Symbol_Entry :: struct {
 	lower:  string, // ASCII-lowercased label, for matching
 	base:   int, // byte offset of the name in label
 	scope:  int, // bytes of label before the name that are the scope (dimmed)
+	sig:    string, // functions and methods: the declared signature, one line; else ""
 	kind:   syntax.Symbol_Kind,
 	level:  int, // heading level (1-6)
 	depth:  int, // nesting depth, for the unfiltered list
@@ -322,6 +325,7 @@ symbols_build :: proc(r: ^Symbols_Result, list: []syntax.Symbol) {
 			lower = ascii_lower(label),
 			base = base,
 			scope = scope,
+			sig = syntax.signature(text, sym, r.lang),
 			kind = sym.kind,
 			level = int(sym.level),
 			depth = depth[i],

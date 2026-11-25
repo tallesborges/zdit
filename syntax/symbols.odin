@@ -1,6 +1,8 @@
 // Declarations in one file, for the symbol list (Cmd-R): a Tree-sitter query per
 // language captures each declaration node (@definition.<kind>) and its name (@name).
-// Go methods also capture their receiver type (@scope). No text search, no index.
+// Go methods also capture their receiver type (@scope). Functions and methods capture
+// the parts of their declared signature (@signature; see signature.odin). No text
+// search, no index.
 package syntax
 
 import "core:slice"
@@ -28,6 +30,7 @@ Symbol :: struct {
 	name_start, name_end:   u32, // the name, in the text
 	start, end:             u32, // the whole declaration
 	scope_start, scope_end: u32, // Rust impl: the trait; Go method: the receiver type
+	sig_start, sig_end:     u32, // functions and methods: type parameters to result, or 0, 0
 	kind:                   Symbol_Kind,
 	level:                  u8, // Markdown heading level, 1-6
 	parent:                 i32, // index of the enclosing symbol, or -1
@@ -41,6 +44,7 @@ Capture_Role :: enum u8 {
 	None,
 	Name,
 	Scope,
+	Signature,
 	Definition,
 }
 
@@ -145,6 +149,8 @@ symbol_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Symbol_Lang {
 			sl.roles[id] = .Name
 		case name == "scope":
 			sl.roles[id] = .Scope
+		case name == "signature":
+			sl.roles[id] = .Signature
 		case strings.has_prefix(name, "definition."):
 			sl.roles[id] = .Definition
 			k := name[len("definition."):]
@@ -235,7 +241,7 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 	m: TS_Query_Match
 	for ts_query_cursor_next_match(ctx.cursor, &m) {
 		s := Symbol{parent = -1}
-		has_name, has_def, setext := false, false, false
+		has_name, has_def, has_sig, setext := false, false, false, false
 		for i in 0 ..< int(m.capture_count) {
 			c := m.captures[i]
 			a, b := ts_node_start_byte(c.node), ts_node_end_byte(c.node)
@@ -245,6 +251,15 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 				s.name_start, s.name_end, has_name = a, b, true
 			case .Scope:
 				s.scope_start, s.scope_end = a, b
+			case .Signature:
+				// Several captures (parameters, result): from the first to the last.
+				if !has_sig || a < s.sig_start {
+					s.sig_start = a
+				}
+				if !has_sig || b > s.sig_end {
+					s.sig_end = b
+				}
+				has_sig = true
 			case .Definition:
 				s.start, s.end, has_def = a, b, true
 				s.kind = sl.kinds[c.index]

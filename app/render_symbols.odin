@@ -44,7 +44,7 @@ SYM_TAG_CELLS :: 8
 
 // Symbol list panel (Cmd-R): query line, then one row per symbol: the kind tag in its
 // syntax color, the scope muted, the name (matched letters marked as in project search),
-// and the line number on the right.
+// the declared signature of a function or method muted, and the line number on the right.
 build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	gc := &r.gc
@@ -142,6 +142,24 @@ build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				push_rune(r, ch, cx, ry, c)
 			}
 			col += 1
+		}
+		// The signature follows the name, muted, in the cells the name leaves: cut with
+		// "…", or left out when fewer than 4 cells are free.
+		if sig_cells := avail - col; len(e.sig) > 0 && sig_cells >= 4 && col == utf8.rune_count(e.label) {
+			sig_n := utf8.rune_count(e.sig)
+			j := 0
+			for ch in e.sig {
+				cx := x + (cell + col) * gc.cell_w
+				if j == sig_cells - 1 && sig_n > sig_cells {
+					push_rune(r, '…', cx, ry, muted)
+					break
+				}
+				if ch != ' ' {
+					push_rune(r, ch, cx, ry, muted)
+				}
+				col += 1
+				j += 1
+			}
 		}
 		push_str(r, num, px + pw - (len(num) + 1) * gc.cell_w, ry, muted)
 	}
