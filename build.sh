@@ -2,7 +2,7 @@
 # Usage: ./build.sh [debug|test|install|observer|deps]
 #   (none)    optimized build at build/zdit
 #   debug     debug build at build/zdit
-#   test      run navcore and syntax tests
+#   test      run the syntax, navcore, and headless app tests
 #   install   optimized build, then copy to ~/.local/bin/zdit
 #   observer  ScreenCaptureKit frame observer for tools/measure.py
 #   deps      fetch pinned Tree-sitter sources and build build/libzdit_ts.a
@@ -93,6 +93,7 @@ case "${1:-}" in
 		ts_lib
 		odin test syntax -vet -strict-style
 		odin test navcore -vet -strict-style
+		odin test app -vet -strict-style -out:build/app-test
 		;;
 	install)
 		build -o:speed

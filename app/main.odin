@@ -172,6 +172,8 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        Scroll bars (code: both axes; tree) show when the content does not fit: drag
        the thumb, or click the track to move one page. A sideways swipe, sideways
        wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
+       In the Ctrl-P, Cmd-R, Cmd-Shift-R, project search, and gd / gr lists, a click on
+       a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        Esc hides the search matches; n/N or a new search shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C

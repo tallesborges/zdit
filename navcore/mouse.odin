@@ -168,3 +168,71 @@ scroll_columns :: proc(app: ^App, delta: int) {
 	limit := max(doc_max_cols(app.doc) - app.cols, v.left, 0) // keyboard scrolling may go further
 	v.left = clamp(v.left + delta, 0, limit)
 }
+
+// The list in the open panel: its selection, scroll, and number of rows. ok = false
+// when the panel has no list a click can use: no panel, the `/` input, the Git changes
+// panel (its rows are not handled here), or a list that is not drawn yet.
+@(private)
+panel_list :: proc(app: ^App) -> (sel, scroll: ^int, count: int, ok: bool) {
+	#partial switch app.mode {
+	case .Picker:
+		if app.snap == nil {
+			return
+		}
+		return &app.picker.sel, &app.picker.scroll, len(app.picker.matches), true
+	case .Grep:
+		return &app.grep.sel, &app.grep.scroll, len(app.grep.hits), true
+	case .Symbols:
+		if !symbols_ready(app) {
+			return
+		}
+		return &app.symbols.sel, &app.symbols.scroll, len(app.symbols.matches), true
+	case .Locations:
+		return &app.nav.sel, &app.nav.scroll, len(app.nav.locs), true
+	case .Project_Symbols:
+		return &app.psym.sel, &app.psym.scroll, psym_match_count(app), true
+	}
+	return
+}
+
+// Whether visible row `row` (0 = the first row under the panel's query line) of the
+// open panel holds a result.
+panel_row_valid :: proc(app: ^App, row: int) -> bool {
+	_, scroll, count, ok := panel_list(app)
+	return ok && row >= 0 && row < max(app.picker_rows, 1) && scroll^ + row < count
+}
+
+// A click on visible row `row` of the open panel: selects that result the way the
+// arrow keys do, then accepts it with Enter, so the jump and Ctrl-O work as from the
+// keyboard. Returns false (and changes nothing) when the row holds no result.
+panel_click :: proc(app: ^App, row: int) -> bool {
+	if !panel_row_valid(app, row) {
+		return false
+	}
+	sel, scroll, _, _ := panel_list(app)
+	delta := scroll^ + row - sel^
+	#partial switch app.mode {
+	case .Picker:
+		picker_move(app, delta)
+	case .Grep:
+		grep_move(app, delta)
+	case .Symbols:
+		symbols_move(app, delta)
+	case .Locations:
+		locations_move(app, delta)
+	case .Project_Symbols:
+		psym_move(app, delta)
+	}
+	handle_event(app, Key.Enter)
+	return true
+}
+
+// Scrolls the open panel's list by `delta` rows (mouse wheel, trackpad). The selection
+// stays; the next arrow key brings it back into view.
+panel_scroll :: proc(app: ^App, delta: int) {
+	_, scroll, count, ok := panel_list(app)
+	if !ok || delta == 0 {
+		return
+	}
+	scroll^ = clamp(scroll^ + delta, 0, max(count - max(app.picker_rows, 1), 0))
+}

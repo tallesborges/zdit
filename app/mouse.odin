@@ -25,9 +25,10 @@ Mouse :: struct {
 	drag_bar:      Bar_Kind, // scroll bar being dragged
 	grab:          int, // pointer offset inside the dragged thumb, in pixels
 	scroll_acc_x:  f64, // scrolled columns not applied yet
+	swallow:       bool, // a panel row was accepted: ignore the rest of that double click
 	scroll_acc:    f64, // scrolled lines not applied yet (trackpads scroll by pixels)
 	scroll_target: int, // 1: tree, 2: code
-	cursor:        int, // 0: arrow, 1: I-beam, 2: resize; the one last set
+	cursor:        int, // 0: arrow, 1: I-beam, 2: resize, 3: hand; the one last set
 	events:        int, // mouse events handled, except drags (for --selftest-mouse)
 }
 
@@ -170,19 +171,27 @@ panel_open :: proc(app: ^nav.App) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private) // package: app tests drive it without a window
 mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 	app := &st.app
 	l := &st.layout
 	gc := &st.r.gc
+	if clicks > 1 && mouse.swallow {
+		return // the panel closed on the first click; the second must not select text
+	}
+	mouse.swallow = false
 	if bx, by, bw, bh := sidebar_button(app, gc, l^); bw > 0 && in_rect(x, y, {bx, by, bw, bh}) {
 		sidebar_button_press(st) // as Cmd-B, from any mode
 		return
 	}
 	if panel_open(app) {
-		// Inside a panel nothing happens yet; outside, it closes as with Esc.
+		// On a result row: open it, as Enter. Elsewhere inside: nothing. Outside: close
+		// the panel, as Esc.
 		if !in_rect(x, y, l.panel) {
 			nav.close_panel(app)
+			st.dirty = true
+		} else if row := panel_row_at(st, x, y); row >= 0 && nav.panel_click(app, row) {
+			mouse.swallow = true
 			st.dirty = true
 		}
 		return
@@ -290,6 +299,20 @@ mouse_scroll :: proc(st: ^State, x, y: int, lines, columns: f64) {
 	app := &st.app
 	l := &st.layout
 	if panel_open(app) {
+		// The list under the pointer scrolls; outside the panel nothing does.
+		if !in_rect(x, y, l.panel) {
+			return
+		}
+		if mouse.scroll_target != 3 {
+			mouse.scroll_target = 3
+			mouse.scroll_acc = 0
+		}
+		mouse.scroll_acc += lines
+		if n := int(mouse.scroll_acc); n != 0 {
+			mouse.scroll_acc -= f64(n)
+			nav.panel_scroll(app, n)
+			st.dirty = true
+		}
 		return
 	}
 	target := 2
@@ -328,8 +351,9 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	app := &st.app
 	l := &st.layout
 	gc := &st.r.gc
-	row := tree_row_at(st, x, y) if inside && mouse.drag == .None else -1
-	divider := inside && mouse.drag == .None && on_divider(st, x, y)
+	in_panel := inside && panel_open(app) && in_rect(x, y, l.panel)
+	row := tree_row_at(st, x, y) if inside && !in_panel && mouse.drag == .None else -1
+	divider := inside && !in_panel && mouse.drag == .None && on_divider(st, x, y)
 	button := false
 	if inside && l.side_w > 0 && y >= 0 && y < gc.line_h {
 		bx, bw := ignored_button(app, gc, l^)
@@ -340,7 +364,7 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		sidebar = in_rect(x, y, {bx, by, bw, bh})
 	}
 	bar := Bar_Kind.None
-	if inside && mouse.drag == .None {
+	if inside && !in_panel && mouse.drag == .None {
 		bar, _ = bar_at(st, x, y)
 	}
 	if bar != .None {
@@ -365,6 +389,9 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		cursor = 1
 	case bar != .None || mouse.drag == .Bar:
 		cursor = 0
+	case in_panel:
+		pr := panel_row_at(st, x, y)
+		cursor = 3 if pr >= 0 && nav.panel_row_valid(app, pr) else 0
 	case inside && app.doc != nil && !panel_open(app) && x >= l.gutter_w && y >= l.text_y && y < l.text_h:
 		cursor = 1
 	}
@@ -375,6 +402,8 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 			NS.Cursor.IBeamCursor()->set()
 		case 2:
 			msgSend(^NS.Cursor, NS.Cursor, "resizeLeftRightCursor")->set()
+		case 3:
+			NS.Cursor.pointingHandCursor()->set()
 		case:
 			NS.Cursor.arrowCursor()->set()
 		}
@@ -404,4 +433,17 @@ bar_of :: proc(st: ^State, kind: Bar_Kind) -> Bar {
 	case .None:
 	}
 	return {}
+}
+
+// The visible result row of the open panel at a point, or -1 (the query line, the
+// border, or outside the panel). Rows start under the query line, as the panels draw
+// them: py + (row + 1) * line_h + line_h / 8.
+panel_row_at :: proc(st: ^State, x, y: int) -> int {
+	l := &st.layout
+	lh := st.r.gc.line_h
+	top := l.panel[1] + lh + lh / 8
+	if !in_rect(x, y, l.panel) || y < top {
+		return -1
+	}
+	return (y - top) / lh
 }
