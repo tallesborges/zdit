@@ -208,6 +208,12 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        goes back. Not a language server: no types, imports, or other files. Bash:
        functions and the commands that call them, and $variables (every assignment
        counts as a declaration).
+       gR lists candidate uses of the name in all listed files of the same language:
+       the same name in code (not comments or strings), outside declarations, and not
+       shadowed by a local. They are not resolved: another declaration of the same
+       name matches too. The search runs in the background, shows rows as it goes,
+       follows file changes while open, and reports files skipped (over 8 MiB,
+       binary, too slow). On a local name gR says so; gr lists its uses.
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
 Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E show the

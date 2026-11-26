@@ -24,6 +24,7 @@ import "../syntax"
 Nav_Kind :: enum u8 {
 	Declaration, // gd
 	Uses, // gr
+	Project_Uses, // gR: candidate uses in all files (project_uses.odin)
 }
 
 Nav_Result :: struct {
@@ -91,7 +92,15 @@ nav_unavailable :: proc(d: ^Document) -> string {
 
 @(private)
 nav_cmd :: proc(kind: Nav_Kind) -> string {
-	return "gd" if kind == .Declaration else "gr"
+	switch kind {
+	case .Declaration:
+		return "gd"
+	case .Uses:
+		return "gr"
+	case .Project_Uses:
+		return "gR"
+	}
+	return ""
 }
 
 // gd / gr at the cursor.
@@ -279,6 +288,12 @@ nav_run :: proc(app: ^App, kind: Nav_Kind) {
 		case .Not_Found:
 			set_message(app, "gd: no declaration of %s in this file", name)
 		}
+	case .Project_Uses:
+		if idx.names[i].decl == .Local || syntax.nav_visible_local(idx, r.text, i) >= 0 {
+			set_message(app, "gR: %s is local here, so no other file uses it (gr lists its uses)", name)
+			return
+		}
+		puses_start(app, name, r.lang, idx.names[i].ns, syntax.nav_member_side(idx, i))
 	case .Uses:
 		local := syntax.nav_uses(idx, r.text, i, &out)
 		scope := " in its scope" if local >= 0 else ""

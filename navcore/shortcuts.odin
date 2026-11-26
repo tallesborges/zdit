@@ -196,7 +196,7 @@ reveal_toggle :: proc(app: ^App) {
 // the window instead.
 close_panel :: proc(app: ^App) -> bool {
 	switch app.mode {
-	case .Picker, .Grep, .Changes, .Search, .Symbols, .Locations, .Project_Symbols:
+	case .Picker, .Grep, .Changes, .Search, .Symbols, .Locations, .Project_Symbols, .Project_Uses:
 		handle_event(app, Key.Escape)
 		return true
 	case .Normal, .Tree:

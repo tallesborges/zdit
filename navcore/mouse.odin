@@ -191,6 +191,8 @@ panel_list :: proc(app: ^App) -> (sel, scroll: ^int, count: int, ok: bool) {
 		return &app.nav.sel, &app.nav.scroll, len(app.nav.locs), true
 	case .Project_Symbols:
 		return &app.psym.sel, &app.psym.scroll, psym_match_count(app), true
+	case .Project_Uses:
+		return &app.puses.sel, &app.puses.scroll, puses_match_count(app), true
 	}
 	return
 }
@@ -222,6 +224,8 @@ panel_click :: proc(app: ^App, row: int) -> bool {
 		locations_move(app, delta)
 	case .Project_Symbols:
 		psym_move(app, delta)
+	case .Project_Uses:
+		puses_move(app, delta)
 	}
 	handle_event(app, Key.Enter)
 	return true

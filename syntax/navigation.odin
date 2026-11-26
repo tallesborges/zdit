@@ -27,6 +27,7 @@ import "base:runtime"
 import "core:slice"
 import "core:strings"
 import "core:text/regex"
+import "core:time"
 
 // In order of strength: when one node has two captures, the first one here wins.
 Nav_Decl :: enum u8 {
@@ -181,10 +182,15 @@ nav_index_destroy :: proc(idx: ^Nav_Index, allocator := context.allocator) {
 }
 
 // Parses `text` once and collects its names and scopes. ok is false for languages
-// without a navigation query, inputs over MAX_BYTES, and setup failures.
+// without a navigation query, inputs over MAX_BYTES, and setup failures, and when the
+// queries ran out of ctx.budget (then ctx.timed_out is set).
 navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator := context.allocator) -> (idx: Nav_Index, ok: bool) {
 	if len(text) > MAX_BYTES || !navigation_supported(lang) {
 		return {}, false
+	}
+	ctx.timed_out = false
+	if ctx.budget > 0 {
+		ctx.deadline = time.tick_add(time.tick_now(), ctx.budget)
 	}
 	sl := symbol_lang(ctx, lang)
 	nl := nav_lang(ctx, lang)
@@ -208,7 +214,12 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 		}
 	}
 	ts_query_cursor_set_byte_range(ctx.cursor, 0, u32(len(text)))
-	ts_query_cursor_exec(ctx.cursor, nl.query, ts_tree_root_node(tree))
+	opts := TS_Query_Cursor_Options{payload = ctx, progress_callback = symbols_progress}
+	if ctx.budget > 0 {
+		ts_query_cursor_exec_with_options(ctx.cursor, nl.query, ts_tree_root_node(tree), &opts)
+	} else {
+		ts_query_cursor_exec(ctx.cursor, nl.query, ts_tree_root_node(tree))
+	}
 	m: TS_Query_Match
 	for ts_query_cursor_next_match(ctx.cursor, &m) {
 		if len(nl.preds[m.pattern_index]) > 0 && !nav_preds_pass(nl, &m, text) {
@@ -248,6 +259,9 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 				append(&raw, n)
 			}
 		}
+	}
+	if ctx.timed_out {
+		return {}, false
 	}
 	slice.sort_by(raw[:], proc(x, y: Nav_Name) -> bool {
 		if x.start != y.start {
@@ -554,4 +568,46 @@ nav_uses :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> (loc
 		}
 	}
 	return
+}
+
+// Uses of `name` (namespace `ns`) in a file that may refer to a file-level declaration
+// of that name in another file (gR), in file order. Declaration names are left out, and
+// so are plain uses that a local of this file shadows. Member uses (p.x, a::b): when
+// `member_side` (the name is a field or was a member use) only those; else those too,
+// unless this file declares a field of that name (then p.x is that field). Same text is
+// all that links the files: these are candidates, not resolved references.
+nav_name_uses :: proc(idx: Nav_Index, text: []u8, name: string, ns: u8, member_side: bool, out: ^[dynamic]int) {
+	clear(out)
+	same := make([dynamic]int, context.temp_allocator)
+	for n, j in idx.names {
+		if n.ns == ns && int(n.end - n.start) == len(name) && string(text[n.start:n.end]) == name {
+			append(&same, j)
+		}
+	}
+	if len(same) == 0 {
+		return
+	}
+	res := resolve_locals(idx, same[:])
+	has_member := false
+	for j in same {
+		if idx.names[j].decl == .Member {
+			has_member = true
+		}
+	}
+	for j, k in same {
+		u := idx.names[j]
+		if u.decl != .None {
+			continue
+		}
+		if u.member ? (member_side || !has_member) : (!member_side && res[k] < 0) {
+			append(out, j)
+		}
+	}
+}
+
+// Whether the name at `i` is a field or a member use (p.x, a::b): gR then lists member
+// uses only.
+nav_member_side :: proc(idx: Nav_Index, i: int) -> bool {
+	n := idx.names[i]
+	return n.decl == .Member || (n.decl == .None && n.member)
 }

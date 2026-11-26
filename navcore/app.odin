@@ -15,6 +15,7 @@ Mode :: enum {
 	Symbols, // symbols in the current file (symbols.odin)
 	Locations, // gd / gr results with several places (navigation.odin)
 	Project_Symbols, // symbols in all files (project_symbols.odin)
+	Project_Uses, // gR: candidate uses in all files (project_uses.odin)
 }
 
 Key :: enum {
@@ -114,6 +115,7 @@ App :: struct {
 	changes:      Changes,
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
+	puses:        Project_Uses, // gR: candidate uses in all files (project_uses.odin)
 	preview:      Preview, // the symbol lists' live preview (preview.odin)
 	nav:          Navigation, // gd / gr (navigation.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
@@ -158,6 +160,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= changes_poll(app)
 	hl_changed |= symbols_poll(app)
 	hl_changed |= psym_poll(app)
+	hl_changed |= puses_poll(app)
 	hl_changed |= nav_poll(app)
 	hl_changed |= ignored_poll(app)
 	if app.files_done {
@@ -174,6 +177,7 @@ app_tick :: proc(app: ^App) -> bool {
 			refilter(app, keep_selection = true)
 		}
 		psym_sync_snapshot(app)
+		puses_sync_snapshot(app)
 	}
 	if done {
 		app.files_done = true
@@ -207,6 +211,9 @@ set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
 	}
 	if panel_changed && app.mode == .Project_Symbols {
 		psym_move(app, 0)
+	}
+	if panel_changed && app.mode == .Project_Uses {
+		puses_move(app, 0)
 	}
 }
 
@@ -281,6 +288,8 @@ handle_event :: proc(app: ^App, ev: Event) {
 		locations_event(app, ev)
 	case .Project_Symbols:
 		psym_event(app, ev)
+	case .Project_Uses:
+		puses_event(app, ev)
 	}
 }
 
@@ -397,6 +406,11 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case 'r':
 			if pending_g {
 				nav_request(app, .Uses) // gr
+			}
+			return
+		case 'R':
+			if pending_g {
+				nav_request(app, .Project_Uses) // gR
 			}
 			return
 		case 's':
@@ -848,6 +862,7 @@ app_destroy :: proc(app: ^App) {
 	changes_stop(&app.changes)
 	symbols_stop(&app.symbols)
 	psym_stop(&app.psym)
+	puses_stop(app)
 	nav_stop(&app.nav)
 	file_watch_stop(&app.file_watch)
 	for k in app.ignored_dirs {
