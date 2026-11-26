@@ -195,7 +195,7 @@ test_project_symbols_index_and_jump :: proc(t: ^testing.T) {
 	handle_event(app, Key.Ctrl_O)
 	testing.expect_value(t, app.view.cursor, 0)
 
-	// Esc closes without moving; Cmd-R still lists the current file only.
+	// Esc closes without moving; gs still lists the current file only.
 	handle_event(app, Key.Project_Symbols)
 	handle_event(app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Normal)
@@ -362,7 +362,7 @@ test_project_symbols_workload :: proc(t: ^testing.T) {
 	testing.expect_value(t, row.label, "target_000")
 }
 
-// gs and gS in the reader open the Cmd-R and Cmd-Shift-R lists. Other g keys, s and S
+// gs and gS in the reader open this file's list and the Cmd-Shift-R one. Other g keys, s and S
 // alone, and text typed in the lists are unchanged.
 @(test)
 test_gs_and_gS :: proc(t: ^testing.T) {
@@ -405,7 +405,7 @@ test_gs_and_gS :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(app.picker.query[:]), "gs")
 	handle_event(app, Key.Escape)
 
-	// A selection ends when the list opens, as with Cmd-R.
+	// A selection ends when the list opens, as with Key.Symbols.
 	type(app, "vl")
 	testing.expect(t, app.visual.kind != .None)
 	type(app, "gs")

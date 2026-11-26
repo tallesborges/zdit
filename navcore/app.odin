@@ -40,7 +40,7 @@ Key :: enum {
 	Tab, // jump forward in the reader
 	Files, // toggle the file picker (the palette's Space f command)
 	Reveal, // Cmd-Shift-E: show the current file in the tree, or go back to the code
-	Symbols, // Cmd-R: symbols in the current file
+	Symbols, // symbols in the current file (gs; the Cmd-P palette)
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
 	Prev_Tab, // Cmd-Shift-[: previous file tab
 	Project_Symbols, // Cmd-Shift-R, Cmd-Option-O: symbols in all files

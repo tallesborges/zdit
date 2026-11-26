@@ -56,7 +56,7 @@ test_preview_dock_layout :: proc(t: ^testing.T) {
 	full_rows := app.rows
 	testing.expect_value(t, l.pbutton[2], 0) // no list: no button
 
-	// Cmd-R: on by default, docked.
+	// gs: on by default, docked.
 	nav.handle_event(app, nav.Key.Symbols)
 	for !nav.symbols_ready(app) && time.duration_seconds(time.tick_since(start)) < 20 {
 		nav.app_tick(app)
@@ -188,7 +188,8 @@ test_preview_shortcut_route :: proc(t: ^testing.T) {
 	testing.expect(t, app.mode == .Picker && string(app.picker.query[:]) == "m")
 	nav.handle_event(app, nav.Key.Escape)
 
-	handle_key(st, key_event("r", "r", 15, {.Command})) // Cmd-R
+	nav.handle_event(app, 'g') // g s: this file's symbols
+	nav.handle_event(app, 's')
 	testing.expect_value(t, app.mode, nav.Mode.Symbols)
 	handle_key(st, cmd_opt_p)
 	testing.expect(t, !app.preview_on[.Symbols])

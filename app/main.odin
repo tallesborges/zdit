@@ -261,7 +261,7 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        Scroll bars (code: both axes; tree) show when the content does not fit: drag
        the thumb, or click the track to move one page. A sideways swipe, sideways
        wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
-       In the Ctrl-P, Cmd-R, Cmd-Shift-R, project search, and gd / gr lists, a click on
+       In the Ctrl-P, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
        a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        Esc hides the inline diff (d o), else the search matches; n/N or a new search
@@ -286,7 +286,7 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        a staged hunk under unstaged edits (the line is near). Deleted files are listed
        but cannot be opened. While shown it refreshes when files or the Git index
        change (from a subfolder of a repository, staging needs r).
-Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
+Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes). Rust, Go, and Odin functions
        and methods show their parameters and result as the source declares them. Type
@@ -296,7 +296,8 @@ Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go
        its file and line). The index is built in the background the first time it
        opens, shows results while it grows, and follows file changes; files over
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
-       code, gs opens the Cmd-R list and gS the Cmd-Shift-R one (Zed Vim mode keys).
+       code and the tree, gs opens this file's list and gS the Cmd-Shift-R one (Zed Vim
+       mode keys); the Cmd-P palette lists both there (type "symbols").
        Cmd-O (IntelliJ: Go to Type) is the same list from the same index with only
        type declarations: structs, classes, enums, unions, interfaces, traits, and
        type aliases. Cmd-Option-O (IntelliJ: Go to Symbol) is Cmd-Shift-R. From one of
@@ -317,7 +318,7 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        name matches too. The search runs in the background, shows rows as it goes,
        follows file changes while open, and reports files skipped (over 8 MiB,
        binary, too slow). On a local name gR says so; gr lists its uses.
-Preview: every result list (Ctrl-P files, Cmd-Shift-F text, Cmd-R and Cmd-Shift-R
+Preview: every result list (Ctrl-P files, Cmd-Shift-F text, gs and Cmd-Shift-R
        symbols, gd / gr / gR) has a Preview switch: Cmd-Option-P or the "Preview ⌘⌥P"
        button over the list. On, the list is docked under the code (the sidebars stay
        visible) and moving the selection or typing shows the selected place in the
@@ -352,7 +353,7 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        selected with its status, and the tree shows status letters. Git is read in the
        background with the sidebar hidden too, then kept fresh as files change.
        ]m [m function starts, ]M [M function ends, ]] [[ section starts, ][ [] section
-       ends (top-level declarations; Markdown headings), from the Cmd-R symbols.
+       ends (top-level declarations; Markdown headings), from this file's gs symbols.
        Hunk, function, and section moves are jumps (Ctrl-O). ]b [b next / previous
        tab, ]B [B last / first tab (tab order, not jumps).
        d o shows the Git change at the cursor in place, read-only: removed lines as
@@ -362,8 +363,8 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        and the Git sidebar move it; d o again or Esc hides it. The file and the index
        do not change. It waits for a new Git read after the file or the index changes,
        cuts large hunks to fit ("… N more lines"), and needs at least 8 text rows.
-       Outline aliases: gs, gO, Space s as Cmd-R; gS, Space S, Cmd-T, Cmd-Option-O as
-       Cmd-Shift-R.
+       Outline aliases: gO, Space s as gs; gS, Space S, Cmd-T, Cmd-Option-O as
+       Cmd-Shift-R. Cmd-R is not a zdit key.
 Zed:   Cmd-Shift-F project search, Cmd-Shift-E show the file in the tree (from the
        tree: back to the code), Cmd-W closes the open panel (picker, search, changes,
        / input), else the active tab. g / also opens project search.
@@ -393,7 +394,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        the panel to resize it. In the terminal, keys go to the shell (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
        panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P (the
-       command palette), Cmd-Shift-O, Cmd-R, Cmd-T, Cmd-O, Cmd-Option-O, Cmd-Shift-F,
+       command palette), Cmd-Shift-O, Cmd-T, Cmd-O, Cmd-Option-O, Cmd-Shift-F,
        Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the code and open
        their view there. When the shell exits, the panel closes and the
        next Cmd-J starts a new shell. Settings: the Ghostty config, then

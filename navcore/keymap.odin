@@ -29,7 +29,7 @@ Key_Context :: enum u8 {
 	Search, // the / input
 	Line_Jump, // the : input
 	Grep, // Cmd-Shift-F
-	Symbols, // Cmd-R
+	Symbols, // gs
 	Project_Symbols, // Cmd-Shift-R
 	Locations, // gd / gr with several places
 	Project_Uses, // gR
@@ -367,7 +367,6 @@ BINDINGS := [?]Binding {
 	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
 	// Everywhere.
 	{keys = {"Cmd-P"}, does = "run a command by name (again: close)", ctx = EVERYWHERE, act = .Palette_Toggle, also = "command palette actions Zed", group = .Help},
-	{keys = {"Cmd-R"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed", group = .Symbols},
 	{keys = {"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed go to symbol IntelliJ", group = .Symbols},
 	{keys = {"Cmd-O"}, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
@@ -729,7 +728,7 @@ key_hint_visible :: proc(app: ^App) -> bool {
 }
 
 // Sorts binding indices for showing: by group (Key_Group order), then keys that do the
-// same thing side by side (g s next to Cmd-R: both "symbols in this file"), then table
+// same thing side by side (g S next to Cmd-Shift-R: both "symbols in all files"), then table
 // order. The Space overview, the prefix hints, and the Cmd-/ list all use it.
 key_sheet_sort :: proc(rows: []int) {
 	// For each row, the first table index among `rows` that does the same thing.

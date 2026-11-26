@@ -136,7 +136,7 @@ test_panel_click :: proc(t: ^testing.T) {
 	testing.expect(t, panel_click(app, 0))
 	testing.expect_value(t, app.doc.path, "src/lib.rs")
 
-	// Cmd-R: a click and Down + Enter on the same row land on the same place, with
+	// gs: a click and Down + Enter on the same row land on the same place, with
 	// the same way back.
 	cursor_on(app, "fn alpha")
 	before := app.view

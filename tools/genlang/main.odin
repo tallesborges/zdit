@@ -253,7 +253,7 @@ check_langs :: proc(langs, queries: []Lang) {
 			fail(l.line, "navigation query %s does not exist", l.navigation)
 		}
 		if len(l.navigation) > 0 && len(l.symbols) == 0 {
-			fail(l.line, "language %s: `navigation` needs `symbols` (gd uses the Cmd-R declarations)", l.name)
+			fail(l.line, "language %s: `navigation` needs `symbols` (gd uses the gs declarations)", l.name)
 		}
 		for h in l.highlights {
 			if i := strings.index_byte(h, ':'); i >= 0 {

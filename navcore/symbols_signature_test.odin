@@ -6,7 +6,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-// Cmd-R on a Go file: functions and methods carry their declared signatures, the
+// gs on a Go file: functions and methods carry their declared signatures, the
 // filter matches names only, and Enter still jumps to the name.
 @(test)
 test_symbols_signatures :: proc(t: ^testing.T) {

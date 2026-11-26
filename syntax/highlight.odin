@@ -60,7 +60,7 @@ Lang_Info :: struct {
 	language:   proc "c" () -> ^TS_Language,
 	query:      string, // highlights.scm
 	precedence: Precedence,
-	symbols:    string, // optional symbol query for Cmd-R (symbols.odin)
+	symbols:    string, // optional symbol query for gs (symbols.odin)
 	navigation: string, // optional query for gd / gr (navigation.odin)
 }
 
@@ -264,7 +264,7 @@ kind_for_capture :: proc(name: string) -> (kind: Kind, ok: bool) {
 
 // ---------------------------------------------------------------- query state
 
-// Which query of a language: highlights.scm, the Cmd-R symbols, or gd / gr names.
+// Which query of a language: highlights.scm, the gs symbols, or gd / gr names.
 @(private)
 Query_Kind :: enum u8 {
 	Highlights,

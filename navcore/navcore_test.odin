@@ -427,7 +427,7 @@ test_highlight_async :: proc(t: ^testing.T) {
 }
 
 // An extensionless script with a Bash or Python #! line gets that language's colors and
-// Cmd-R symbols; other interpreters stay plain.
+// gs symbols; other interpreters stay plain.
 @(test)
 test_shebang_document :: proc(t: ^testing.T) {
 	dir := make_temp_dir()

@@ -1,4 +1,4 @@
-// Declarations in one file, for the symbol list (Cmd-R): a Tree-sitter query per
+// Declarations in one file, for the symbol list (gs): a Tree-sitter query per
 // language captures each declaration node (@definition.<kind>) and its name (@name).
 // Go methods also capture their receiver type (@scope). Functions and methods capture
 // the parts of their declared signature (@signature; see signature.odin). No text

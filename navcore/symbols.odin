@@ -11,7 +11,7 @@ import "core:unicode/utf8"
 
 import "../syntax"
 
-// Symbols in the current file (Cmd-R): declarations from a Tree-sitter query (see
+// Symbols in the current file (gs): declarations from a Tree-sitter query (see
 // syntax/symbols.odin), fuzzy-filtered by name. Functions and methods also show the
 // signature their source declares (syntax/signature.odin); it is not matched. Moving
 // the selection or filtering previews the symbol in the reader (preview.odin). Enter

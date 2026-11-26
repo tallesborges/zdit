@@ -2,15 +2,15 @@
 // queries over one parse. Not a language server: names match by text, and scopes are
 // syntax nodes, so this is a good guess, not name resolution.
 //
-// The declarations of the Cmd-R list (the @name of the symbols query) count as
+// The declarations of the gs list (the @name of the symbols query) count as
 // declarations for the whole file (impl blocks excepted). The navigation query
 // (`navigation` in syntax/languages.manifest, syntax/queries/<lang>-navigation.scm)
 // adds the rest with these captures:
 //   @local[.var]       a name declared for the rest of its innermost @scope; wins over
-//                      a Cmd-R declaration of the same node (a function in a function)
+//                      a gs declaration of the same node (a function in a function)
 //   @after             with @local: the local is visible from the end of this node
 //                      (`let x = x + 1` uses the outer x on the right)
-//   @definition[.var]  a name declared for the whole file that Cmd-R does not list
+//   @definition[.var]  a name declared for the whole file that gs does not list
 //   @member            a field or variant, reached through @reference.member uses only;
 //                      right after `=` it is a value, so a use (Odin `A = LIMIT`)
 //   @member.implicit   a member that plain uses reach too (Swift and Kotlin properties:
@@ -35,7 +35,7 @@ import "core:time"
 Nav_Decl :: enum u8 {
 	None, // a use
 	Local,
-	Global, // in the Cmd-R list
+	Global, // in the gs list
 	Member,
 	Definition,
 }
@@ -46,7 +46,7 @@ Nav_Name :: struct {
 	member:     bool, // a use that is never a local (@reference.member)
 	implicit:   bool, // Member: plain uses reach it too (@member.implicit)
 	ns:         u8, // 0, or 1 for `.var`
-	sym:        Symbol_Kind, // for Global: the Cmd-R kind
+	sym:        Symbol_Kind, // for Global: the gs kind
 	scope:      i32, // innermost @scope that holds the name, or -1
 	vis:        u32, // Local: visible from here (start, or the end of its @after node)
 }

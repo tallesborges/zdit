@@ -255,7 +255,7 @@ test_symbols_external_edit :: proc(t: ^testing.T) {
 	testing.expect_value(t, at_cursor(app, 3), "new")
 	testing.expect_value(t, line_of(app.doc, app.view.cursor), 12) // moved down 3 lines
 
-	// Closed list, changed file: Cmd-R parses the new text, not the cached list.
+	// Closed list, changed file: gs parses the new text, not the cached list.
 	parses := app.symbols.parses
 	put(&e, "src/lib.rs", "fn only_one() {}\n")
 	start := time.tick_now()

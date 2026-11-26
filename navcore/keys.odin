@@ -105,8 +105,8 @@ has_global_key :: proc(b: ^Binding) -> bool {
 	return false
 }
 
-// The keys of a palette row: the shortcuts first, then the chords ("Cmd-R, Cmd-Shift-O,
-// g s, g O, Space s").
+// The keys of a palette row: the shortcuts first, then the chords ("Cmd-T, Cmd-Shift-R,
+// Cmd-Option-O, g S, Space S").
 palette_keys :: proc(app: ^App, row: Key_Row, allocator := context.temp_allocator) -> string {
 	same := make([dynamic]int, context.temp_allocator)
 	palette_same(int(row.binding), app.keys.ctx, &same)

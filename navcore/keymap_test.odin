@@ -884,12 +884,18 @@ test_palette :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, .Palette_Toggle not_in acts && .Keys_Open not_in acts && .Keys_Toggle in acts)
 	testing.expect(t, .Symbols in acts && .Scroll_Middle in acts && .Quit in acts && .Files_Open in acts)
-	// One row for g s, Cmd-R, ...: the shortcut runs it; the shortcuts are shown first.
+	// One row for g s, g O, Space s: no shortcut (Cmd-R is not a zdit key), a chord runs it.
 	set_text(&app.keys.query, "symbols in this file")
 	keys_refilter(app)
 	row := app.keys.rows[app.keys.sel]
 	testing.expect_value(t, BINDINGS[row.binding].act, Key_Action.Symbols)
-	testing.expect_value(t, palette_keys(app, row), "Cmd-R, g s, g O, Space s")
+	testing.expect_value(t, palette_keys(app, row), "g s, g O, Space s")
+	testing.expect(t, !has_cmd_key(&BINDINGS[row.binding]))
+	// All files: the shortcuts first, then the chords, on the shortcut's row.
+	set_text(&app.keys.query, "symbols in all files")
+	keys_refilter(app)
+	row = app.keys.rows[app.keys.sel]
+	testing.expect_value(t, palette_keys(app, row), "Cmd-T, Cmd-Shift-R, Cmd-Option-O, g S, Space S")
 	testing.expect(t, has_cmd_key(&BINDINGS[row.binding]))
 	// A key name finds it too; Space and Ctrl-P are list keys, not a prefix or files.
 	set_text(&app.keys.query, "")
@@ -1100,8 +1106,8 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Git review 4, Files & tree 6, Tabs & windows 9, Terminal 2, Help 4")
-	// Aliases: g s next to Cmd-R, ] b next to Cmd-Shift-].
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 6, Tabs & windows 9, Terminal 2, Help 4")
+	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {
 		append(&order, binding_keys(&BINDINGS[i]))
@@ -1110,7 +1116,8 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		i, _ := slice.linear_search(order, k)
 		return i
 	}
-	testing.expect_value(t, at(order[:], "Cmd-R"), at(order[:], "g s, g O, Space s") + 1)
+	testing.expect_value(t, at(order[:], "Cmd-T, Cmd-Shift-R, Cmd-Option-O"), at(order[:], "g S, Space S") + 1)
+	testing.expect_value(t, global_action("Cmd-R"), Key_Action.None)
 	testing.expect_value(t, at(order[:], "Cmd-Shift-]"), at(order[:], "] b") + 1)
 	// The tree: its rows first, as in its event code.
 	tree := make([dynamic]string, context.temp_allocator)

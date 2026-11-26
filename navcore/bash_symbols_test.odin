@@ -8,7 +8,7 @@ import "core:time"
 
 import "../syntax"
 
-// Cmd-R on an extensionless Bash script (found by its #! line): lists its functions,
+// gs on an extensionless Bash script (found by its #! line): lists its functions,
 // and Enter jumps to one.
 @(test)
 test_symbols_bash_script :: proc(t: ^testing.T) {

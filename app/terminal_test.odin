@@ -34,6 +34,7 @@ test_terminal_route :: proc(t: ^testing.T) {
 	testing.expect_value(t, global_spec(false, true, true, false, KEY_GRAVE, "`", buf[:]), "") // Ctrl-Option-`
 	testing.expect_value(t, global_spec(false, true, false, false, 8, "c", buf[:]), "") // Ctrl-C
 	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 40, "k", buf[:])), nav.Key_Action.None)
+	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 15, "r", buf[:])), nav.Key_Action.None) // Cmd-R: the shell's
 	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 9, "v", buf[:])), nav.Key_Action.None)
 }
 

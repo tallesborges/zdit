@@ -110,7 +110,7 @@ clear_query :: proc(app: ^App) {
 	}
 }
 
-// Cmd-R / gs: moving the selection or filtering shows the symbol with context; Esc
+// gs: moving the selection or filtering shows the symbol with context; Esc
 // restores the exact cursor and scroll; Enter makes one jump from the origin.
 @(test)
 test_preview_current_file :: proc(t: ^testing.T) {
@@ -388,7 +388,7 @@ test_preview_jumps_and_clicks :: proc(t: ^testing.T) {
 		app.view = origin
 	}
 
-	// Cmd-R, Down (preview), Enter: one jump; Ctrl-O to the origin, then notes.md.
+	// gs, Down (preview), Enter: one jump; Ctrl-O to the origin, then notes.md.
 	handle_event(app, Key.Symbols)
 	testing.expect(t, until(&e, symbols_ready))
 	handle_event(app, Key.Down)
@@ -398,7 +398,7 @@ test_preview_jumps_and_clicks :: proc(t: ^testing.T) {
 	one_jump(t, app, lib, origin)
 	back_twice(t, app, lib, origin, notes)
 
-	// Cmd-R, Down (preview), a click on another row: one jump to the clicked row.
+	// gs, Down (preview), a click on another row: one jump to the clicked row.
 	handle_event(app, Key.Symbols)
 	testing.expect(t, until(&e, symbols_ready))
 	handle_event(app, Key.Down)

@@ -42,7 +42,7 @@ on_select :: proc(c: Color) -> Color {
 @(private = "file")
 SYM_TAG_CELLS :: 8
 
-// Symbol list panel (Cmd-R): query line, then one row per symbol: the kind tag in its
+// Symbol list panel (gs): query line, then one row per symbol: the kind tag in its
 // syntax color, the scope muted, the name (matched letters marked as in project search),
 // the declared signature of a function or method muted, and the line number on the right.
 build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
@@ -174,7 +174,7 @@ sym_row_text :: proc(r: ^Renderer, e: nav.Symbol_Entry, x, ry, avail: int, query
 
 // Project symbol panel (Cmd-Shift-R; Cmd-O: types only): query line with the index
 // state, then one row per
-// match: kind tag, label and signature as in the Cmd-R list, and "path:line" on the
+// match: kind tag, label and signature as in the gs list, and "path:line" on the
 // right, cut from the left so the file name and line stay.
 build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()

@@ -27,7 +27,7 @@ import "../syntax"
 // Hunk and file motions use the Git changes the sidebar reads (changes.odin), also
 // while it is hidden: the first one reads them in the background and moves when they
 // are ready; after that they stay fresh as files change. Function and section motions
-// parse the open file in the background (the Cmd-R symbol query, syntax/symbols.odin);
+// parse the open file in the background (the gs symbol query, syntax/symbols.odin);
 // a parse is reused while the text stays the same. Every hunk, function, and section
 // move is a jump (Ctrl-O goes back); a waiting move is dropped when the cursor, the
 // file, or the focus changes first.

@@ -169,7 +169,7 @@ mtest_start :: proc(st: ^State) {
 	ctrl_d := Key_Post{"\x04", "d", 2, {.Control}}
 	ctrl_u := Key_Post{"\x15", "u", 32, {.Control}}
 	cmd_p := Key_Post{"p", "p", 35, {.Command}}
-	cmd_r := Key_Post{"r", "r", 15, {.Command}}
+	s_ := mk("s", 1)
 	cmd_b := Key_Post{"b", "b", 11, {.Command}}
 	cmd_sf := Key_Post{"f", "F", 3, {.Command, .Shift}}
 	ctrl_sg := Key_Post{"\x07", "G", 5, {.Control, .Shift}}
@@ -194,7 +194,7 @@ mtest_start :: proc(st: ^State) {
 		}
 		mtext(s, "step_1")
 		s = madd(t, .Changes, esc, ctrl_sg, down, down)
-		s = madd(t, .Symbols, esc, cmd_r)
+		s = madd(t, .Symbols, esc, g, s_)
 		mtext(s, "st")
 		madd(t, .None, down, down, esc, cmd_sr, cmd_sl, cmd_b, cmd_b)
 		s = madd(t, .Edited)

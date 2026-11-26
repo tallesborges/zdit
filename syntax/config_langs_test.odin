@@ -205,7 +205,7 @@ test_config_fences :: proc(t: ^testing.T) {
 	})
 }
 
-// Cmd-R in a justfile lists its recipes (JSON, go.mod, and TOML have no symbol list).
+// gs in a justfile lists its recipes (JSON, go.mod, and TOML have no symbol list).
 @(test)
 test_just_symbols :: proc(t: ^testing.T) {
 	ctx: Symbol_Context
