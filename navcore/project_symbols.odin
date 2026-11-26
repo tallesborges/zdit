@@ -123,14 +123,13 @@ PSYM_MAX_WORKERS :: 4
 PSYM_PARSE_BUDGET :: 5 * time.Second
 
 // Whether `path` may hold symbols: its name selects a language with a symbol query,
-// or it has no extension (a #! line may select one).
+// or its text may select one (no extension: a #! line; .h: Objective-C).
 psym_candidate :: proc(path: string) -> bool {
 	lang := syntax.language_for_path(path)
 	if lang != .None {
 		return syntax.symbols_supported(lang)
 	}
-	base := path[strings.last_index_byte(path, '/') + 1:]
-	return strings.last_index_byte(base, '.') <= 0
+	return syntax.language_from_text(path)
 }
 
 open_project_symbols :: proc(app: ^App) {

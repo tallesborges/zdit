@@ -391,3 +391,53 @@ test_gs_and_gS :: proc(t: ^testing.T) {
 	handle_event(app, Key.Project_Symbols)
 	testing.expect_value(t, app.mode, Mode.Project_Symbols)
 }
+
+// Cmd-Shift-R (gS) indexes Swift, Objective-C, Kotlin (Gradle scripts too), and Java
+// files, and .h files whose text is Objective-C. C++ (highlighting only), C headers,
+// and Objective-C++ (.mm, not mapped) are not indexed.
+@(test)
+test_project_symbols_native_langs :: proc(t: ^testing.T) {
+	e: Env
+	setup(t, &e, {
+		"ios/Point.swift", "struct Point {\n    func length(scale: Double) -> Double { scale }\n}\n",
+		"ios/Shape.h", "#import <Foundation/Foundation.h>\n@interface Shape : NSObject\n- (void)drawIn:(CGRect)rect;\n@end\n",
+		"ios/Shape.m", "@implementation Shape\n- (void)drawIn:(CGRect)rect {}\n@end\n",
+		"ios/vec.h", "struct vec { int x; };\nint vec_len(struct vec v);\n",
+		"ios/Mixed.mm", "@interface Mixed\n- (void)mixedOnly;\n@end\n",
+		"android/App.kt", "class App {\n    fun launchMain(args: Array<String>): Int = 0\n}\n",
+		"android/build.gradle.kts", "fun gradleHelper() {}\n",
+		"android/Main.java", "class Main {\n    static void runTask(int n) {}\n}\n",
+		"core/geo.cpp", "int cpp_only() { return 0; }\n",
+	})
+	defer teardown(&e)
+	app := &e.app
+	testing.expect(t, open_path(app, "ios/Point.swift"))
+	app.mode = .Normal
+	handle_event(app, Key.Project_Symbols)
+	testing.expect(t, until(&e, psym_idle))
+	// Listed by name: the Swift, Objective-C, Kotlin, and Java files, and both .h files
+	// (their text decides); geo.cpp and Mixed.mm are not.
+	testing.expect_value(t, len(app.psym.files), 7)
+
+	type(app, "length")
+	testing.expect_value(t, rows(app), "method Point.length(scale: Double) -> Double ios/Point.swift:2\n")
+	clear_query(app)
+	type(app, "drawin")
+	got := rows(app)
+	testing.expectf(t, strings.contains(got, "method Shape.drawIn:(CGRect)rect ios/Shape.h:3\n"), "%q", got)
+	testing.expectf(t, strings.contains(got, "method Shape.drawIn:(CGRect)rect ios/Shape.m:2\n"), "%q", got)
+	clear_query(app)
+	type(app, "launchmain")
+	testing.expect_value(t, rows(app), "method App.launchMain(args: Array<String>): Int android/App.kt:2\n")
+	clear_query(app)
+	type(app, "gradlehelper")
+	testing.expect_value(t, rows(app), "fn gradleHelper() android/build.gradle.kts:1\n")
+	clear_query(app)
+	type(app, "runtask")
+	testing.expect_value(t, rows(app), "method Main.runTask(int n) android/Main.java:2\n")
+	for q in ([]string{"cpponly", "veclen", "mixedonly"}) {
+		clear_query(app)
+		type(app, q)
+		testing.expectf(t, rows(app) == "", "%s: %q", q, rows(app))
+	}
+}

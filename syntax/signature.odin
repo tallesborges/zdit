@@ -17,7 +17,7 @@ signature :: proc(text: []u8, s: Symbol, lang: Language, allocator := context.al
 		return ""
 	}
 	src := text[s.sig_start:s.sig_end]
-	nested := lang != .Go // Rust and Odin block comments nest
+	nested := lang == .Rust || lang == .Odin || lang == .Swift || lang == .Kotlin // their block comments nest
 	python := lang == .Python // # comments; // is floor division
 	b := strings.builder_make(allocator)
 	space, broke := false, false // a pending space; it held a line break or comment

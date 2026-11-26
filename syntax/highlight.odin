@@ -101,16 +101,52 @@ language_for_path :: proc(path: string) -> Language {
 	return lookup(EXTENSIONS, base[dot + 1:])
 }
 
-// Language from the file name, and for a file without an extension, from its #! line.
+// Language from the file name; for a file without an extension, from its #! line; for
+// a .h file, Objective-C when the text has Objective-C declarations (see objc_header).
 language_for_file :: proc(path: string, text: []u8) -> Language {
 	if l := language_for_path(path); l != .None {
 		return l
 	}
 	base := path[strings.last_index_byte(path, '/') + 1:]
-	if strings.last_index_byte(base, '.') > 0 {
+	if dot := strings.last_index_byte(base, '.'); dot > 0 {
+		if strings.equal_fold(base[dot + 1:], "h") && objc_header(text) {
+			return .Objc
+		}
 		return .None // an extension that no language claims
 	}
 	return lookup(SHEBANGS, shebang_interpreter(text))
+}
+
+// Whether language_for_file can select a language for `path` from its text when the
+// name alone does not: files without an extension (#! line) and .h files.
+language_from_text :: proc(path: string) -> bool {
+	base := path[strings.last_index_byte(path, '/') + 1:]
+	dot := strings.last_index_byte(base, '.')
+	return dot <= 0 || strings.equal_fold(base[dot + 1:], "h")
+}
+
+// A .h file is Objective-C when a line in its first 256 KB starts with @interface,
+// @protocol, @implementation, @class, or @import. #import alone is not enough (an
+// umbrella header stays plain). C and C++ headers have none of these, so they stay
+// plain: .h is not mapped to C or C++.
+@(private)
+objc_header :: proc(text: []u8) -> bool {
+	s := string(text[:min(len(text), 256 << 10)])
+	for line in strings.split_lines_iterator(&s) {
+		t := strings.trim_left(line, " \t")
+		if len(t) < 2 || t[0] != '@' {
+			continue
+		}
+		for kw in ([]string{"interface", "protocol", "implementation", "class", "import"}) {
+			if strings.has_prefix(t[1:], kw) {
+				rest := t[1 + len(kw):]
+				if len(rest) == 0 || rest[0] == ' ' || rest[0] == '\t' || rest[0] == ';' {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // The interpreter's name in a first line such as "#!/bin/bash", "#!/usr/bin/env bash",
@@ -237,6 +273,8 @@ Pred_Op :: enum {
 	Not_Match,
 	Has_Parent,
 	Not_Has_Parent,
+	Has_Ancestor,
+	Not_Has_Ancestor,
 }
 
 @(private)
@@ -455,6 +493,10 @@ parse_predicate :: proc(ls: ^Lang_State, steps: []TS_Query_Predicate_Step, prior
 		p.op = .Has_Parent
 	case "not-has-parent?":
 		p.op = .Not_Has_Parent
+	case "has-ancestor?":
+		p.op = .Has_Ancestor
+	case "not-has-ancestor?":
+		p.op = .Not_Has_Ancestor
 	case:
 		return
 	}
@@ -555,6 +597,18 @@ predicates_pass :: proc(ls: ^Lang_State, m: ^TS_Query_Match, text: []u8) -> bool
 				}
 			}
 			pass = hit == (p.op == .Has_Parent)
+		case .Has_Ancestor, .Not_Has_Ancestor:
+			hit := false
+			for a := ts_node_parent(node); !hit && !ts_node_is_null(a); a = ts_node_parent(a) {
+				at := string(ts_node_type(a))
+				for arg in p.args {
+					if arg.capture < 0 && arg.str == at {
+						hit = true
+						break
+					}
+				}
+			}
+			pass = hit == (p.op == .Has_Ancestor)
 		}
 		if !pass {
 			return false

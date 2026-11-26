@@ -218,10 +218,13 @@ Opens a folder (default: the current one) with a file tree on the left.
 The file is relative to the folder. Files come from Git (tracked, then untracked
 and not ignored); outside Git, from a walk of the folder.
 Syntax colors (Tree-sitter) for Odin, Rust, Go, Markdown, Bash (.sh, .bash, .bashrc,
-and files without an extension that start with #! bash or sh), JSON, TOML, go.mod,
-Just, JavaScript (.js .mjs .cjs .jsx), TypeScript (.ts .mts .cts .tsx), HTML (with
-<script> and <style>), and CSS, and lock files whose format is known by name
-(Cargo.lock, uv.lock, poetry.lock, bun.lock, composer.lock, ...); other files are plain.
+and files without an extension that start with #! bash or sh), Python (.py .pyi, and
+#! python or python3), JSON, TOML, go.mod, Just, JavaScript (.js .mjs .cjs .jsx),
+TypeScript (.ts .mts .cts .tsx), HTML (with <script> and <style>), CSS, Swift,
+Objective-C (.m, and .h files with @interface, @protocol, @implementation, @class, or
+@import), C++ (.cpp .cc .cxx .hpp .hh .hxx), Kotlin (.kt .kts), and Java, and lock
+files whose format is known by name (Cargo.lock, uv.lock, poetry.lock, bun.lock,
+composer.lock, ...); other files (C, other .h files, .mm) are plain.
 The languages and file names are listed in syntax/languages.manifest.
 A file shows as plain text first and gets its colors when the background parse ends.
 Files that change on disk (an editor or agent writes, renames over, deletes, or adds

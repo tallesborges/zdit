@@ -26,14 +26,18 @@
 #   include     <folder in the repo>... extra include folders for scanner.c
 #   symbol      <C function>                default: tree_sitter_<name>
 #   highlights  <path in the repo>...       required unless `internal`; several are
-#               joined in order; <language>:<path> takes a file from that language's
-#               repo (TypeScript reuses JavaScript's query, as its tree-sitter.json does)
+#               joined in order; <name>:<path> takes a file from the repo of that
+#               language (TypeScript reuses JavaScript's query, as its tree-sitter.json
+#               does) or of that `queries` line
 #   extra_highlights <path from the project root>      optional
 #   precedence  first | last                required unless `internal`
 #   extensions, files, fences, shebangs: lowercase names, optional
 #   symbols     <path from the project root>                optional
 #   navigation  <path from the project root>                optional, needs symbols
 #   internal                                not selected by file name (Markdown inline)
+#
+# A top-level `queries <name> <git url> <commit> [tag]` line pins a repo that is fetched
+# only for its query files (no grammar is compiled from it), for `highlights <name>:...`.
 
 runtime tree-sitter https://github.com/tree-sitter/tree-sitter.git 7f534862c3ec939c3a6ee147f7600ef5c1bf900f v0.26.9
 
@@ -217,3 +221,58 @@ language css
 	precedence  last
 	extensions  css
 	fences      css
+
+# The C query, for the grammars built on tree-sitter-c (C++ and Objective-C extend its
+# grammar, and their own queries list only what they add). Pinned at the C version those
+# grammars depend on (^0.23). C itself is not a language here: .c and .h stay plain.
+queries c https://github.com/tree-sitter/tree-sitter-c.git ec69f91b23dd8630d68710b911d77127146ff7ef v0.23.6
+
+# C++. The C query comes first and the C++ query second, as upstream tree-sitter.json
+# joins them. .h is not mapped (C, C++, or Objective-C).
+language cpp
+	repo        https://github.com/tree-sitter/tree-sitter-cpp.git f41e1a044c8a84ea9fa8577fdd2eab92ec96de02 v0.23.4
+	highlights  c:queries/highlights.scm queries/highlights.scm
+	extra_highlights syntax/queries/cpp-highlights.scm
+	precedence  last
+	extensions  cpp cc cxx hpp hh hxx
+	fences      cpp c++
+
+# Objective-C (.m). Its query starts with `; inherits: c` (Neovim), so the C query is
+# joined in front. Objective-C++ (.mm) is not mapped.
+language objc
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-objc.git 18802acf31d0b5c1c1d50bdbc9eb0e1636cab9ed v3.0.2
+	highlights  c:queries/highlights.scm queries/highlights.scm
+	extra_highlights syntax/queries/objc-highlights.scm
+	precedence  last
+	extensions  m
+	fences      objc objective-c objectivec
+	symbols     syntax/queries/objc-symbols.scm
+
+# Swift. The main branch has no generated parser; the pin is the tag that has it.
+language swift
+	repo        https://github.com/alex-pinkus/tree-sitter-swift.git 82bb3a533e0801fd2bbaa11dc49676e10bf41948 0.7.4-with-generated-files
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/swift-highlights.scm
+	precedence  last
+	extensions  swift
+	fences      swift
+	symbols     syntax/queries/swift-symbols.scm
+
+# Kotlin, and Kotlin scripts (.kts, so build.gradle.kts too).
+language kotlin
+	repo        https://github.com/fwcd/tree-sitter-kotlin.git e1a2d5ad1f61f5740677183cd4125bb071cd2f30 0.3.8
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/kotlin-highlights.scm
+	precedence  last
+	extensions  kt kts
+	fences      kotlin kt kts
+	symbols     syntax/queries/kotlin-symbols.scm
+
+language java
+	repo        https://github.com/tree-sitter/tree-sitter-java.git 94703d5a6bed02b98e438d7cad1136c01a60ba2c v0.23.5
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/java-highlights.scm
+	precedence  last
+	extensions  java
+	fences      java
+	symbols     syntax/queries/java-symbols.scm

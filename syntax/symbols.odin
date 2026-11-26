@@ -320,10 +320,17 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 	}
 	resize(&list, n)
 	link_parents(list[:], lang == .Markdown)
-	// Python: a function directly in a class body is a method.
-	for &s in list {
-		if s.kind == .Function && s.parent >= 0 && list[s.parent].kind == .Class {
-			s.kind = .Method
+	// Python, Swift, and Kotlin: a function directly in a type is a method. (Rust keeps
+	// fn for functions in impl blocks.)
+	if lang == .Python || lang == .Swift || lang == .Kotlin {
+		for &s in list {
+			if s.kind != .Function || s.parent < 0 {
+				continue
+			}
+			#partial switch list[s.parent].kind {
+			case .Class, .Struct, .Enum, .Interface, .Impl:
+				s.kind = .Method
+			}
 		}
 	}
 	return list[:]
