@@ -299,9 +299,45 @@ test_project_symbols_stale_results :: proc(t: ^testing.T) {
 	testing.expect_value(t, psym_match_count(&app), 0)
 }
 
-// Matches show while files are still being parsed.
+// Matches show while files are still being parsed. One file is held back (the workers
+// park its request), so the index is unfinished for as long as the test checks it,
+// whatever the timing; then it is released and the index completes.
 @(test)
 test_project_symbols_partial_results :: proc(t: ^testing.T) {
+	e: Env
+	setup(t, &e, {
+		"src/a.rs", "fn target_a() {}\nfn other_a() {}\n",
+		"src/b.rs", "fn target_b() {}\n",
+		"src/held.rs", "fn target_held() {}\nfn other_held() {}\n",
+	})
+	defer teardown(&e)
+	app := &e.app
+	app.psym.w.hold = "src/held.rs"
+	handle_event(app, Key.Project_Symbols)
+	type(app, "target")
+	testing.expect(t, until(&e, proc(app: ^App) -> bool {return psym_match_count(app) == 2}))
+	// Unfinished: the held file is still pending, and the other files' matches show.
+	testing.expect(t, !psym_idle(app))
+	testing.expect_value(t, psym_pending(app), 1)
+	testing.expect_value(t, app.psym.entries, 3)
+	testing.expect_value(t, rows(app), "fn target_a() src/a.rs:1\nfn target_b() src/b.rs:1\n")
+
+	psym_release_hold(&app.psym.w)
+	testing.expect(t, until(&e, psym_idle))
+	testing.expect_value(t, psym_pending(app), 0)
+	testing.expect_value(t, app.psym.entries, 5)
+	testing.expect_value(t, rows(app), "fn target_a() src/a.rs:1\nfn target_b() src/b.rs:1\nfn target_held() src/held.rs:1\n")
+}
+
+// A large index (120 files, 48k declarations), timed. Not in the everyday suite: run
+// with -define:ZDIT_PSYM_WORKLOAD=true.
+ZDIT_PSYM_WORKLOAD :: #config(ZDIT_PSYM_WORKLOAD, false)
+
+@(test)
+test_project_symbols_workload :: proc(t: ^testing.T) {
+	when !ZDIT_PSYM_WORKLOAD {
+		return
+	}
 	files := make([dynamic]string, context.temp_allocator)
 	body := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< 400 {
@@ -314,19 +350,11 @@ test_project_symbols_partial_results :: proc(t: ^testing.T) {
 	setup(t, &e, files[:])
 	defer teardown(&e)
 	app := &e.app
+	start := time.tick_now()
 	handle_event(app, Key.Project_Symbols)
 	type(app, "target")
-	seen_partial := false
-	start := time.tick_now()
-	for !psym_idle(app) && time.duration_seconds(time.tick_since(start)) < 60 {
-		app_tick(app)
-		if psym_pending(app) > 0 && psym_match_count(app) > 0 {
-			seen_partial = true
-		}
-		time.sleep(time.Millisecond)
-	}
-	testing.expect(t, psym_idle(app))
-	testing.expect(t, seen_partial, "no match was shown before the index was complete")
+	testing.expect(t, until(&e, psym_idle, 60))
+	fmt.printfln("psym workload: %d declarations in %d files, indexed in %.0f ms (%d merges)", app.psym.entries, len(app.psym.files), time.duration_milliseconds(time.tick_since(start)), app.psym.merges)
 	testing.expect_value(t, psym_match_count(app), 120)
 	testing.expect_value(t, app.psym.entries, 120 * 401)
 	path, row := psym_row(app, 0)

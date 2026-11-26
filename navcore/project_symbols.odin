@@ -80,6 +80,11 @@ Psym_Workers :: struct {
 	last_notify: time.Tick,
 	threads:     [dynamic]^thread.Thread,
 	notify:      proc(),
+	// Tests only: a worker that takes the request for this path parks it in `parked`
+	// instead of parsing it, so the index stays unfinished until psym_release_hold.
+	// Not owned. Empty in the app.
+	hold:        string,
+	parked:      [dynamic]Psym_Request,
 }
 
 @(private)
@@ -703,6 +708,10 @@ psym_stop :: proc(ps: ^Project_Symbols) {
 		delete(r.path, runtime.heap_allocator())
 	}
 	delete(w.queue)
+	for r in w.parked {
+		delete(r.path, runtime.heap_allocator())
+	}
+	delete(w.parked)
 	for r in w.done {
 		delete(r.path, runtime.heap_allocator())
 		psym_free_file(r.file)
@@ -725,6 +734,17 @@ psym_stop :: proc(ps: ^Project_Symbols) {
 
 // ---------------------------------------------------------------- workers
 
+// Tests only: ends the hold (see Psym_Workers.hold) and queues the parked requests.
+@(private)
+psym_release_hold :: proc(w: ^Psym_Workers) {
+	sync.mutex_lock(&w.mutex)
+	w.hold = ""
+	append(&w.queue, ..w.parked[:])
+	clear(&w.parked)
+	sync.mutex_unlock(&w.mutex)
+	sync.cond_broadcast(&w.cond)
+}
+
 @(private)
 psym_worker :: proc(w: ^Psym_Workers) {
 	context.allocator = runtime.heap_allocator()
@@ -740,6 +760,11 @@ psym_worker :: proc(w: ^Psym_Workers) {
 			return
 		}
 		req := pop(&w.queue)
+		if len(w.hold) > 0 && req.path == w.hold {
+			append(&w.parked, req)
+			sync.mutex_unlock(&w.mutex)
+			continue
+		}
 		w.busy += 1
 		sync.mutex_unlock(&w.mutex)
 
