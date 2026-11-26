@@ -540,7 +540,7 @@ push_tree_icon :: proc(r: ^Renderer, n: ^nav.Tree_Node, open: bool, x, y, w, h: 
 
 // The folder sidebar. Row states, from weakest to strongest: hover (pointer), the
 // keyboard selection (filled when the tree has focus, outlined otherwise), and the
-// open document (accent bar and name). Ignored paths are dimmed.
+// open document (accent bar; its name keeps the text color). Ignored paths are dimmed.
 build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	t := &app.tree
@@ -634,13 +634,7 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			push_rune(r, '▾' if expanded else '▸', x, y, C_FG if i == t.sel && focused else C_CHEVRON)
 		}
 		push_tree_icon(r, n, expanded, x + g.icon_x, y + (lh - g.icon_h) / 2, g.icon_w, g.icon_h)
-		color := C_FG
-		switch {
-		case active:
-			color = C_ACCENT
-		case n.ignored:
-			color = C_IGNORED
-		}
+		color := C_IGNORED if n.ignored else C_FG
 		cells := (inner - x - g.name_x - cw / 2) / cw
 		// A changed file gets its Git status letter at the right (render_changes.odin).
 		if !n.is_dir {

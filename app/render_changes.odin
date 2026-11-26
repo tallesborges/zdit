@@ -320,13 +320,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			}
 			letter, lcolor := change_status_mark(f)
 			push_str(r, letter, x + g.icon_x + (g.icon_w - cw) / 2, y, lcolor)
-			name_color := C_FG
-			switch {
-			case active:
-				name_color = C_ACCENT
-			case !nav.change_file_openable(f):
-				name_color = C_DIM
-			}
+			name_color := C_FG if nav.change_file_openable(f) else C_DIM
 			counts := file_counts(f)
 			build_pane_row_text(r, row.label, counts, x + g.name_x, right, y, name_color, selected)
 		case .Hunk:
