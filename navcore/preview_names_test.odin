@@ -303,7 +303,8 @@ test_preview_gR_late_rows :: proc(t: ^testing.T) {
 	defer app_destroy(&app)
 	for p in ([]string{"a.go", "b.go"}) {
 		text := strings.clone(fmt.tprintf("package x\n\nfunc F() {{ Name() }}\n// %s\n", p))
-		app.docs[strings.clone(p)] = doc_from_bytes(strings.clone(p), transmute([]u8)text)
+		d := doc_from_bytes(strings.clone(p), transmute([]u8)text)
+		app.docs[d.path] = d // keyed by the document's own path, as open_path does
 	}
 	app.doc = app.docs["a.go"]
 	app.mode = .Project_Uses
