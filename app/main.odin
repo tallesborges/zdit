@@ -400,6 +400,8 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		}
 		return code
 	}
+	// After the first frame, so the icon decode stays out of the launch path.
+	app_icon_set(app)
 
 	script: ^perf.Key_Script
 	if measure {

@@ -1,4 +1,5 @@
 build/
 *.png
+!app/icon.png
 third_party/
 syntax/languages_gen.odin
