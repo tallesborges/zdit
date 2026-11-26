@@ -78,6 +78,18 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 	case .LeftMouseDown, .LeftMouseUp, .MouseMoved, .MouseExited, .ScrollWheel:
 		mouse.events += 1 // not drags: AppKit coalesces them
 	}
+	if st.app.keys.open {
+		// The Cmd-/ list is over everything: a click closes it and does nothing else; the
+		// wheel and other buttons are ignored while it is open.
+		#partial switch ev->type() {
+		case .LeftMouseDown:
+			nav.keys_close(&st.app)
+			st.dirty = true
+			return
+		case .OtherMouseDown, .OtherMouseUp, .LeftMouseDragged, .ScrollWheel:
+			return
+		}
+	}
 	#partial switch ev->type() {
 	case .LeftMouseDown:
 		x, y, inside := mouse_pos(st, ev)

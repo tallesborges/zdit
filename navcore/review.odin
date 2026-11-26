@@ -75,39 +75,6 @@ Review :: struct {
 	pending_mode: Mode,
 }
 
-// The key after a `[` or `]` prefix (`dir`). Returns true when it was a motion key.
-review_bracket :: proc(app: ^App, dir: u8, key: rune) -> bool {
-	fwd := dir == ']'
-	if app.mode == .Tree {
-		switch key {
-		case 'c':
-			review_request(app, .File_Next if fwd else .File_Prev)
-			return true
-		case 'b', 'B':
-			review_tab(app, fwd, key == 'B')
-			return true
-		}
-		return false
-	}
-	switch key {
-	case 'b', 'B':
-		review_tab(app, fwd, key == 'B')
-	case 'c':
-		review_request(app, .Hunk_Next if fwd else .Hunk_Prev)
-	case 'm':
-		review_request(app, .Func_Start_Next if fwd else .Func_Start_Prev)
-	case 'M':
-		review_request(app, .Func_End_Next if fwd else .Func_End_Prev)
-	case ']':
-		review_request(app, .Section_Start_Next if fwd else .Section_End_Prev) // ]] []
-	case '[':
-		review_request(app, .Section_End_Next if fwd else .Section_Start_Prev) // ][ [[
-	case:
-		return false
-	}
-	return true
-}
-
 // ]b [b: the next or previous tab; ]B [B: the last or first. Tab order, not a jump.
 @(private)
 review_tab :: proc(app: ^App, fwd, end: bool) {

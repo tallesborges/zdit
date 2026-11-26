@@ -462,8 +462,9 @@ locations_event :: proc(app: ^App, ev: Event) {
 	defer if n.sel != sel0 {
 		locations_preview(app)
 	}
-	pending_g := app.pending_g
-	app.pending_g = false
+	if key_prefix_event(app, ev, 0) {
+		return
+	}
 	page := max(app.picker_rows - 1, 1)
 	switch e in ev {
 	case rune:
@@ -475,11 +476,9 @@ locations_event :: proc(app: ^App, ev: Event) {
 		case 'G':
 			locations_move(app, len(n.locs))
 		case 'g':
-			if pending_g {
-				locations_move(app, -len(n.locs))
-			} else {
-				app.pending_g = true
-			}
+			app.pending_g = true
+		case ' ':
+			app.pending_space = true // Space ?, or a pause: the keys
 		case 'q':
 			close_locations(app)
 		case 'l':

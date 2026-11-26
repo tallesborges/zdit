@@ -491,8 +491,9 @@ changes_click :: proc(app: ^App, row: int, on_mark: bool) {
 @(private)
 changes_event :: proc(app: ^App, ev: Event) {
 	c := &app.changes
-	pending_g := app.pending_g
-	app.pending_g = false
+	if key_prefix_event(app, ev, 0) {
+		return
+	}
 	page := max(c.view_rows - 1, 1)
 	switch e in ev {
 	case rune:
@@ -505,11 +506,9 @@ changes_event :: proc(app: ^App, ev: Event) {
 		case 'G':
 			changes_move(app, len(c.rows))
 		case 'g':
-			if pending_g {
-				changes_move(app, -len(c.rows))
-			} else {
-				app.pending_g = true
-			}
+			app.pending_g = true
+		case ' ':
+			app.pending_space = true // Space ?, or a pause: the keys
 		case 'l':
 			changes_right(app)
 		case 'h':

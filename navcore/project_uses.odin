@@ -528,8 +528,9 @@ puses_event :: proc(app: ^App, ev: Event) {
 	defer if app.mode == .Project_Uses && pu.sel != sel0 {
 		puses_preview(app)
 	}
-	pending_g := app.pending_g
-	app.pending_g = false
+	if key_prefix_event(app, ev, 0) {
+		return
+	}
 	page := max(app.picker_rows - 1, 1)
 	switch e in ev {
 	case rune:
@@ -541,11 +542,9 @@ puses_event :: proc(app: ^App, ev: Event) {
 		case 'G':
 			puses_move(app, len(pu.matches))
 		case 'g':
-			if pending_g {
-				puses_move(app, -len(pu.matches))
-			} else {
-				app.pending_g = true
-			}
+			app.pending_g = true
+		case ' ':
+			app.pending_space = true // Space ?, or a pause: the keys
 		case 'q':
 			puses_close(app)
 		case 'l':

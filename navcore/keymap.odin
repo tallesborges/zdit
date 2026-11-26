@@ -1,0 +1,639 @@
+package navcore
+
+import "core:fmt"
+import "core:strings"
+import "core:time"
+import "core:unicode/utf8"
+
+// Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
+// and in which views. The which-key hint (a pause after g, z, [, ], or Space), the Space
+// overview, and the Cmd-/ list (keys.odin) show it. Prefix chords (g d, z z, ] c,
+// Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through it: chord_action and
+// global_action read the table, so what is shown is what runs. Single keys (j, n,
+// Enter, ...) are handled by each view's event procedure; keymap_test.odin checks that
+// those procedures and the table agree, key by key. Keys cannot be remapped.
+
+// The views, as the table names them. key_context says which one has the keyboard.
+Key_Context :: enum u8 {
+	Reader, // the code, no selection
+	Visual, // the code, with a v / V selection
+	Tree,
+	Changes,
+	Files, // Ctrl-P, Cmd-P
+	Search, // the / input
+	Line_Jump, // the : input
+	Grep, // Cmd-Shift-F
+	Symbols, // Cmd-R
+	Project_Symbols, // Cmd-Shift-R
+	Locations, // gd / gr with several places
+	Project_Uses, // gR
+	Keys, // the Cmd-/ list
+}
+
+Key_Contexts :: bit_set[Key_Context]
+
+KEY_CONTEXT_NAMES := [Key_Context]string {
+	.Reader          = "reader",
+	.Visual          = "selection",
+	.Tree            = "folder tree",
+	.Changes         = "Git changes",
+	.Files           = "find files",
+	.Search          = "/ search",
+	.Line_Jump       = ": go to line",
+	.Grep            = "find in files",
+	.Symbols         = "symbols",
+	.Project_Symbols = "all symbols",
+	.Locations       = "gd / gr list",
+	.Project_Uses    = "gR list",
+	.Keys            = "keys",
+}
+
+@(private)
+READ :: Key_Contexts{.Reader, .Visual}
+@(private)
+FILTER_LISTS :: Key_Contexts{.Files, .Grep, .Symbols, .Project_Symbols}
+@(private)
+CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
+@(private)
+RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
+// Views without text entry, where Space is a prefix: Space e, Space s, ..., and a pause
+// shows every key of the view. In text entry Space is a letter.
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Changes, .Locations, .Project_Uses}
+@(private)
+EVERYWHERE :: ~Key_Contexts{}
+
+// What a chord or a global shortcut runs (key_run, global_event). Single keys are
+// .None: their view's event procedure handles them.
+Key_Action :: enum u8 {
+	None,
+	First_Line, // g g in the reader (12gg: line 12)
+	Tree_Top,
+	List_Top,
+	Grep_Open,
+	Declaration,
+	Uses,
+	Project_Uses,
+	Symbols,
+	Project_Symbols,
+	Reveal_In_Tree,
+	Keys_Open,
+	Scroll_Middle,
+	Scroll_Top,
+	Scroll_Bottom,
+	Tab_Next,
+	Tab_Prev,
+	Tab_Last,
+	Tab_First,
+	Hunk_Next,
+	Hunk_Prev,
+	Func_Start_Next,
+	Func_Start_Prev,
+	Func_End_Next,
+	Func_End_Prev,
+	Section_Start_Next,
+	Section_Start_Prev,
+	Section_End_Next,
+	Section_End_Prev,
+	Changed_File_Next,
+	Changed_File_Prev,
+	// Global shortcuts (Cmd and Ctrl-Shift): global_event, or the app for the last four.
+	Files_Toggle,
+	Tree_Toggle,
+	Changes_Open,
+	Reveal_Toggle,
+	Tab_Next_Global,
+	Tab_Prev_Global,
+	Preview_Toggle,
+	Keys_Toggle,
+	Close,
+	Quit,
+	Copy,
+	New_Window,
+}
+
+// How a binding takes text: none, letters (no Space), or letters and Space.
+Key_Text :: enum u8 {
+	None,
+	Letters,
+	Letters_And_Space,
+}
+
+Binding :: struct {
+	keys:  []string, // each as typed: "j", "Down", "g d", "Space e", "Ctrl-O", "Cmd-Shift-R"
+	label: string, // shown instead of the keys when set ("1-9", "type")
+	does:  string,
+	ctx:   Key_Contexts,
+	act:   Key_Action, // .None: a single key handled by the view
+	text:  Key_Text, // typing into the view's input; `keys` is empty
+	also:  string, // more words to search for (other names, the editor it comes from)
+}
+
+// In display order: the Space overview and the Cmd-/ list keep it.
+BINDINGS := [?]Binding {
+	// The code: moving.
+	{keys = {"h", "Left"}, does = "left", ctx = READ},
+	{keys = {"j", "Down"}, does = "down", ctx = READ},
+	{keys = {"k", "Up"}, does = "up", ctx = READ},
+	{keys = {"l", "Right"}, does = "right", ctx = READ},
+	{keys = {"w"}, does = "next word", ctx = READ},
+	{keys = {"b"}, does = "previous word", ctx = READ},
+	{keys = {"0"}, does = "start of the line", ctx = READ},
+	{keys = {"$"}, does = "end of the line", ctx = READ},
+	{keys = {"g g"}, does = "first line (12gg: line 12)", ctx = READ, act = .First_Line},
+	{keys = {"G"}, does = "last line (12G: line 12)", ctx = READ},
+	{keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9"}, label = "1-9", does = "count for the next key (12j)", ctx = READ, also = "repeat number"},
+	{keys = {"Ctrl-D"}, does = "half a page down", ctx = READ},
+	{keys = {"Ctrl-U"}, does = "half a page up", ctx = READ},
+	{keys = {"PgDn"}, does = "page down", ctx = READ},
+	{keys = {"PgUp"}, does = "page up", ctx = READ},
+	{keys = {"z z"}, does = "cursor line to the middle", ctx = READ, act = .Scroll_Middle, also = "center scroll"},
+	{keys = {"z t"}, does = "cursor line to the top", ctx = READ, act = .Scroll_Top, also = "scroll"},
+	{keys = {"z b"}, does = "cursor line to the bottom", ctx = READ, act = .Scroll_Bottom, also = "scroll"},
+	// The code: searching.
+	{keys = {"/"}, does = "search in this file", ctx = READ, also = "find"},
+	{keys = {":"}, does = "go to a line number", ctx = READ, also = "jump"},
+	{keys = {"n"}, does = "next match", ctx = READ, also = "search"},
+	{keys = {"N"}, does = "previous match", ctx = READ, also = "search"},
+	{keys = {"*"}, does = "search the word under the cursor, forward", ctx = READ},
+	{keys = {"#"}, does = "search the word under the cursor, backward", ctx = READ},
+	{keys = {"Esc"}, does = "hide the match highlights", ctx = {.Reader}, also = "search"},
+	// The code: selecting.
+	{keys = {"v"}, does = "select characters (again: stop)", ctx = READ, also = "visual"},
+	{keys = {"V"}, does = "select lines (again: stop)", ctx = READ, also = "visual line"},
+	{keys = {"y"}, does = "copy the selection", ctx = {.Visual}, also = "yank clipboard"},
+	{keys = {"Cmd-C"}, does = "copy the selection", ctx = {.Visual}, act = .Copy, also = "clipboard"},
+	{keys = {"Esc"}, does = "stop selecting", ctx = {.Visual}, also = "visual"},
+	// Names in the code.
+	{keys = {"g d"}, does = "go to the declaration", ctx = READ, act = .Declaration, also = "definition"},
+	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references"},
+	{keys = {"g R"}, does = "uses in all files", ctx = READ, act = .Project_Uses, also = "references project"},
+	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + {.Tree}, act = .Symbols, also = "outline Zed Helix"},
+	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + {.Tree}, act = .Project_Symbols, also = "project symbols Zed Helix"},
+	{keys = {"g /"}, does = "find text in files", ctx = READ + {.Tree}, act = .Grep_Open, also = "grep search Zed"},
+	// Review motions.
+	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff"},
+	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff"},
+	{keys = {"] c"}, does = "next changed file", ctx = {.Tree}, act = .Changed_File_Next, also = "Git"},
+	{keys = {"[ c"}, does = "previous changed file", ctx = {.Tree}, act = .Changed_File_Prev, also = "Git"},
+	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method"},
+	{keys = {"[ m"}, does = "previous function start", ctx = READ, act = .Func_Start_Prev, also = "method"},
+	{keys = {"] M"}, does = "next function end", ctx = READ, act = .Func_End_Next, also = "method"},
+	{keys = {"[ M"}, does = "previous function end", ctx = READ, act = .Func_End_Prev, also = "method"},
+	{keys = {"] ]"}, does = "next section start", ctx = READ, act = .Section_Start_Next},
+	{keys = {"[ ["}, does = "previous section start", ctx = READ, act = .Section_Start_Prev},
+	{keys = {"] ["}, does = "next section end", ctx = READ, act = .Section_End_Next},
+	{keys = {"[ ]"}, does = "previous section end", ctx = READ, act = .Section_End_Prev},
+	{keys = {"] b"}, does = "next tab", ctx = READ + {.Tree}, act = .Tab_Next, also = "buffer"},
+	{keys = {"[ b"}, does = "previous tab", ctx = READ + {.Tree}, act = .Tab_Prev, also = "buffer"},
+	{keys = {"] B"}, does = "last tab", ctx = READ + {.Tree}, act = .Tab_Last, also = "buffer"},
+	{keys = {"[ B"}, does = "first tab", ctx = READ + {.Tree}, act = .Tab_First, also = "buffer"},
+	// Places.
+	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + {.Tree, .Changes}, also = "jump history"},
+	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history"},
+	{keys = {"Ctrl-I"}, does = "forward again", ctx = {.Tree, .Changes}, also = "jump history"},
+	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + {.Tree, .Changes}, also = "picker open"},
+	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + {.Tree}, act = .Reveal_In_Tree, also = "reveal Helix"},
+	// The folder tree.
+	{keys = {"j", "Down"}, does = "next row", ctx = {.Tree}},
+	{keys = {"k", "Up"}, does = "previous row", ctx = {.Tree}},
+	{keys = {"l", "Right"}, does = "open the folder or the file", ctx = {.Tree}, also = "expand"},
+	{keys = {"h", "Left"}, does = "close the folder, or go to its parent", ctx = {.Tree}, also = "collapse"},
+	{keys = {"Enter"}, does = "open the file, or open or close the folder", ctx = {.Tree}},
+	{keys = {"G"}, does = "last row", ctx = {.Tree}},
+	{keys = {"g g"}, does = "first row", ctx = {.Tree}, act = .Tree_Top},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = {.Tree}},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = {.Tree}},
+	{keys = {"I"}, does = "show or hide ignored files", ctx = {.Tree}, also = "gitignore"},
+	{keys = {"Esc"}, does = "back to the code", ctx = {.Tree}},
+	// The Git changes sidebar.
+	{keys = {"j", "Down"}, does = "next row", ctx = {.Changes}},
+	{keys = {"k", "Up"}, does = "previous row", ctx = {.Changes}},
+	{keys = {"G"}, does = "last row", ctx = {.Changes}},
+	{keys = {"g g"}, does = "first row", ctx = {.Changes}, act = .List_Top},
+	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = {.Changes}, also = "expand"},
+	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = {.Changes}, also = "collapse"},
+	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = {.Changes}, also = "open hunk"},
+	{keys = {"r"}, does = "read Git again", ctx = {.Changes}, also = "refresh reload"},
+	{keys = {"q"}, does = "hide the sidebar", ctx = {.Changes}, also = "close"},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes}},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = {.Changes}},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = {.Changes}},
+	// The gd / gr and gR lists.
+	{keys = {"j", "Down", "Ctrl-N"}, does = "next row", ctx = CMD_LISTS},
+	{keys = {"k", "Up", "Ctrl-P"}, does = "previous row", ctx = CMD_LISTS},
+	{keys = {"G"}, does = "last row", ctx = CMD_LISTS},
+	{keys = {"g g"}, does = "first row", ctx = CMD_LISTS, act = .List_Top},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = CMD_LISTS},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = CMD_LISTS},
+	{keys = {"l", "Right", "Enter"}, does = "go to the place", ctx = CMD_LISTS, also = "open"},
+	{keys = {"q", "Esc"}, does = "close the list", ctx = CMD_LISTS},
+	// Lists with a filter: files, symbols, text in files.
+	{label = "type", does = "filter the list", ctx = FILTER_LISTS - {.Grep}, text = .Letters, also = "query search letters"},
+	{label = "type", does = "the text to find (Space too)", ctx = {.Grep}, text = .Letters_And_Space, also = "query search letters"},
+	{keys = {"Backspace"}, does = "delete the last letter", ctx = FILTER_LISTS},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = FILTER_LISTS},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = FILTER_LISTS},
+	{keys = {"PgDn"}, does = "page down", ctx = FILTER_LISTS},
+	{keys = {"PgUp"}, does = "page up", ctx = FILTER_LISTS},
+	{keys = {"Enter"}, does = "open the selected row", ctx = FILTER_LISTS},
+	{keys = {"Esc"}, does = "close the list", ctx = FILTER_LISTS},
+	{keys = {"Cmd-Option-P"}, does = "preview on or off", ctx = RESULT_LISTS, act = .Preview_Toggle},
+	// The / and : inputs.
+	{label = "type", does = "the text to find", ctx = {.Search}, text = .Letters_And_Space},
+	{label = "type", does = "the line number", ctx = {.Line_Jump}, text = .Letters_And_Space},
+	{keys = {"Enter"}, does = "find it, then n and N repeat", ctx = {.Search}},
+	{keys = {"Enter"}, does = "go to the line", ctx = {.Line_Jump}},
+	{keys = {"Backspace"}, does = "delete the last letter (empty: close)", ctx = {.Search, .Line_Jump}},
+	{keys = {"Esc"}, does = "close", ctx = {.Search, .Line_Jump}},
+	// The Cmd-/ list.
+	{label = "type", does = "filter: keys, what they do, view names (Space too)", ctx = {.Keys}, text = .Letters_And_Space},
+	{keys = {"Backspace"}, does = "delete the last letter", ctx = {.Keys}},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Keys}},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Keys}},
+	{keys = {"PgDn"}, does = "page down", ctx = {.Keys}},
+	{keys = {"PgUp"}, does = "page up", ctx = {.Keys}},
+	{keys = {"Enter", "Esc"}, does = "close; the view is as it was", ctx = {.Keys}},
+	// Space, where it is a prefix.
+	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts"},
+	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key"},
+	// Everywhere.
+	{keys = {"Cmd-P"}, does = "find files by name (again: close)", ctx = EVERYWHERE, act = .Files_Toggle, also = "picker"},
+	{keys = {"Cmd-R", "Cmd-Shift-O"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed"},
+	{keys = {"Cmd-T", "Cmd-Shift-R"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed"},
+	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search"},
+	{keys = {"Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff"},
+	{keys = {"Cmd-B"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar"},
+	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed"},
+	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global},
+	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global},
+	{keys = {"Cmd-W"}, does = "close the panel, else the tab", ctx = EVERYWHERE, act = .Close},
+	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window},
+	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts"},
+	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit},
+}
+
+// A key typed before another: g, z, [, ], Space.
+Key_Prefix :: enum u8 {
+	None,
+	G,
+	Z,
+	Open_Bracket,
+	Close_Bracket,
+	Space,
+}
+
+KEY_PREFIX_NAMES := [Key_Prefix]string {
+	.None          = "",
+	.G             = "g",
+	.Z             = "z",
+	.Open_Bracket  = "[",
+	.Close_Bracket = "]",
+	.Space         = "Space",
+}
+
+// The prefix waiting for its next key, or .None.
+key_pending :: proc(app: ^App) -> Key_Prefix {
+	switch {
+	case app.pending_g:
+		return .G
+	case app.pending_z:
+		return .Z
+	case app.pending_bracket == '[':
+		return .Open_Bracket
+	case app.pending_bracket == ']':
+		return .Close_Bracket
+	case app.pending_space:
+		return .Space
+	}
+	return .None
+}
+
+// The view that has the keyboard.
+key_context :: proc(app: ^App) -> Key_Context {
+	if app.keys.open {
+		return .Keys
+	}
+	switch app.mode {
+	case .Normal:
+		return .Visual if app.visual.kind != .None else .Reader
+	case .Search:
+		return .Line_Jump if app.search_line else .Search
+	case .Tree:
+		return .Tree
+	case .Changes:
+		return .Changes
+	case .Picker:
+		return .Files
+	case .Grep:
+		return .Grep
+	case .Symbols:
+		return .Symbols
+	case .Project_Symbols:
+		return .Project_Symbols
+	case .Locations:
+		return .Locations
+	case .Project_Uses:
+		return .Project_Uses
+	}
+	return .Reader
+}
+
+// A rune as the table writes it: "Space" for ' ', else the character.
+@(private)
+key_rune_name :: proc(r: rune, buf: []u8) -> string {
+	if r == ' ' {
+		return "Space"
+	}
+	b, n := utf8.encode_rune(r)
+	copy(buf, b[:n])
+	return string(buf[:n])
+}
+
+// What `p` then `r` runs in `ctx`, or .None when it is not a chord there.
+chord_action :: proc(ctx: Key_Context, p: Key_Prefix, r: rune) -> Key_Action {
+	if p == .None {
+		return .None
+	}
+	rb: [8]u8
+	buf: [32]u8
+	spec := fmt.bprintf(buf[:], "%s %s", KEY_PREFIX_NAMES[p], key_rune_name(r, rb[:]))
+	for &b in BINDINGS {
+		if b.act == .None || ctx not_in b.ctx {
+			continue
+		}
+		for k in b.keys {
+			if k == spec {
+				return b.act
+			}
+		}
+	}
+	return .None
+}
+
+// Whether `spec` is a global shortcut: Cmd, or Ctrl with Shift.
+is_global_spec :: proc(spec: string) -> bool {
+	return strings.has_prefix(spec, "Cmd-") || strings.has_prefix(spec, "Ctrl-Shift-")
+}
+
+// The global shortcut `spec` ("Cmd-Shift-R"), or .None. Global shortcuts work in every
+// view; the action decides what it does there (Cmd-C copies only a selection).
+global_action :: proc(spec: string) -> Key_Action {
+	if !is_global_spec(spec) {
+		return .None
+	}
+	for &b in BINDINGS {
+		if b.act == .None {
+			continue
+		}
+		for k in b.keys {
+			if k == spec {
+				return b.act
+			}
+		}
+	}
+	return .None
+}
+
+// The event a global action sends to handle_event; ok is false for the actions the app
+// runs itself (Close, Quit, Copy, New_Window).
+global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
+	#partial switch act {
+	case .Files_Toggle:
+		return .Files, true
+	case .Symbols:
+		return .Symbols, true
+	case .Project_Symbols:
+		return .Project_Symbols, true
+	case .Grep_Open:
+		return .Grep, true
+	case .Changes_Open:
+		return .Changes, true
+	case .Tree_Toggle:
+		return .Toggle_Tree, true
+	case .Reveal_Toggle:
+		return .Reveal, true
+	case .Tab_Next_Global:
+		return .Next_Tab, true
+	case .Tab_Prev_Global:
+		return .Prev_Tab, true
+	case .Preview_Toggle:
+		return .Preview_Toggle, true
+	case .Keys_Toggle:
+		return .Keys, true
+	}
+	return {}, false
+}
+
+// Runs a chord. `count` is the count typed before the prefix (12gg).
+@(private)
+key_run :: proc(app: ^App, act: Key_Action, count: int) {
+	#partial switch act {
+	case .First_Line:
+		if app.doc != nil {
+			line_jump(app, count if count > 0 else 1)
+		}
+	case .Tree_Top:
+		tree_move(&app.tree, -len(app.tree.rows), app.tree_rows)
+	case .List_Top:
+		#partial switch app.mode {
+		case .Changes:
+			changes_move(app, -len(app.changes.rows))
+		case .Locations:
+			locations_move(app, -len(app.nav.locs))
+		case .Project_Uses:
+			puses_move(app, -len(app.puses.matches))
+		}
+	case .Grep_Open:
+		open_grep(app)
+	case .Declaration, .Uses, .Project_Uses:
+		if app.doc != nil {
+			nav_request(app, .Declaration if act == .Declaration else .Uses if act == .Uses else .Project_Uses)
+		}
+	case .Symbols:
+		open_symbols(app)
+	case .Project_Symbols:
+		open_project_symbols(app)
+	case .Reveal_In_Tree:
+		reveal_in_tree(app)
+	case .Keys_Open:
+		keys_open(app)
+	case .Scroll_Middle, .Scroll_Top, .Scroll_Bottom:
+		if app.doc != nil {
+			scroll_cursor_line(app, 'z' if act == .Scroll_Middle else 't' if act == .Scroll_Top else 'b')
+		}
+	case .Tab_Next, .Tab_Prev, .Tab_Last, .Tab_First:
+		review_tab(app, act == .Tab_Next || act == .Tab_Last, act == .Tab_Last || act == .Tab_First)
+	case .Hunk_Next:
+		review_request(app, .Hunk_Next)
+	case .Hunk_Prev:
+		review_request(app, .Hunk_Prev)
+	case .Func_Start_Next:
+		review_request(app, .Func_Start_Next)
+	case .Func_Start_Prev:
+		review_request(app, .Func_Start_Prev)
+	case .Func_End_Next:
+		review_request(app, .Func_End_Next)
+	case .Func_End_Prev:
+		review_request(app, .Func_End_Prev)
+	case .Section_Start_Next:
+		review_request(app, .Section_Start_Next)
+	case .Section_Start_Prev:
+		review_request(app, .Section_Start_Prev)
+	case .Section_End_Next:
+		review_request(app, .Section_End_Next)
+	case .Section_End_Prev:
+		review_request(app, .Section_End_Prev)
+	case .Changed_File_Next:
+		review_request(app, .File_Next)
+	case .Changed_File_Prev:
+		review_request(app, .File_Prev)
+	}
+}
+
+// The key after a prefix (g, z, [, ], Space) in a view without text entry. Returns true
+// when the key was used: a chord of the table, Esc (it only cancels the prefix), or any
+// key after [, ], or z (they take the next key). Otherwise the key goes on as if no
+// prefix had been typed: g j moves down, Space j too.
+@(private)
+key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
+	p := key_pending(app)
+	app.pending_g, app.pending_z, app.pending_space, app.pending_bracket = false, false, false, 0
+	if p == .None {
+		return false
+	}
+	if k, ok := ev.(Key); ok && k == .Escape {
+		return true
+	}
+	r, is_rune := ev.(rune)
+	if is_rune {
+		if act := chord_action(key_context(app), p, r); act != .None {
+			key_run(app, act, count)
+			return true
+		}
+	}
+	#partial switch p {
+	case .Z:
+		if is_rune {
+			set_message(app, "z%c: not a command", r)
+		}
+		return true
+	case .Open_Bracket, .Close_Bracket:
+		if is_rune {
+			set_message(app, "%s%c: not a motion%s", KEY_PREFIX_NAMES[p], r, " in the tree" if app.mode == .Tree else "")
+		}
+		return true
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- which-key hint
+
+// How long a prefix waits before its hint shows. A chord typed faster runs at once and
+// shows nothing: the hint never delays a key.
+KEY_HINT_DELAY :: 500 * time.Millisecond
+
+Key_Hint :: struct {
+	prefix: Key_Prefix, // the prefix the hint is for
+	since:  time.Tick, // when it was typed
+	shown:  bool,
+}
+
+// After each event: a prefix that is now pending starts the hint's wait; else it ends.
+@(private)
+key_hint_after_event :: proc(app: ^App) {
+	p := key_pending(app)
+	if p == .None {
+		app.hint = {}
+		return
+	}
+	app.hint = {prefix = p, since = time.tick_now()}
+}
+
+// Called each frame: shows the hint when its wait is over. Returns true to redraw.
+key_hint_tick :: proc(app: ^App) -> bool {
+	h := &app.hint
+	if h.prefix == .None || h.shown {
+		return false
+	}
+	if key_pending(app) != h.prefix {
+		app.hint = {}
+		return false
+	}
+	if time.tick_since(h.since) < KEY_HINT_DELAY {
+		return false
+	}
+	h.shown = true
+	return true
+}
+
+// How long the event loop may sleep before the hint is due; ok is false when no hint
+// waits (then nothing needs a timer).
+key_hint_wait :: proc(app: ^App) -> (wait: time.Duration, ok: bool) {
+	h := &app.hint
+	if h.prefix == .None || h.shown || key_pending(app) != h.prefix {
+		return 0, false
+	}
+	return max(KEY_HINT_DELAY - time.tick_since(h.since), 0), true
+}
+
+// Whether the hint is on screen now.
+key_hint_visible :: proc(app: ^App) -> bool {
+	return app.hint.shown && app.hint.prefix != .None && key_pending(app) == app.hint.prefix
+}
+
+// The rows of the hint, as indices into BINDINGS in table order: after Space, every key
+// of the view; after another prefix, its chords in the view.
+key_hint_rows :: proc(app: ^App, out: ^[dynamic]int) {
+	clear(out)
+	p := key_pending(app)
+	if p == .None {
+		return
+	}
+	ctx := key_context(app)
+	for &b, i in BINDINGS {
+		if ctx not_in b.ctx {
+			continue
+		}
+		if p == .Space {
+			append(out, i)
+			continue
+		}
+		if len(binding_after(&b, p, context.temp_allocator)) > 0 {
+			append(out, i)
+		}
+	}
+}
+
+// The keys of `b` that follow prefix `p` ("d" of "g d"), joined by ", "; "" when none.
+binding_after :: proc(b: ^Binding, p: Key_Prefix, allocator := context.temp_allocator) -> string {
+	name := KEY_PREFIX_NAMES[p]
+	parts := make([dynamic]string, context.temp_allocator)
+	for k in b.keys {
+		if len(k) > len(name) + 1 && strings.has_prefix(k, name) && k[len(name)] == ' ' {
+			append(&parts, k[len(name) + 1:])
+		}
+	}
+	return strings.join(parts[:], ", ", allocator)
+}
+
+// The keys of `b` as shown: its label, or its keys joined by ", " ("/" is a key).
+binding_keys :: proc(b: ^Binding, allocator := context.temp_allocator) -> string {
+	if len(b.label) > 0 {
+		return b.label
+	}
+	return strings.join(b.keys, ", ", allocator)
+}
+
+// The views of `b`, for the Cmd-/ list: "everywhere", or their names.
+binding_where :: proc(b: ^Binding, allocator := context.temp_allocator) -> string {
+	if b.ctx == EVERYWHERE {
+		return "everywhere"
+	}
+	parts := make([dynamic]string, context.temp_allocator)
+	for c in Key_Context {
+		if c in b.ctx {
+			append(&parts, KEY_CONTEXT_NAMES[c])
+		}
+	}
+	return strings.join(parts[:], ", ", allocator)
+}

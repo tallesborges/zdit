@@ -301,6 +301,13 @@ Preview: every result list (Ctrl-P files, Cmd-Shift-F text, Cmd-R and Cmd-Shift-
        move it. Esc goes back to the exact place; Enter or a click keeps the place as
        one jump (Ctrl-O returns). On by default except for files. Each list's choice is
        saved in ~/Library/Application Support/zdit/preferences (or $ZDIT_PREFS).
+Keys: after g, z, [, ], or Space, a pause of half a second shows the keys that can
+       follow (a chord typed faster runs at once, with no hint). Space then a pause
+       shows every key of the view, global shortcuts too, in the code, the tree, the
+       Git sidebar, and the gd / gr / gR lists; the next key works as usual. Esc
+       cancels. Cmd-/ (or Space ? in those views) lists all keys with their views and
+       filters them as you type (Space is a letter there); Esc or Enter goes back to
+       the view as it was. Keys cannot be remapped.
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
 Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
@@ -581,6 +588,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			wait = NS.Date.distantPast()
 		} else if st.app.has_files && !st.app.files_done {
 			wait = NS.Date_dateWithTimeIntervalSinceNow(0.016) // poll the background file list
+		} else if d, ok := nav.key_hint_wait(&st.app); ok {
+			// One timed wait for the which-key hint; nothing runs until it is due.
+			wait = NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(time.duration_seconds(d)) + 0.002)
 		}
 		ev := app->nextEventMatchingMask(NS.EventMaskAny, wait, NS.DefaultRunLoopMode, true)
 		for ev != nil {
@@ -682,64 +692,79 @@ update_size :: proc(st: ^State) -> bool {
 	return changed
 }
 
+// The table's name for a Cmd or Ctrl-Shift key ("Cmd-Shift-R", "Cmd-/"), or "" for
+// other keys. With Shift or Option the key is named by its key code (US positions):
+// they change the character. Without them the character is used, as the user's layout
+// types it (charactersIgnoringModifiers).
+global_spec :: proc(cmd, ctrl, option, shift: bool, code: u16, chars: string, buf: []u8) -> string {
+	if !cmd && !(ctrl && shift) {
+		return ""
+	}
+	name := chars
+	if shift || option {
+		name = us_key_name(code)
+	}
+	if len(name) == 0 {
+		return ""
+	}
+	upper: [8]u8
+	if len(name) == 1 && name[0] >= 'a' && name[0] <= 'z' {
+		upper[0] = name[0] - 32
+		name = string(upper[:1])
+	}
+	return fmt.bprintf(buf, "%s%s%s%s%s", "Cmd-" if cmd else "", "Ctrl-" if ctrl else "", "Option-" if option else "", "Shift-" if shift else "", name)
+}
+
+// The key at a macOS key code on a US keyboard, as the table names it; "" for others.
+us_key_name :: proc(code: u16) -> string {
+	NAMES := [?]string {
+		0 = "A", 1 = "S", 2 = "D", 3 = "F", 4 = "H", 5 = "G", 6 = "Z", 7 = "X", 8 = "C", 9 = "V",
+		11 = "B", 12 = "Q", 13 = "W", 14 = "E", 15 = "R", 16 = "Y", 17 = "T", 18 = "1", 19 = "2",
+		20 = "3", 21 = "4", 22 = "6", 23 = "5", 24 = "=", 25 = "9", 26 = "7", 27 = "-", 28 = "8",
+		29 = "0", 30 = "]", 31 = "O", 32 = "U", 33 = "[", 34 = "I", 35 = "P", 37 = "L", 38 = "J",
+		39 = "'", 40 = "K", 41 = ";", 42 = "\\", 43 = ",", 44 = "/", 45 = "N", 46 = "M", 47 = ".",
+		50 = "`",
+	}
+	return NAMES[code] if int(code) < len(NAMES) else ""
+}
+
+// Runs a global shortcut of the table (nav.BINDINGS).
+run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
+	if k, ok := nav.global_event(act); ok {
+		nav.handle_event(&st.app, k)
+		return
+	}
+	#partial switch act {
+	case .Quit:
+		st.quit = true
+		st.quit_by_key = true
+	case .Close:
+		// Closes the focused panel first, else the active tab. Only single-file mode
+		// (no folder, no tabs) closes the window; in a folder Cmd-Q quits.
+		if !nav.close_panel(&st.app) && !nav.tab_close(&st.app) {
+			st.quit = true
+			st.quit_by_key = true
+		}
+	case .Copy:
+		if st.app.mode == .Normal {
+			nav.visual_copy(&st.app)
+		}
+	case .New_Window:
+		if !repeat {
+			new_window(st)
+		}
+	}
+}
+
 handle_key :: proc(st: ^State, ev: ^NS.Event) {
 	flags := ev->modifierFlags()
 	if .Command in flags {
 		st.dirty = true
 		nav.prefix_clear(&st.app) // a count, g, z, Space, [, or ] does not prefix a shortcut
-		if .Option in flags && .Shift not_in flags && .Control not_in flags && ev->keyCode() == 35 {
-			// Cmd-Option-P (P by key code: Option changes the character): the open
-			// list's Preview switch. Outside a list it does nothing, never Cmd-P.
-			nav.handle_event(&st.app, nav.Key.Preview_Toggle)
-			return
-		}
-		if .Shift in flags {
-			// Zed macOS aliases.
-			switch ev->keyCode() {
-			case 3: // F
-				nav.handle_event(&st.app, nav.Key.Grep)
-			case 14: // E
-				nav.handle_event(&st.app, nav.Key.Reveal)
-			case 15: // R
-				nav.handle_event(&st.app, nav.Key.Project_Symbols)
-			case 31: // O: the outline (Zed: outline::Toggle)
-				nav.handle_event(&st.app, nav.Key.Symbols)
-			case 33: // [ (Cmd-{)
-				nav.handle_event(&st.app, nav.Key.Prev_Tab)
-			case 30: // ] (Cmd-})
-				nav.handle_event(&st.app, nav.Key.Next_Tab)
-			case 45: // N
-				if .Option not_in flags && .Control not_in flags && !ev->isARepeat() {
-					new_window(st)
-				}
-			}
-			return
-		}
-		switch ev->charactersIgnoringModifiers()->odinString() {
-		case "q":
-			st.quit = true
-			st.quit_by_key = true
-		case "w":
-			// Closes the focused panel first, else the active tab. Only single-file mode
-			// (no folder, no tabs) closes the window; in a folder Cmd-Q quits.
-			if !nav.close_panel(&st.app) && !nav.tab_close(&st.app) {
-				st.quit = true
-				st.quit_by_key = true
-			}
-		case "p":
-			nav.handle_event(&st.app, nav.Key.Files)
-		case "r":
-			nav.handle_event(&st.app, nav.Key.Symbols)
-		case "t":
-			nav.handle_event(&st.app, nav.Key.Project_Symbols) // Zed: project symbols
-		case "b":
-			nav.handle_event(&st.app, nav.Key.Toggle_Tree)
-			st.dirty = true
-		case "c":
-			if st.app.mode == .Normal {
-				nav.visual_copy(&st.app)
-				st.dirty = true
-			}
+		buf: [48]u8
+		spec := global_spec(true, .Control in flags, .Option in flags, .Shift in flags, ev->keyCode(), ev->charactersIgnoringModifiers()->odinString(), buf[:])
+		if act := nav.global_action(spec); act != .None {
+			run_global(st, act, ev->isARepeat())
 		}
 		return
 	}
@@ -773,11 +798,10 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 		nav.handle_event(app, nav.Key.Page_Down)
 	case:
 		if .Control in flags && .Shift in flags {
-			switch ev->keyCode() {
-			case 3: // F
-				nav.handle_event(app, nav.Key.Grep)
-			case 5: // G
-				nav.handle_event(app, nav.Key.Changes)
+			buf: [48]u8
+			spec := global_spec(false, true, .Option in flags, true, ev->keyCode(), "", buf[:])
+			if act := nav.global_action(spec); act != .None {
+				run_global(st, act, ev->isARepeat())
 			}
 		} else if .Control in flags {
 			switch ev->charactersIgnoringModifiers()->odinString() {

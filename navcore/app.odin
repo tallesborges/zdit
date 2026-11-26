@@ -45,6 +45,7 @@ Key :: enum {
 	Prev_Tab, // Cmd-Shift-[: previous file tab
 	Project_Symbols, // Cmd-Shift-R: symbols in all files
 	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
+	Keys, // Cmd-/: the list of keys (keys.odin)
 }
 
 Event :: union {
@@ -128,6 +129,8 @@ App :: struct {
 	nav:          Navigation, // gd / gr (navigation.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
+	keys:         Keys_Screen, // the Cmd-/ list (keys.odin)
+	hint:         Key_Hint, // the which-key hint after a prefix (keymap.odin)
 	// Puts text on the clipboard; set by the UI. Returns false on failure.
 	copy:         proc(text: string) -> bool,
 }
@@ -173,6 +176,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= puses_poll(app)
 	hl_changed |= nav_poll(app)
 	hl_changed |= ignored_poll(app)
+	hl_changed |= key_hint_tick(app)
 	if app.files_done {
 		return hl_changed
 	}
@@ -228,8 +232,27 @@ set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
 }
 
 handle_event :: proc(app: ^App, ev: Event) {
+	defer key_hint_after_event(app)
 	defer visual_check(app)
 	defer preview_check(app)
+	if app.keys.open {
+		// The Cmd-/ list has the keyboard. A global shortcut closes it, then runs (Cmd-/
+		// only closes it).
+		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys}
+		if k, is_key := ev.(Key); is_key && k in GLOBAL {
+			keys_close(app)
+			if k == .Keys {
+				return
+			}
+		} else {
+			keys_event(app, ev)
+			return
+		}
+	}
+	if k, ok := ev.(Key); ok && k == .Keys {
+		keys_toggle(app)
+		return
+	}
 	if k, ok := ev.(Key); ok {
 		#partial switch k {
 		case .Grep, .Changes, .Files, .Reveal:
@@ -237,7 +260,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 			preview_end(app, true)
 		}
 		#partial switch k {
-		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
+		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
 			prefix_clear(app)
 		}
 	}
@@ -322,34 +345,11 @@ MAX_COUNT :: 999_999
 @(private)
 normal_event :: proc(app: ^App, ev: Event) {
 	app.message = ""
-	pending_g := app.pending_g
-	app.pending_g = false
-	pending_space := app.pending_space
-	app.pending_space = false
-	if bracket := app.pending_bracket; bracket != 0 {
-		app.pending_bracket = 0
-		// [ or ] then a key: a review motion (review.odin). Any other key, Esc too, only
-		// cancels the prefix.
-		if r, ok := ev.(rune); ok {
-			if !review_bracket(app, bracket, r) {
-				set_message(app, "%c%c: not a motion", rune(bracket), r)
-			}
-		}
-		return
-	}
 	// A count (12 of 12j) is used by the key after it, or dropped.
 	count := app.count
 	app.count = 0
-	if app.pending_z {
-		app.pending_z = false
-		// z then a key: zz, zt, zb scroll; any other key, Esc too, only cancels.
-		if r, ok := ev.(rune); ok {
-			if (r == 'z' || r == 't' || r == 'b') && app.doc != nil {
-				scroll_cursor_line(app, u8(r))
-			} else {
-				set_message(app, "z%c: not a command", r)
-			}
-		}
+	// After g, z, [, ], or Space: a chord of BINDINGS (keymap.odin), or Esc to cancel.
+	if key_prefix_event(app, ev, count) {
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Escape && count > 0 {
@@ -383,15 +383,11 @@ normal_event :: proc(app: ^App, ev: Event) {
 			// Visual mode and panels handled Esc before this; here it only hides the
 			// highlights. The search, its whole-word mode, and the cursor stay.
 			app.search_hidden = len(app.last_search) > 0
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {
 			app.count = min(count * 10 + int(e - '0'), MAX_COUNT) // a bare 0 is a motion
-			return
-		}
-		if e == '/' && pending_g {
-			open_grep(app) // g / (Zed Vim mode)
 			return
 		}
 		if e == '/' || (e == ':' && app.doc != nil) {
@@ -406,18 +402,6 @@ normal_event :: proc(app: ^App, ev: Event) {
 		}
 		if e == ' ' {
 			app.pending_space = true
-			return
-		}
-		if pending_space && e == 'e' {
-			reveal_in_tree(app)
-			return
-		}
-		if pending_space && e == 's' {
-			open_symbols(app) // Space s: the outline (Helix)
-			return
-		}
-		if pending_space && e == 'S' {
-			open_project_symbols(app) // Space S: project symbols (Helix)
 			return
 		}
 		if app.doc == nil {
@@ -470,40 +454,11 @@ normal_event :: proc(app: ^App, ev: Event) {
 			ensure_visible(app, false)
 			return
 		case 'g':
-			if !pending_g {
-				app.pending_g = true
-				app.count = count // 12gg
-				return
-			}
-			line_jump(app, count if count > 0 else 1)
+			app.pending_g = true
+			app.count = count // 12gg
 			return
 		case 'z':
 			app.pending_z = true // a count before z is dropped
-			return
-		case 'd':
-			if pending_g {
-				nav_request(app, .Declaration) // gd
-			}
-			return
-		case 'r':
-			if pending_g {
-				nav_request(app, .Uses) // gr
-			}
-			return
-		case 'R':
-			if pending_g {
-				nav_request(app, .Project_Uses) // gR
-			}
-			return
-		case 's', 'O':
-			if pending_g {
-				open_symbols(app) // gs, gO: as Cmd-R (Zed Vim mode: outline)
-			}
-			return
-		case 'S':
-			if pending_g {
-				open_project_symbols(app) // gS: as Cmd-Shift-R (Zed Vim mode: project symbols)
-			}
 			return
 		case 'G':
 			line_jump(app, count if count > 0 else line_count(d))
@@ -1018,6 +973,7 @@ pop_rune :: proc(buf: ^[dynamic]u8) {
 
 app_destroy :: proc(app: ^App) {
 	delete(app.tabs)
+	keys_destroy(&app.keys)
 	watcher_stop(&app.watcher)
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)
@@ -1089,15 +1045,7 @@ reveal_in_tree :: proc(app: ^App) {
 tree_event :: proc(app: ^App, ev: Event) {
 	t := &app.tree
 	app.message = ""
-	pending_g := app.pending_g
-	app.pending_g = false
-	pending_space := app.pending_space
-	app.pending_space = false
-	if bracket := app.pending_bracket; bracket != 0 {
-		app.pending_bracket = 0
-		if r, ok := ev.(rune); ok && !review_bracket(app, bracket, r) {
-			set_message(app, "%c%c: not a motion in the tree", rune(bracket), r)
-		}
+	if key_prefix_event(app, ev, 0) {
 		return
 	}
 	page := max(app.tree_rows - 2, 1)
@@ -1137,10 +1085,6 @@ tree_event :: proc(app: ^App, ev: Event) {
 		}
 	case rune:
 		switch e {
-		case '/':
-			if pending_g {
-				open_grep(app) // g / (Zed Vim mode)
-			}
 		case 'j':
 			tree_move(t, 1, app.tree_rows)
 		case 'k':
@@ -1154,27 +1098,11 @@ tree_event :: proc(app: ^App, ev: Event) {
 		case 'G':
 			tree_move(t, len(t.rows), app.tree_rows)
 		case 'g':
-			if pending_g {
-				tree_move(t, -len(t.rows), app.tree_rows)
-			} else {
-				app.pending_g = true
-			}
+			app.pending_g = true
 		case ' ':
 			app.pending_space = true
 		case '[', ']':
 			app.pending_bracket = u8(e)
-		case 'e':
-			if pending_space {
-				reveal_in_tree(app)
-			}
-		case 's':
-			if pending_space {
-				open_symbols(app) // Space s
-			}
-		case 'S':
-			if pending_space {
-				open_project_symbols(app) // Space S
-			}
 		}
 	}
 }
