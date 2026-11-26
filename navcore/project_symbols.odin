@@ -15,7 +15,9 @@ import "../syntax"
 
 // Symbols in all project files (Cmd-Shift-R): the declarations of every listed file
 // whose language has a symbol query (syntax/languages.manifest), fuzzy-filtered by name.
-// Enter opens the declaration's name; Ctrl-O goes back. No language server.
+// Moving the selection or filtering previews the declaration in the reader, in its file,
+// without opening a tab (preview.odin). Enter opens the declaration's name; Ctrl-O goes
+// back; Esc restores the view. No language server.
 //
 // The index starts the first time the panel opens and then follows the file list:
 // - Worker threads parse files (one Symbol_Context each); the UI thread only merges
@@ -132,6 +134,7 @@ psym_candidate :: proc(path: string) -> bool {
 }
 
 open_project_symbols :: proc(app: ^App) {
+	preview_end(app, true)
 	if !app.has_files {
 		set_message(app, "open a folder to find symbols in all files")
 		return
@@ -142,6 +145,7 @@ open_project_symbols :: proc(app: ^App) {
 	}
 	app.mode = .Project_Symbols
 	app.message = ""
+	preview_begin(app)
 	if !ps.started {
 		psym_start(app)
 	}
@@ -150,6 +154,7 @@ open_project_symbols :: proc(app: ^App) {
 
 @(private)
 close_project_symbols :: proc(app: ^App) {
+	preview_end(app, true)
 	switch {
 	case app.psym.ret == .Tree && app.tree_shown:
 		app.mode = .Tree
@@ -491,6 +496,7 @@ psym_restore :: proc(app: ^App, keep: Psym_Keep) {
 		}
 	}
 	psym_move(app, 0)
+	psym_preview(app) // new results may change the selected row
 }
 
 // Filters the index by the query. A longer query that starts with the previous one
@@ -551,9 +557,35 @@ psym_move :: proc(app: ^App, delta: int) {
 	ps.scroll = clamp(ps.scroll, 0, max(len(ps.matches) - rows, 0))
 }
 
+// Shows the selected declaration in the reader, once the user moved or filtered
+// (`user` says this call is for such a key). Its file is read when needed, not visited.
+@(private)
+psym_preview :: proc(app: ^App, user := false) {
+	p := &app.preview
+	if !p.active || (!p.shown && !user) || app.mode != .Project_Symbols {
+		return
+	}
+	ps := &app.psym
+	if ps.sel >= len(ps.matches) {
+		preview_origin(app)
+		return
+	}
+	m := ps.matches[ps.sel]
+	d := preview_doc(app, m.file.path)
+	if d == nil {
+		preview_origin(app) // removed or unreadable: the index catches up
+		return
+	}
+	preview_show(app, d, psym_locate(d, m.file.hash, m.file.entries[m.entry]))
+}
+
 @(private)
 psym_event :: proc(app: ^App, ev: Event) {
 	ps := &app.psym
+	sel0, query0 := ps.sel, len(ps.query)
+	defer if user_key(ev) && (app.preview.shown || ps.sel != sel0 || len(ps.query) != query0) {
+		psym_preview(app, true)
+	}
 	switch e in ev {
 	case rune:
 		if e >= 32 && e != ' ' && e != 0x7f {
@@ -606,6 +638,7 @@ psym_open_selected :: proc(app: ^App) {
 	e := f.entries[m.entry]
 	path := strings.clone(f.path, context.temp_allocator)
 	h := f.hash
+	preview_commit(app, path) // back to the origin first: the jump records it
 	if app.doc != nil && app.doc.path == path {
 		if app.doc.stale {
 			reload_doc(app, app.doc)

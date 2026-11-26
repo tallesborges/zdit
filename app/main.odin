@@ -198,6 +198,9 @@ Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go
        opens, shows results while it grows, and follows file changes; files over
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
        code, gs opens the Cmd-R list and gS the Cmd-Shift-R one (Zed Vim mode keys).
+       In both lists, moving the selection or typing previews the symbol in the code
+       (another file is shown without a tab); Esc goes back to the exact place, Enter
+       or a click keeps it as one jump (Ctrl-O returns).
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash; current file only). Names match by text, with scopes from the
        syntax tree: a local wins over a file-level name, p.x looks for fields and

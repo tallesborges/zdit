@@ -114,6 +114,7 @@ App :: struct {
 	changes:      Changes,
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
+	preview:      Preview, // the symbol lists' live preview (preview.odin)
 	nav:          Navigation, // gd / gr (navigation.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
@@ -211,7 +212,13 @@ set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
 
 handle_event :: proc(app: ^App, ev: Event) {
 	defer visual_check(app)
+	defer preview_check(app)
 	if k, ok := ev.(Key); ok {
+		#partial switch k {
+		case .Grep, .Changes, .Files, .Reveal:
+			// From a symbol list: back to its origin before the other panel uses app.doc.
+			preview_end(app, true)
+		}
 		#partial switch k {
 		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
 			// A g or Space typed before a global shortcut must not prefix the next key.

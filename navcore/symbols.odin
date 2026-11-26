@@ -13,9 +13,10 @@ import "../syntax"
 
 // Symbols in the current file (Cmd-R): declarations from a Tree-sitter query (see
 // syntax/symbols.odin), fuzzy-filtered by name. Functions and methods also show the
-// signature their source declares (syntax/signature.odin); it is not matched. Enter
-// jumps to the name (Ctrl-O goes back); Esc closes without moving. No project index:
-// only the open file is parsed.
+// signature their source declares (syntax/signature.odin); it is not matched. Moving
+// the selection or filtering previews the symbol in the reader (preview.odin). Enter
+// jumps to the name (Ctrl-O goes back); Esc closes and restores the view. No project
+// index: only the open file is parsed.
 //
 // A background thread parses a copy of the text. A result is shown only while its text
 // is byte-for-byte the current document's text, so a file changed on disk or a switch
@@ -84,6 +85,7 @@ symbols_unavailable :: proc(d: ^Document) -> string {
 }
 
 open_symbols :: proc(app: ^App) {
+	preview_end(app, true) // from Cmd-Shift-R: back to the file it was opened from
 	if why := symbols_unavailable(app.doc); len(why) > 0 {
 		set_message(app, "%s", why)
 		return
@@ -98,11 +100,13 @@ open_symbols :: proc(app: ^App) {
 	s.valid = false
 	delete(s.keep)
 	s.keep = ""
+	preview_begin(app)
 	symbols_sync(app)
 }
 
 @(private)
 close_symbols :: proc(app: ^App) {
+	preview_end(app, true)
 	switch {
 	case app.symbols.ret == .Tree && app.tree_shown:
 		app.mode = .Tree
@@ -201,6 +205,7 @@ symbols_sync :: proc(app: ^App) {
 		} else {
 			symbols_select_at_cursor(app)
 		}
+		symbols_preview(app) // the file changed: follow the selection
 		return
 	}
 	if s.valid && s.sel < len(s.matches) && len(s.keep) == 0 && s.result != nil {
@@ -422,6 +427,9 @@ symbols_select_at_cursor :: proc(app: ^App) {
 		return
 	}
 	cur := app.view.cursor
+	if p := &app.preview; p.active && p.doc == app.doc {
+		cur = p.view.cursor // where the list was opened, not the preview
+	}
 	for m, i in s.matches {
 		if s.result.entries[m.index].offset > cur && i > 0 {
 			break
@@ -451,9 +459,29 @@ symbols_move :: proc(app: ^App, delta: int) {
 	s.scroll = clamp(s.scroll, 0, max(len(s.matches) - rows, 0))
 }
 
+// Shows the selected symbol in the reader, once the user moved or filtered (`user`
+// says this call is for such a key).
+@(private)
+symbols_preview :: proc(app: ^App, user := false) {
+	p := &app.preview
+	if !p.active || (!p.shown && !user) || app.mode != .Symbols || !symbols_ready(app) {
+		return
+	}
+	s := &app.symbols
+	if s.sel >= len(s.matches) {
+		preview_origin(app)
+		return
+	}
+	preview_show(app, app.doc, s.result.entries[s.matches[s.sel].index].offset)
+}
+
 @(private)
 symbols_event :: proc(app: ^App, ev: Event) {
 	s := &app.symbols
+	sel0, query0 := s.sel, len(s.query)
+	defer if user_key(ev) && (app.preview.shown || s.sel != sel0 || len(s.query) != query0) {
+		symbols_preview(app, true)
+	}
 	switch e in ev {
 	case rune:
 		if e >= 32 && e != ' ' && e != 0x7f {
@@ -496,6 +524,7 @@ symbols_open_selected :: proc(app: ^App) {
 		return
 	}
 	e := s.result.entries[s.matches[s.sel].index]
+	preview_commit(app, "") // back to the origin first: the jump records it
 	jump_to(app, valid_cursor(app.doc, e.offset), true)
 	app.mode = .Normal
 	set_message(app, "%s:%d: %s", app.doc.path, e.line + 1, e.label)
