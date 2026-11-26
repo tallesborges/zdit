@@ -277,8 +277,9 @@ Search: Ctrl-Shift-F finds literal, case-sensitive text in all files (ripgrep, h
        .gitignore); Up/Down choose, Enter jumps to the line, Esc closes.
 Changes: a sidebar on the right lists the Git changes, read-only: Staged (index vs
        HEAD), Unstaged (working tree vs index), and Untracked files, grouped by folder,
-       with +added -removed lines. Ctrl-Shift-G shows it and gives it the keyboard
-       (again: hides it); the button at the right of the status bar shows or hides it.
+       with +added -removed lines. Cmd-0 or Ctrl-Shift-G shows it and gives it the
+       keyboard (again: hides it); the button at the right of the status bar shows or
+       hides it.
        j/k or arrows choose, l/h or Right/Left open and close a folder or file (an
        open file lists its hunks), Enter or a click jumps to the file or hunk in the
        working tree (a removal: the line before it) and the sidebar stays; Ctrl-O goes
@@ -396,8 +397,8 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
        panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P (the
        command palette), Cmd-Shift-O, Cmd-T, Cmd-O, Cmd-Option-O, Cmd-Shift-F,
-       Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the code and open
-       their view there. When the shell exits, the panel closes and the
+       Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the code and
+       open their view there. When the shell exits, the panel closes and the
        next Cmd-J starts a new shell. Settings: the Ghostty config, then
        ~/Library/Application Support/zdit/ghostty (or $ZDIT_GHOSTTY_CONFIG).
 

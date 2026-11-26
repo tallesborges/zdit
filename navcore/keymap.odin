@@ -370,7 +370,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed go to symbol IntelliJ", group = .Symbols},
 	{keys = {"Cmd-O"}, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
-	{keys = {"Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
+	{keys = {"Cmd-0", "Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
 	{keys = {"Cmd-B"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar", group = .Files},
 	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},

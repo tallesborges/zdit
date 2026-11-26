@@ -4,8 +4,8 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
-// The Git changes sidebar on the right of the code. Ctrl-Shift-G shows it and gives it
-// the keyboard; pressed again from the sidebar it hides it. The button at the right of
+// The Git changes sidebar on the right of the code. Cmd-0 or Ctrl-Shift-G shows it and
+// gives it the keyboard; pressed again from the sidebar it hides it. The button at the right of
 // the status bar shows and hides it without moving the keyboard focus.
 //
 // Rows: a title per section (staged, unstaged, untracked), the changed files grouped
@@ -33,7 +33,7 @@ changes_pane_cols :: proc(window_cols, tree_cols: int) -> (cols: int, overlay: b
 	return clamp(window_cols - 4, 1, want), true
 }
 
-// Ctrl-Shift-G: shows the sidebar and gives it the keyboard; from the sidebar, hides it.
+// Cmd-0, Ctrl-Shift-G: shows the sidebar and gives it the keyboard; from the sidebar, hides it.
 open_changes :: proc(app: ^App) {
 	if !app.has_files {
 		set_message(app, "open a folder to see its Git changes")
