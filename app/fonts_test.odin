@@ -266,6 +266,50 @@ test_font_sets :: proc(t: ^testing.T) {
 	testing.expect_value(t, start, len("crates/core/src/"))
 }
 
+// ZDIT_FONTS: unset or empty gives the default, JetBrains Mono with SF Pro; "system" the
+// earlier SF Mono look; "jetbrains-sf" still works; an unknown name gives the default and
+// a warning. The default set draws code in JetBrains Mono with a UI font.
+@(test)
+test_font_set_env :: proc(t: ^testing.T) {
+	Case :: struct {
+		value: string,
+		set:   bool,
+		want:  Font_Set,
+		warn:  bool,
+	}
+	for c in ([]Case{{"", false, .Jetbrains_SF, false}, {"", true, .Jetbrains_SF, false}, {"system", true, .System, false}, {"jetbrains-sf", true, .Jetbrains_SF, false}, {"System", true, .Jetbrains_SF, true}, {"sf-mono", true, .Jetbrains_SF, true}}) {
+		fonts, warning := font_set_from_env(c.value, c.set)
+		testing.expectf(t, fonts == c.want, "%q (set %v): %v, want %v", c.value, c.set, fonts, c.want)
+		testing.expectf(t, (len(warning) > 0) == c.warn, "%q: warning %q", c.value, warning)
+	}
+	_, warning := font_set_from_env("sf-mono", true)
+	testing.expect_value(t, warning, `zdit: unknown ZDIT_FONTS "sf-mono" (jetbrains-sf, the default; system); using jetbrains-sf`)
+	testing.expect_value(t, DEFAULT_FONT_SET, Font_Set.Jetbrains_SF)
+
+	NS.scoped_autoreleasepool()
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil {
+		fmt.eprintln("test_font_set_env: no Metal device, fonts not checked")
+		return
+	}
+	for c in ([]Case{{"", false, .Jetbrains_SF, false}, {"system", true, .System, false}}) {
+		fonts, _ := font_set_from_env(c.value, c.set)
+		gc := new(Glyph_Cache)
+		defer free(gc)
+		glyph_cache_init(gc, device, DEFAULT_FONT_SIZE, 2, fonts)
+		testing.expect_value(t, gc.fonts, c.want)
+		if c.want == .Jetbrains_SF {
+			testing.expect_value(t, font_name(gc.font), "JetBrainsMono-Regular")
+			testing.expect(t, gc.ui_font != nil)
+		} else {
+			mono := system_mono_font(DEFAULT_FONT_SIZE)
+			defer CFRelease(rawptr(mono))
+			testing.expect_value(t, font_name(gc.font), font_name(mono)) // SF Mono, as the system names it
+			testing.expect(t, gc.ui_font == nil)
+		}
+	}
+}
+
 @(private = "file")
 ct_size :: proc(f: CTFontRef) -> f64 {
 	return CTFontGetSize(f)

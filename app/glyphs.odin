@@ -90,10 +90,11 @@ Glyph :: struct {
 	adv:        f32, // advance in device pixels (UI text; code text moves by cell_w)
 }
 
-// The fonts zdit draws with (ZDIT_FONTS). .System: SF Mono for all text, on the cell
-// grid. .Jetbrains_SF: JetBrains Mono for code, built into the binary (app/fonts/LICENSE;
-// nothing is installed), and the macOS system UI font (SF Pro) for UI text: names, paths,
-// and labels in the tree and the lists (ui_text.odin), which is proportional.
+// The fonts zdit draws with (ZDIT_FONTS). .Jetbrains_SF, the default: JetBrains Mono for
+// code, built into the binary (app/fonts/LICENSE; nothing is installed), and the macOS
+// system UI font (SF Pro) for UI text: names, paths, and labels in the tree and the lists
+// (ui_text.odin), which is proportional. .System: SF Mono for all text, on the cell grid
+// (the look before JetBrains Mono, and what is used when it cannot be read).
 Font_Set :: enum {
 	System,
 	Jetbrains_SF,
@@ -102,6 +103,22 @@ Font_Set :: enum {
 FONT_SET_NAMES :: [Font_Set]string {
 	.System       = "system",
 	.Jetbrains_SF = "jetbrains-sf",
+}
+
+DEFAULT_FONT_SET :: Font_Set.Jetbrains_SF
+
+// The font set ZDIT_FONTS asks for: `value` when `set` (an empty value counts as not
+// set), else the default. An unknown name gives the default and a warning to print.
+font_set_from_env :: proc(value: string, set: bool) -> (fonts: Font_Set, warning: string) {
+	if !set || len(value) == 0 {
+		return DEFAULT_FONT_SET, ""
+	}
+	for name, f in FONT_SET_NAMES {
+		if value == name {
+			return f, ""
+		}
+	}
+	return DEFAULT_FONT_SET, fmt.tprintf("zdit: unknown ZDIT_FONTS %q (jetbrains-sf, the default; system); using %s", value, FONT_SET_NAMES[DEFAULT_FONT_SET])
 }
 
 JETBRAINS_MONO_TTF := #load("fonts/JetBrainsMono-Regular.ttf")
@@ -173,6 +190,8 @@ font_name :: proc(f: CTFontRef, allocator := context.temp_allocator) -> string {
 	return strings.clone_from_cstring(cstring(&buf[0]), allocator)
 }
 
+// `fonts` defaults to .System here (the cell grid that most headless tests measure); the
+// app passes the ZDIT_FONTS choice (font_set_from_env), DEFAULT_FONT_SET when unset.
 glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: f64, fonts := Font_Set.System) {
 	gc.size_pt = size_pt
 	gc.fonts = .System
@@ -194,7 +213,7 @@ glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: 
 			gc.ui_font = system_ui_font(size_pt * UI_FONT_RATIO)
 			gc.fonts = .Jetbrains_SF
 		} else {
-			fmt.eprintln("zdit: cannot read the built-in JetBrains Mono; using the system fonts")
+			fmt.eprintln("zdit: cannot read the built-in JetBrains Mono; using SF Mono for all text (as ZDIT_FONTS=system)")
 		}
 	}
 	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.R8Unorm, ATLAS_SIZE, ATLAS_SIZE, false)

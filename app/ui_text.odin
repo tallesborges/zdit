@@ -4,9 +4,9 @@ import "core:math"
 import "core:unicode/utf8"
 
 // UI text: file names, paths, and labels in the tree, the lists, the Preview bar, and the
-// status bar. With a UI font (ZDIT_FONTS=jetbrains-sf) it is proportional: each glyph
-// moves the pen by its own measured advance (no kerning), and each glyph is drawn at the
-// pen rounded to a device pixel. Without one, these procs draw code text on the cell
+// status bar. With a UI font (the default; not with ZDIT_FONTS=system) it is proportional:
+// each glyph moves the pen by its own measured advance (no kerning), and each glyph is
+// drawn at the pen rounded to a device pixel. Without one, these procs draw code text on the cell
 // grid, so callers draw the same pixels as before. Widths are in device pixels.
 
 // The advance of `ch` as UI text.

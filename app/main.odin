@@ -455,8 +455,9 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
   --bench     headless: file list, fuzzy match, tree build, project symbol index, and
               file load timings
 Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file),
-     ZDIT_FONTS (system: SF Mono everywhere, the default; jetbrains-sf: JetBrains Mono
-     for code, SF Pro for names, paths, and labels in the tree and the lists).`)
+     ZDIT_FONTS (jetbrains-sf, the default: JetBrains Mono for code, SF Pro for names,
+     paths, and labels in the tree and the lists; system: SF Mono everywhere, the
+     earlier look. JetBrains Mono is built in; if it cannot be read, SF Mono is used).`)
 }
 
 run :: proc(opt: Options, t_main: f64) -> int {
@@ -599,17 +600,10 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			size_pt = v
 		}
 	}
-	fonts := Font_Set.System
-	if s, ok := os.lookup_env("ZDIT_FONTS", context.temp_allocator); ok && len(s) > 0 {
-		known := false
-		for name, f in FONT_SET_NAMES {
-			if s == name {
-				fonts, known = f, true
-			}
-		}
-		if !known {
-			fmt.eprintfln("zdit: unknown ZDIT_FONTS %q (system, jetbrains-sf); using system", s)
-		}
+	env, env_set := os.lookup_env("ZDIT_FONTS", context.temp_allocator)
+	fonts, warning := font_set_from_env(env, env_set)
+	if len(warning) > 0 {
+		fmt.eprintln(warning)
 	}
 	glyph_cache_init(&st.r.gc, device, size_pt, st.scale, fonts)
 	launch.font = perf.now()
