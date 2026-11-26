@@ -184,6 +184,7 @@ reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 	if app.changes.mark.doc == d {
 		app.changes.mark = {} // `d` is freed later; its address may be reused
 	}
+	inline_doc_replaced(app, d, nd, df)
 	highlight_retire(&app.hl, d)
 	return nd
 }
@@ -225,6 +226,7 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 	}
 	if rescan_all {
 		app.changes.dirty = true
+		inline_invalidate(app)
 		for _, d in app.docs {
 			d.stale = true
 		}

@@ -120,6 +120,8 @@ App :: struct {
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
 	count:        int, // Vim count typed in the reader (12 of 12j); 0 when none
 	pending_z:    bool, // z typed in the reader: zz, zt, or zb follows
+	pending_d:    bool, // d typed in the reader: d o follows
+	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
 	search_line:  bool, // the .Search input is the : line jump, not a / search
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
 	puses:        Project_Uses, // gR: candidate uses in all files (project_uses.odin)
@@ -328,13 +330,14 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 }
 
-// A g, Space, [, ], z, or count typed before a global shortcut, a click, or a focus
+// A g, Space, [, ], z, d, or count typed before a global shortcut, a click, or a focus
 // change must not prefix the next key.
 prefix_clear :: proc(app: ^App) {
 	app.pending_g = false
 	app.pending_space = false
 	app.pending_bracket = 0
 	app.pending_z = false
+	app.pending_d = false
 	app.count = 0
 }
 
@@ -348,7 +351,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 	// A count (12 of 12j) is used by the key after it, or dropped.
 	count := app.count
 	app.count = 0
-	// After g, z, [, ], or Space: a chord of BINDINGS (keymap.odin), or Esc to cancel.
+	// After g, z, d, [, ], or Space: a chord of BINDINGS (keymap.odin), or Esc to cancel.
 	if key_prefix_event(app, ev, count) {
 		return
 	}
@@ -380,9 +383,14 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.count = count // the arrows take a count as h, l, k, j
 			normal_event(app, 'h' if e == .Left else 'l' if e == .Right else 'k' if e == .Up else 'j')
 		case .Escape:
-			// Visual mode and panels handled Esc before this; here it only hides the
-			// highlights. The search, its whole-word mode, and the cursor stay.
-			app.search_hidden = len(app.last_search) > 0
+			// Visual mode and panels handled Esc before this; here it hides the inline
+			// diff, else the highlights. The search, its whole-word mode, and the cursor stay.
+			if inline_on_here(app) {
+				inline_close(app)
+				set_message(app, "inline diff hidden")
+			} else {
+				app.search_hidden = len(app.last_search) > 0
+			}
 		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys:
 		}
 	case rune:
@@ -460,6 +468,9 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case 'z':
 			app.pending_z = true // a count before z is dropped
 			return
+		case 'd':
+			app.pending_d = true // a count before d is dropped
+			return
 		case 'G':
 			line_jump(app, count if count > 0 else line_count(d))
 			return
@@ -500,6 +511,11 @@ scroll_cursor_line :: proc(app: ^App, where_: u8) {
 	rows := max(app.rows, 1)
 	line := line_of(d, app.view.cursor)
 	so := min(SCROLL_OFF, (rows - 1) / 2)
+	if blocks := inline_blocks(app); len(blocks) > 0 {
+		want := rows / 2 if where_ == 'z' else so if where_ == 't' else rows - 1 - so
+		app.view.top = inline_top_for(blocks, line, want)
+		return
+	}
 	top := line - rows / 2
 	switch where_ {
 	case 't':
@@ -522,9 +538,7 @@ scroll_cursor :: proc(app: ^App, delta: int) {
 	if app.doc == nil {
 		return
 	}
-	d := app.doc
-	last := line_count(d) - 1
-	app.view.top = clamp(app.view.top + delta, 0, max(0, last - app.rows + 1))
+	app.view.top = clamp(app.view.top + delta, 0, reader_max_top(app))
 	move_lines(app, delta)
 	ensure_visible(app, false)
 }
@@ -536,11 +550,11 @@ scroll_view :: proc(app: ^App, delta: int) {
 	}
 	d := app.doc
 	last := line_count(d) - 1
-	app.view.top = clamp(app.view.top + delta, 0, max(0, last - app.rows + 1))
+	app.view.top = clamp(app.view.top + delta, 0, reader_max_top(app))
 	line := line_of(d, app.view.cursor)
 	so := min(SCROLL_OFF, (app.rows - 1) / 2)
-	lo := app.view.top + so if app.view.top > 0 else 0
-	hi := app.view.top + app.rows - 1 - so
+	lo := reader_line_at(app, so) if app.view.top > 0 else 0
+	hi := reader_line_at(app, app.rows - 1 - so, above = true)
 	if line < lo {
 		app.view.cursor = offset_at_col(d, min(lo, last), app.view.want_col)
 	} else if line > hi {
@@ -554,7 +568,9 @@ ensure_visible :: proc(app: ^App, center: bool) {
 	rows := max(app.rows, 1)
 	line := line_of(d, v.cursor)
 	so := min(SCROLL_OFF, (rows - 1) / 2)
-	if center && (line < v.top || line >= v.top + rows) {
+	if blocks := inline_blocks(app); len(blocks) > 0 {
+		inline_scroll(app, blocks, center)
+	} else if center && (line < v.top || line >= v.top + rows) {
 		v.top = max(0, line - rows / 2)
 	} else {
 		if line < v.top + so {

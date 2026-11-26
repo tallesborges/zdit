@@ -60,6 +60,8 @@ Change_Hunk :: struct {
 	exact:                bool, // false: a staged hunk under unstaged edits; `line` is near it
 	text:                 string, // first added line, else first removed line
 	removed_only:         bool, // no added lines: `text` is a removed line
+	body:                 string, // the hunk's diff lines, with their '-' / '+' marks (inline_diff.odin)
+	body_cut:             bool, // `body` stops early: the hunk was over MAX_HUNK_BODY, or the result over MAX_BODY_BYTES
 }
 
 Changes_Result :: struct {
@@ -71,12 +73,15 @@ Changes_Result :: struct {
 	error:       string,
 	truncated:   bool, // stopped at a limit; some changes are not listed
 	took_ms:     f64,
+	body_bytes:  int, // bytes kept in hunk bodies
 }
 
 MAX_CHANGE_FILES :: 5000
 MAX_CHANGE_HUNKS :: 20_000
 MAX_DIFF_BYTES :: 64 * 1024 * 1024
 MAX_HUNK_TEXT :: 300
+MAX_HUNK_BODY :: 64 * 1024 // bytes of one hunk's lines kept for the inline diff
+MAX_BODY_BYTES :: 32 * 1024 * 1024 // and of all hunks of one result
 
 CHANGES_NOT_GIT :: "not a Git repository (or git failed): no changes to show"
 
@@ -111,6 +116,7 @@ Changes_Job :: struct {
 	result:  ^Changes_Result,
 	done:    bool, // atomic
 	quit:    bool, // atomic
+	gen:     int, // Changes.refreshes when it started
 	mutex:   sync.Mutex,
 	git:     [4]Git_Run, // guarded by mutex
 	worker:  ^thread.Thread,
@@ -132,6 +138,7 @@ Changes :: struct {
 	toggled:   map[string]bool, // folders the user closed, files the user opened (owned keys)
 	ret:       Mode, // where the focus was before the sidebar got it
 	refreshes: int, // refreshes started (tests and diagnostics)
+	result_gen: int, // `refreshes` when the refresh that made `result` started
 	mark:      Change_Mark,
 }
 
@@ -152,6 +159,7 @@ changes_refresh :: proc(app: ^App) {
 	c.refreshes += 1
 	job := new(Changes_Job)
 	job.root = strings.clone(app.root)
+	job.gen = c.refreshes
 	job.notify = app.hl.notify
 	job.result = new(Changes_Result)
 	if virtual.arena_init_growing(&job.result.arena) != nil {
@@ -170,6 +178,7 @@ changes_poll :: proc(app: ^App) -> bool {
 	c := &app.changes
 	if sync.atomic_exchange(&app.watcher.git_changed, false) {
 		c.dirty = true
+		inline_invalidate(app) // staged and unstaged hunks may differ now
 	}
 	changed := false
 	if c.job != nil && sync.atomic_load(&c.job.done) {
@@ -181,12 +190,14 @@ changes_poll :: proc(app: ^App) -> bool {
 		}
 		old := c.result
 		c.result = job.result
+		c.result_gen = job.gen
 		changes_build_rows(app, old)
 		changes_index_paths(c)
 		changes_result_destroy(old)
 		delete(job.root)
 		free(job)
 		changed = true
+		inline_after_read(app)
 		if c.again && (c.shown || app.review.follow) {
 			changes_refresh(app)
 		}
@@ -289,6 +300,7 @@ changes_open_row :: proc(app: ^App) {
 	line := hunk.line if hunk != nil else 1
 	app.view.cursor = 0 if d.binary else first_non_blank(d, clamp(line - 1, 0, line_count(d) - 1))
 	app.view.want_col = visual_col(d, app.view.cursor)
+	inline_follow(app, d, line)
 	ensure_visible(app, true)
 	app.mode = .Normal
 	c.mark = {}
@@ -568,13 +580,23 @@ parse_diff :: proc(r: ^Changes_Result, section: Change_Section, text: string, pr
 	parents := 1
 	hunk := -1
 	cc := false // the current file is a combined diff
+	body_from := -1 // offset in `text` of the current hunk's first line
+	defer if body_from >= 0 {
+		hunk_body_set(r, &r.hunks[hunk], text[body_from:])
+	}
 	rest := text
 	for len(rest) > 0 {
+		at := len(text) - len(rest)
 		line: string
 		if i := strings.index_byte(rest, '\n'); i >= 0 {
 			line, rest = rest[:i], rest[i + 1:]
 		} else {
 			line, rest = rest, ""
+		}
+		// Body lines start with a mark (+, -, space, or a backslash); these lines end a hunk.
+		if body_from >= 0 && (strings.has_prefix(line, "@@") || strings.has_prefix(line, "diff --") || strings.has_prefix(line, "* Unmerged path ")) {
+			hunk_body_set(r, &r.hunks[hunk], text[body_from:at])
+			body_from = -1
 		}
 		if strings.has_prefix(line, "* Unmerged path ") {
 			// A conflict without a combined diff (for example modify/delete). In the staged
@@ -634,6 +656,7 @@ parse_diff :: proc(r: ^Changes_Result, section: Change_Section, text: string, pr
 			hunk = len(r.hunks) - 1
 			f.hunks += 1
 			in_hunk = true
+			body_from = len(text) - len(rest)
 			continue
 		}
 		if in_hunk {
@@ -685,6 +708,19 @@ parse_diff :: proc(r: ^Changes_Result, section: Change_Section, text: string, pr
 			}
 		}
 	}
+}
+
+// Keeps the lines of a hunk (allocated with context.allocator), within MAX_HUNK_BODY
+// and what is left of MAX_BODY_BYTES; a cut body ends after its last whole line.
+@(private)
+hunk_body_set :: proc(r: ^Changes_Result, h: ^Change_Hunk, body: string) {
+	keep := min(len(body), MAX_HUNK_BODY, max(MAX_BODY_BYTES - r.body_bytes, 0))
+	if keep < len(body) {
+		h.body_cut = true
+		keep = strings.last_index_byte(body[:keep], '\n') + 1
+	}
+	h.body = strings.clone(body[:keep])
+	r.body_bytes += keep
 }
 
 @(private)

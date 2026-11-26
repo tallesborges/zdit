@@ -6,7 +6,7 @@ import "core:time"
 import "core:unicode/utf8"
 
 // Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
-// and in which views. The which-key hint (a pause after g, z, [, ], or Space), the Space
+// and in which views. The which-key hint (a pause after g, z, d, [, ], or Space), the Space
 // overview, and the Cmd-/ list (keys.odin) show it. Prefix chords (g d, z z, ] c,
 // Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through it: chord_action and
 // global_action read the table, so what is shown is what runs. Single keys (j, n,
@@ -96,6 +96,7 @@ Key_Action :: enum u8 {
 	Section_End_Prev,
 	Changed_File_Next,
 	Changed_File_Prev,
+	Inline_Diff,
 	// Global shortcuts (Cmd and Ctrl-Shift): global_event, or the app for the last four.
 	Files_Toggle,
 	Tree_Toggle,
@@ -156,7 +157,7 @@ BINDINGS := [?]Binding {
 	{keys = {"N"}, does = "previous match", ctx = READ, also = "search"},
 	{keys = {"*"}, does = "search the word under the cursor, forward", ctx = READ},
 	{keys = {"#"}, does = "search the word under the cursor, backward", ctx = READ},
-	{keys = {"Esc"}, does = "hide the match highlights", ctx = {.Reader}, also = "search"},
+	{keys = {"Esc"}, does = "hide the inline diff, else the match highlights", ctx = {.Reader}, also = "search"},
 	// The code: selecting.
 	{keys = {"v"}, does = "select characters (again: stop)", ctx = READ, also = "visual"},
 	{keys = {"V"}, does = "select lines (again: stop)", ctx = READ, also = "visual line"},
@@ -173,6 +174,7 @@ BINDINGS := [?]Binding {
 	// Review motions.
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff"},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff"},
+	{keys = {"d o"}, does = "show the change here, removed and added lines (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff hunk expand Git Zed"},
 	{keys = {"] c"}, does = "next changed file", ctx = {.Tree}, act = .Changed_File_Next, also = "Git"},
 	{keys = {"[ c"}, does = "previous changed file", ctx = {.Tree}, act = .Changed_File_Prev, also = "Git"},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method"},
@@ -272,11 +274,12 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit},
 }
 
-// A key typed before another: g, z, [, ], Space.
+// A key typed before another: g, z, d, [, ], Space.
 Key_Prefix :: enum u8 {
 	None,
 	G,
 	Z,
+	D,
 	Open_Bracket,
 	Close_Bracket,
 	Space,
@@ -286,6 +289,7 @@ KEY_PREFIX_NAMES := [Key_Prefix]string {
 	.None          = "",
 	.G             = "g",
 	.Z             = "z",
+	.D             = "d",
 	.Open_Bracket  = "[",
 	.Close_Bracket = "]",
 	.Space         = "Space",
@@ -298,6 +302,8 @@ key_pending :: proc(app: ^App) -> Key_Prefix {
 		return .G
 	case app.pending_z:
 		return .Z
+	case app.pending_d:
+		return .D
 	case app.pending_bracket == '[':
 		return .Open_Bracket
 	case app.pending_bracket == ']':
@@ -487,17 +493,19 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		review_request(app, .File_Next)
 	case .Changed_File_Prev:
 		review_request(app, .File_Prev)
+	case .Inline_Diff:
+		inline_toggle(app)
 	}
 }
 
-// The key after a prefix (g, z, [, ], Space) in a view without text entry. Returns true
-// when the key was used: a chord of the table, Esc (it only cancels the prefix), or any
-// key after [, ], or z (they take the next key). Otherwise the key goes on as if no
+// The key after a prefix (g, z, d, [, ], Space) in a view without text entry. Returns
+// true when the key was used: a chord of the table, Esc (it only cancels the prefix), or
+// any key after [, ], z, or d (they take the next key). Otherwise the key goes on as if no
 // prefix had been typed: g j moves down, Space j too.
 @(private)
 key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	p := key_pending(app)
-	app.pending_g, app.pending_z, app.pending_space, app.pending_bracket = false, false, false, 0
+	app.pending_g, app.pending_z, app.pending_d, app.pending_space, app.pending_bracket = false, false, false, false, 0
 	if p == .None {
 		return false
 	}
@@ -512,9 +520,9 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 		}
 	}
 	#partial switch p {
-	case .Z:
+	case .Z, .D:
 		if is_rune {
-			set_message(app, "z%c: not a command", r)
+			set_message(app, "%s%c: not a command", KEY_PREFIX_NAMES[p], r)
 		}
 		return true
 	case .Open_Bracket, .Close_Bracket:

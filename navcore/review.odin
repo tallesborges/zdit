@@ -46,6 +46,7 @@ Review_Motion :: enum u8 {
 	Section_End_Prev,
 	File_Next, // tree
 	File_Prev,
+	Diff_Here, // d o: the inline diff (inline_diff.odin)
 }
 
 Outline_Result :: struct {
@@ -92,7 +93,7 @@ review_tab :: proc(app: ^App, fwd, end: bool) {
 @(private)
 motion_needs_git :: proc(m: Review_Motion) -> bool {
 	#partial switch m {
-	case .Hunk_Next, .Hunk_Prev, .File_Next, .File_Prev:
+	case .Hunk_Next, .Hunk_Prev, .File_Next, .File_Prev, .Diff_Here:
 		return true
 	}
 	return false
@@ -127,6 +128,8 @@ motion_name :: proc(m: Review_Motion) -> string {
 		return "]c"
 	case .File_Prev:
 		return "[c"
+	case .Diff_Here:
+		return "do"
 	}
 	return ""
 }
@@ -142,7 +145,7 @@ review_request :: proc(app: ^App, m: Review_Motion) {
 			set_message(app, "%s: open a folder to see its Git changes", motion_name(m))
 			return
 		}
-		if m == .Hunk_Next || m == .Hunk_Prev {
+		if m == .Hunk_Next || m == .Hunk_Prev || m == .Diff_Here {
 			if app.doc == nil {
 				return
 			}
@@ -311,6 +314,8 @@ review_run :: proc(app: ^App, m: Review_Motion) {
 		hunk_motion(app, m == .Hunk_Next)
 	case .File_Next, .File_Prev:
 		changed_file_motion(app, m == .File_Next)
+	case .Diff_Here:
+		inline_open(app)
 	case .Func_Start_Next, .Func_Start_Prev, .Func_End_Next, .Func_End_Prev, .Section_Start_Next, .Section_Start_Prev, .Section_End_Next, .Section_End_Prev:
 		outline_motion(app, m)
 	}
@@ -427,8 +432,11 @@ hunk_motion :: proc(app: ^App, fwd: bool) {
 	}
 	h := hunks[pick]
 	first := clamp(h.line - 1, 0, line_count(d) - 1)
+	inline_follow(app, d, h.line)
 	if first + 1 != line {
 		jump_to(app, 0 if d.binary else first_non_blank(d, first), true)
+	} else {
+		ensure_visible(app, false)
 	}
 	last := clamp(first + h.span - 1, first, line_count(d) - 1)
 	if !h.exact {

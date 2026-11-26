@@ -258,6 +258,7 @@ preview_drop_loaded :: proc(app: ^App) {
 	if app.changes.mark.doc == d {
 		app.changes.mark = {}
 	}
+	inline_doc_retired(app, d)
 	highlight_retire(&app.hl, d)
 }
 

@@ -176,7 +176,7 @@ code_pos :: proc(st: ^State, x, y: int) -> int {
 	l := &st.layout
 	gc := &st.r.gc
 	app := &st.app
-	line := app.view.top + max(y - l.text_y, 0) / gc.line_h
+	line := nav.reader_line_at(app, max(y - l.text_y, 0) / gc.line_h) // a row of the inline diff: the line below it
 	col := app.view.left + max(x - l.gutter_w, 0) / gc.cell_w
 	return nav.code_offset(app, line, col)
 }

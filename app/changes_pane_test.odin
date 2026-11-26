@@ -438,7 +438,7 @@ test_changes_pane_preview :: proc(t: ^testing.T) {
 }
 
 // Draws one frame into a texture and saves it as PNG.
-@(private = "file")
+@(private)
 offscreen_png :: proc(t: ^testing.T, st: ^State, w, h: int, path: string) {
 	r := &st.r
 	l := layout(&st.app, &r.gc, w, h)

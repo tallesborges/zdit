@@ -30,6 +30,9 @@ C_SELECT :: Color{52, 80, 122, 255}
 C_SELECT_DIM :: Color{50, 54, 62, 255}
 C_VISUAL :: Color{62, 78, 108, 255} // reader selection (v / V)
 C_ADD :: Color{152, 195, 121, 255}
+C_DIFF_DEL_BG :: Color{70, 38, 43, 255} // inline diff: a removed line
+C_DIFF_ADD_BG :: Color{39, 60, 43, 255} // inline diff: an added line
+C_DIFF_ADD_CUR :: Color{48, 72, 52, 255} // an added line under the cursor
 C_RENAME :: Color{86, 182, 194, 255}
 
 // Text color for each syntax kind (a One Dark-like palette).
@@ -370,7 +373,9 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		return
 	}
 	cur_line := nav.line_of(d, v.cursor)
-	last := min(v.top + app.rows + 1, nav.line_count(d))
+	n_lines := nav.line_count(d)
+	blocks := nav.inline_blocks(app) // d o: rows drawn between the lines
+	row := 0
 	text := d.text
 	pat, whole_word := nav.search_highlight(app) // "" after Esc hid the matches
 	spans := nav.doc_spans(d) // nil until the background highlighter is done: plain text
@@ -378,9 +383,23 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	sel_lo, sel_hi, has_sel := nav.visual_range(app) // v / V selection, byte range
 	mk_lo, mk_hi, has_mk := nav.preview_mark(app) // gr / gR preview: the name shown
 	num_buf: [24]u8
-	for line in v.top ..< last {
-		y := l.text_y + (line - v.top) * gc.line_h
-		if line == cur_line {
+	defer if row <= app.rows {
+		build_inline_rows(r, app, l, blocks, n_lines, &row) // below the last line
+	}
+	for line := v.top; line < n_lines && row <= app.rows; line += 1 {
+		build_inline_rows(r, app, l, blocks, line, &row)
+		if row > app.rows {
+			break
+		}
+		y := l.text_y + row * gc.line_h
+		row += 1
+		tinted := false
+		for b in blocks {
+			tinted ||= line >= b.tint_first && line <= b.tint_last
+		}
+		if tinted {
+			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_DIFF_ADD_CUR if line == cur_line else C_DIFF_ADD_BG)
+		} else if line == cur_line {
 			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_CURLINE)
 		}
 		if marked && line >= mark_first && line <= mark_last {
@@ -466,6 +485,49 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		if line == cur_line && v.cursor >= le && app.mode == .Normal {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		}
+	}
+}
+
+// The inline diff rows above document line `line` (line_count: below the last line),
+// from screen row `row` on; `row` moves past them.
+build_inline_rows :: proc(r: ^Renderer, app: ^nav.App, l: Layout, blocks: []nav.Inline_Block, line: int, row: ^int) {
+	gc := &r.gc
+	v := app.view
+	bar := max(2, gc.cell_w / 3)
+	for b in blocks {
+		if b.at != line {
+			continue
+		}
+		for ir in b.rows {
+			if row^ > app.rows {
+				return
+			}
+			y := l.text_y + row^ * gc.line_h
+			row^ += 1
+			switch ir.kind {
+			case .Header, .More:
+				push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_PANEL)
+				push_rect(r, l.code_x, y, bar, gc.line_h, C_ACCENT if ir.kind == .Header else C_DIM)
+				push_clipped(r, ir.text, l.gutter_w, y, C_ACCENT if ir.kind == .Header else C_DIM, app.cols + 1)
+			case .Removed, .Added:
+				removed := ir.kind == .Removed
+				push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_DIFF_DEL_BG if removed else C_DIFF_ADD_BG)
+				push_rect(r, l.code_x, y, bar, gc.line_h, C_ERROR if removed else C_ADD)
+				push_rune(r, '−' if removed else '+', l.gutter_w - 2 * gc.cell_w, y, C_ERROR if removed else C_ADD)
+				// The line's text, with tabs and the horizontal scroll of the code.
+				col := 0
+				for ch in ir.text {
+					cw := nav.TAB_WIDTH - col % nav.TAB_WIDTH if ch == '\t' else 1
+					if col - v.left >= app.cols + 1 {
+						break
+					}
+					if col >= v.left && ch != ' ' && ch != '\t' {
+						push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, l.gutter_w + (col - v.left) * gc.cell_w, y, C_FG)
+					}
+					col += cw
+				}
+			}
 		}
 	}
 }

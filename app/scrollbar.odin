@@ -74,7 +74,7 @@ code_vbar :: proc(app: ^nav.App, l: Layout) -> Bar {
 	if app.doc == nil {
 		return {}
 	}
-	return {track = l.vbar, vertical = true, total = nav.line_count(app.doc), visible = app.rows, pos = app.view.top}
+	return {track = l.vbar, vertical = true, total = nav.line_count(app.doc) + nav.reader_extra_rows(app), visible = app.rows, pos = app.view.top}
 }
 
 code_hbar :: proc(app: ^nav.App, l: Layout) -> Bar {
