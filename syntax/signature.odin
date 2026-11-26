@@ -18,6 +18,7 @@ signature :: proc(text: []u8, s: Symbol, lang: Language, allocator := context.al
 	}
 	src := text[s.sig_start:s.sig_end]
 	nested := lang != .Go // Rust and Odin block comments nest
+	python := lang == .Python // # comments; // is floor division
 	b := strings.builder_make(allocator)
 	space, broke := false, false // a pending space; it held a line break or comment
 	i := 0
@@ -29,13 +30,13 @@ signature :: proc(text: []u8, s: Symbol, lang: Language, allocator := context.al
 			broke |= c == '\n'
 			i += 1
 			continue
-		case c == '/' && i + 1 < len(src) && src[i + 1] == '/':
+		case python && c == '#', !python && c == '/' && i + 1 < len(src) && src[i + 1] == '/':
 			for i < len(src) && src[i] != '\n' {
 				i += 1
 			}
 			space, broke = true, true
 			continue
-		case c == '/' && i + 1 < len(src) && src[i + 1] == '*':
+		case !python && c == '/' && i + 1 < len(src) && src[i + 1] == '*':
 			depth := 0
 			for i < len(src) {
 				if src[i] == '/' && i + 1 < len(src) && src[i + 1] == '*' && (nested || depth == 0) {
@@ -80,14 +81,7 @@ signature :: proc(text: []u8, s: Symbol, lang: Language, allocator := context.al
 literal_len :: proc(s: []u8, lang: Language) -> int {
 	switch s[0] {
 	case '"':
-		for i := 1; i < len(s); i += 1 {
-			if s[i] == '\\' {
-				i += 1
-			} else if s[i] == '"' {
-				return i + 1
-			}
-		}
-		return len(s)
+		return quoted_len(s)
 	case '`':
 		if lang == .Go || lang == .Odin {
 			for i := 1; i < len(s); i += 1 {
@@ -98,6 +92,9 @@ literal_len :: proc(s: []u8, lang: Language) -> int {
 			return len(s)
 		}
 	case '\'':
+		if lang == .Python {
+			return quoted_len(s)
+		}
 		// 'x' and '\n'; a Rust lifetime ('a) has no closing quote.
 		if len(s) >= 3 && s[1] != '\\' && s[2] == '\'' {
 			return 3
@@ -111,4 +108,18 @@ literal_len :: proc(s: []u8, lang: Language) -> int {
 		}
 	}
 	return 1
+}
+
+// Bytes of the string at the start of `s` that ends with the quote it starts with (all
+// of `s` when it is not closed), skipping backslash escapes.
+@(private = "file")
+quoted_len :: proc(s: []u8) -> int {
+	for i := 1; i < len(s); i += 1 {
+		if s[i] == '\\' {
+			i += 1
+		} else if s[i] == s[0] {
+			return i + 1
+		}
+	}
+	return len(s)
 }

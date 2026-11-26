@@ -100,6 +100,21 @@ language bash
 	symbols     syntax/queries/bash-symbols.scm
 	navigation  syntax/queries/bash-navigation.scm
 
+# Python (.py, and .pyi stubs). Extensionless scripts are detected by a #! python or
+# python3 line (not python2 or python3.12). The upstream query puts its general patterns
+# first, so later patterns win (`last`); the extra patterns fix method calls and
+# decorators and mark self and cls. Symbols: classes, and functions (async too), with
+# functions directly in a class listed as methods. No gd / gr.
+language python
+	repo        https://github.com/tree-sitter/tree-sitter-python.git 293fdc02038ee2bf0e2e206711b69c90ac0d413f v0.25.0
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/python-highlights.scm
+	precedence  last
+	extensions  py pyi
+	shebangs    python python3
+	fences      python py python3
+	symbols     syntax/queries/python-symbols.scm
+
 # JSON, and the lock files that are JSON. bun.lock and .jsonc files are JSONC (comments
 # and trailing commas): the grammar accepts the comments and recovers from the commas
 # without losing key and value colors (syntax/web_langs_test.odin checks this). JSON5

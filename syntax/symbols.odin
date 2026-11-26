@@ -25,6 +25,7 @@ Symbol_Kind :: enum u8 {
 	Constant,
 	Variable,
 	Heading,
+	Class,
 }
 
 Symbol :: struct {
@@ -167,6 +168,8 @@ symbol_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Symbol_Lang {
 				sl.kinds[id] = .Method
 			case "struct":
 				sl.kinds[id] = .Struct
+			case "class":
+				sl.kinds[id] = .Class
 			case "enum":
 				sl.kinds[id] = .Enum
 			case "union":
@@ -317,6 +320,12 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 	}
 	resize(&list, n)
 	link_parents(list[:], lang == .Markdown)
+	// Python: a function directly in a class body is a method.
+	for &s in list {
+		if s.kind == .Function && s.parent >= 0 && list[s.parent].kind == .Class {
+			s.kind = .Method
+		}
+	}
 	return list[:]
 }
 

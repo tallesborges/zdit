@@ -540,6 +540,8 @@ symbol_kind_tag :: proc(e: Symbol_Entry) -> string {
 		return "method"
 	case .Struct:
 		return "struct"
+	case .Class:
+		return "class"
 	case .Enum:
 		return "enum"
 	case .Union:

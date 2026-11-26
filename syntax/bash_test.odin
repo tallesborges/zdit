@@ -105,7 +105,7 @@ test_language_detection :: proc(t: ^testing.T) {
 	testing.expect_value(t, sh("deploy", "#!/opt/homebrew/bin/bash\r\n"), Language.Bash)
 	testing.expect_value(t, sh("configure", "#!/bin/sh\n"), Language.Bash) // POSIX sh: same grammar
 	testing.expect_value(t, sh("tool", "#!/bin/zsh\n"), Language.None)
-	testing.expect_value(t, sh("tool", "#!/usr/bin/env python3\n"), Language.None)
+	testing.expect_value(t, sh("tool", "#!/usr/bin/perl\n"), Language.None)
 	testing.expect_value(t, sh("tool", "#!/usr/bin/env\n"), Language.None)
 	testing.expect_value(t, sh("tool", "echo no shebang\n"), Language.None)
 	testing.expect_value(t, sh("tool", ""), Language.None)

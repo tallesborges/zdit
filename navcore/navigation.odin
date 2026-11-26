@@ -344,6 +344,8 @@ nav_tag :: proc(n: syntax.Nav_Name) -> string {
 			return "method"
 		case .Struct:
 			return "struct"
+		case .Class:
+			return "class"
 		case .Enum:
 			return "enum"
 		case .Union:

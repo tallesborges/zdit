@@ -426,7 +426,8 @@ test_highlight_async :: proc(t: ^testing.T) {
 	testing.expect(t, app_tick(&app)) // the finished job asks for a redraw
 }
 
-// An extensionless script with a Bash #! line gets Bash colors and Cmd-R symbols.
+// An extensionless script with a Bash or Python #! line gets that language's colors and
+// Cmd-R symbols; other interpreters stay plain.
 @(test)
 test_shebang_document :: proc(t: ^testing.T) {
 	dir := make_temp_dir()
@@ -435,7 +436,8 @@ test_shebang_document :: proc(t: ^testing.T) {
 		delete(dir)
 	}
 	write_file(dir, "deploy", "#!/usr/bin/env bash\ndeploy() {\n  echo go\n}\n")
-	write_file(dir, "tool", "#!/usr/bin/env python3\nprint(1)\n")
+	write_file(dir, "tool", "#!/usr/bin/env python3\ndef main():\n    print(1)\n")
+	write_file(dir, "report", "#!/usr/bin/perl\nprint 1;\n")
 	app: App
 	app_init(&app, dir)
 	defer app_destroy(&app)
@@ -444,5 +446,8 @@ test_shebang_document :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.doc.lang, syntax.Language.Bash)
 	testing.expect(t, syntax.symbols_supported(syntax.language_for_file(app.doc.path, app.doc.text)))
 	testing.expect(t, open_path(&app, "tool"))
+	testing.expect_value(t, app.doc.lang, syntax.Language.Python)
+	testing.expect(t, syntax.symbols_supported(syntax.language_for_file(app.doc.path, app.doc.text)))
+	testing.expect(t, open_path(&app, "report"))
 	testing.expect_value(t, app.doc.lang, syntax.Language.None)
 }

@@ -16,7 +16,7 @@ sym_kind_color :: proc(k: syntax.Symbol_Kind) -> Color {
 	switch k {
 	case .Function, .Method:
 		return KIND_COLOR[.Function]
-	case .Struct, .Enum, .Union, .Interface, .Trait, .Type, .Impl:
+	case .Struct, .Class, .Enum, .Union, .Interface, .Trait, .Type, .Impl:
 		return KIND_COLOR[.Type]
 	case .Constant:
 		return KIND_COLOR[.Constant]
