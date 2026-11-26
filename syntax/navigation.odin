@@ -13,6 +13,8 @@
 //   @definition[.var]  a name declared for the whole file that Cmd-R does not list
 //   @member            a field or variant, reached through @reference.member uses only;
 //                      right after `=` it is a value, so a use (Odin `A = LIMIT`)
+//   @member.implicit   a member that plain uses reach too (Swift and Kotlin properties:
+//                      `x` for `self.x`): see implicit_targets
 //   @scope             a node that limits @local names (block, function, ...)
 //   @reference[.var]   a name that may be a use; declaration names are dropped
 //   @reference.member  a name that is never a local: after `.`, a path segment
@@ -42,6 +44,7 @@ Nav_Name :: struct {
 	start, end: u32,
 	decl:       Nav_Decl,
 	member:     bool, // a use that is never a local (@reference.member)
+	implicit:   bool, // Member: plain uses reach it too (@member.implicit)
 	ns:         u8, // 0, or 1 for `.var`
 	sym:        Symbol_Kind, // for Global: the Cmd-R kind
 	scope:      i32, // innermost @scope that holds the name, or -1
@@ -59,6 +62,7 @@ Nav_Role :: enum u8 {
 	Local,
 	Definition,
 	Member,
+	Member_Implicit,
 	Scope,
 	After,
 	Reference,
@@ -97,9 +101,7 @@ nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
 	if len(src) == 0 || LANGS[lang].language == nil {
 		return nil
 	}
-	err_off: u32
-	err_type: TS_Query_Error
-	nl.query = ts_query_new(LANGS[lang].language(), raw_data(src), u32(len(src)), &err_off, &err_type)
+	nl.query = shared_query(.Navigation, lang, src)
 	if nl.query == nil {
 		return nil
 	}
@@ -121,6 +123,8 @@ nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
 			nl.roles[id] = .Definition
 		case "member":
 			nl.roles[id] = .Member
+		case "member.implicit":
+			nl.roles[id] = .Member_Implicit
 		case "scope":
 			nl.roles[id] = .Scope
 		case "after":
@@ -246,10 +250,11 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 				n.vis = max(a, after)
 			case .Definition:
 				n.decl = .Definition
-			case .Member:
+			case .Member, .Member_Implicit:
 				n.decl = .Member
+				n.implicit = nl.roles[c.index] == .Member_Implicit
 				if after_equals(text, a) {
-					n.decl = .None // a value: A = LIMIT
+					n.decl, n.implicit = .None, false // a value: A = LIMIT
 				}
 			case .Reference:
 			case .Reference_Member:
@@ -270,7 +275,8 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 		return x.end < y.end
 	})
 	// One name per range: a declaration wins over a use (in Nav_Decl order), and the
-	// declaration's namespace is kept.
+	// declaration's namespace is kept. A local captured twice (with and without @after)
+	// is visible from the later offset.
 	names := make([dynamic]Nav_Name, 0, len(raw), allocator)
 	for n in raw {
 		if len(names) > 0 {
@@ -278,7 +284,11 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 			if last.start == n.start && last.end == n.end {
 				last.member |= n.member
 				if n.decl != .None && (last.decl == .None || n.decl < last.decl) {
-					last.decl, last.ns, last.sym, last.vis = n.decl, n.ns, n.sym, n.vis
+					last.decl, last.ns, last.sym, last.vis, last.implicit = n.decl, n.ns, n.sym, n.vis, n.implicit
+				} else if n.decl == .Local && last.decl == .Local {
+					last.vis = max(last.vis, n.vis)
+				} else if n.decl == .Member && last.decl == .Member {
+					last.implicit |= n.implicit
 				}
 				continue
 			}
@@ -496,6 +506,14 @@ nav_declarations :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int)
 				return .Found
 			}
 		}
+		implicit_targets(idx, same, n.start, out)
+		switch len(out) {
+		case 1:
+			return .Found
+		case 0:
+		case:
+			return .Choices
+		}
 	}
 	for j in same {
 		#partial switch idx.names[j].decl {
@@ -549,25 +567,102 @@ nav_uses :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> (loc
 			local = res[k]
 		}
 	}
-	has_member := false
+	has_member, has_implicit := false, false
 	for j in same {
 		if idx.names[j].decl == .Member {
 			has_member = true
+			has_implicit |= idx.names[j].implicit
 		}
 	}
 	member_side := n.decl == .Member || (n.decl == .None && n.member)
+	implicit := local < 0 && has_implicit && implicit_side(idx, same, i)
 	plain := local >= 0 || !member_side
-	members := local < 0 && (member_side || !has_member)
+	members := local < 0 && (member_side || !has_member || implicit)
 	for j, k in same {
 		u := idx.names[j]
 		if u.decl != .None {
 			continue
 		}
-		if u.member ? members : (plain && res[k] == local) {
-			append(out, j)
+		switch {
+		case u.member:
+			if members {
+				append(out, j)
+			}
+		case local >= 0:
+			if res[k] == local {
+				append(out, j)
+			}
+		case res[k] < 0:
+			// A plain use goes with the implicit member it reaches, else with the
+			// file-level declarations.
+			if (has_implicit && reaches_implicit(idx, same, u.start)) ? implicit : (plain && !implicit) {
+				append(out, j)
+			}
 		}
 	}
 	return
+}
+
+// Implicit members (@member.implicit) in `same` that a plain use at `pos` reaches, in
+// file order: those whose @scope (their type) holds `pos`; when none does and the file
+// has no file-level declaration of that name, all of them (a use in an extension or in
+// another file's type). Appended to `out`.
+@(private)
+implicit_targets :: proc(idx: Nav_Index, same: []int, pos: u32, out: ^[dynamic]int) {
+	start := len(out)
+	any, file_level := false, false
+	for j in same {
+		n := idx.names[j]
+		#partial switch n.decl {
+		case .Member:
+			if !n.implicit {
+				continue
+			}
+			any = true
+			if n.scope < 0 || (idx.scopes[n.scope][0] <= pos && pos < idx.scopes[n.scope][1]) {
+				append(out, j)
+			}
+		case .Global, .Definition:
+			file_level = true
+		}
+	}
+	if len(out) > start || !any || file_level {
+		return
+	}
+	for j in same {
+		if idx.names[j].decl == .Member && idx.names[j].implicit {
+			append(out, j)
+		}
+	}
+}
+
+@(private)
+reaches_implicit :: proc(idx: Nav_Index, same: []int, pos: u32) -> bool {
+	tmp := make([dynamic]int, context.temp_allocator)
+	implicit_targets(idx, same, pos, &tmp)
+	return len(tmp) > 0
+}
+
+// Whether the name at `i` stands for an implicit member: it is one, it is a member use
+// (self.x) in a file that has one of that name, or it is a plain use that reaches one.
+@(private)
+implicit_side :: proc(idx: Nav_Index, same: []int, i: int) -> bool {
+	n := idx.names[i]
+	has := false
+	for j in same {
+		has |= idx.names[j].decl == .Member && idx.names[j].implicit
+	}
+	switch {
+	case !has:
+		return false
+	case n.decl == .Member:
+		return n.implicit
+	case n.decl != .None:
+		return false
+	case n.member:
+		return true
+	}
+	return reaches_implicit(idx, same, n.start)
 }
 
 // Uses of `name` (namespace `ns`) in a file that may refer to a file-level declaration
@@ -606,8 +701,12 @@ nav_name_uses :: proc(idx: Nav_Index, text: []u8, name: string, ns: u8, member_s
 }
 
 // Whether the name at `i` is a field or a member use (p.x, a::b): gR then lists member
-// uses only.
-nav_member_side :: proc(idx: Nav_Index, i: int) -> bool {
+// uses only. Not for an implicit member (a Swift or Kotlin property, or self.x for one):
+// other files use those as plain names too (in extensions).
+nav_member_side :: proc(idx: Nav_Index, text: []u8, i: int) -> bool {
 	n := idx.names[i]
-	return n.decl == .Member || (n.decl == .None && n.member)
+	if !(n.decl == .Member || (n.decl == .None && n.member)) {
+		return false
+	}
+	return !implicit_side(idx, same_names(idx, text, i), i)
 }

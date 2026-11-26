@@ -278,12 +278,14 @@ Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
        code, gs opens the Cmd-R list and gS the Cmd-Shift-R one (Zed Vim mode keys).
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
-       Go, Odin, Bash; current file only). Names match by text, with scopes from the
-       syntax tree: a local wins over a file-level name, p.x looks for fields and
-       methods. Several matches open a list (Up/Down, Enter jumps, Esc closes); Ctrl-O
-       goes back. Not a language server: no types, imports, or other files. Bash:
-       functions and the commands that call them, and $variables (every assignment
-       counts as a declaration).
+       Go, Odin, Bash, Swift, Kotlin; current file only). Names match by text, with
+       scopes from the syntax tree: a local wins over a file-level name, p.x looks for
+       fields and methods. Several matches open a list (Up/Down, Enter jumps, Esc
+       closes); Ctrl-O goes back. Not a language server: no types, imports, or other
+       files. Bash: functions and the commands that call them, and $variables (every
+       assignment counts as a declaration). Swift and Kotlin: a plain x in a type's
+       methods finds its property x (self.x), as in an extension when nothing else
+       of that name is declared; p.m() offers every method m of the file.
        gR lists candidate uses of the name in all listed files of the same language:
        the same name in code (not comments or strings), outside declarations, and not
        shadowed by a local. They are not resolved: another declaration of the same

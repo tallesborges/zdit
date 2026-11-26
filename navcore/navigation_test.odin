@@ -238,7 +238,7 @@ test_gd_gr_rust :: proc(t: ^testing.T) {
 	testing.expect(t, open_path(app, "notes.md"))
 	app.mode = .Normal
 	keys(app, "gd")
-	testing.expect_value(t, app.message, "gd: no names for this file type (Rust, Go, Odin, and Bash have them)")
+	testing.expect_value(t, app.message, "gd: no names for this file type (Rust, Go, Odin, Bash, Swift, and Kotlin have them)")
 	testing.expect(t, open_path(app, "big.rs"))
 	keys(app, "gr")
 	settle(t, &e)

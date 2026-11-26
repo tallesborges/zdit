@@ -84,7 +84,7 @@ nav_unavailable :: proc(d: ^Document) -> string {
 	case d.binary:
 		return "binary file"
 	case !syntax.navigation_supported(syntax.language_for_file(d.path, d.text)):
-		return "no names for this file type (Rust, Go, Odin, and Bash have them)"
+		return "no names for this file type (Rust, Go, Odin, Bash, Swift, and Kotlin have them)"
 	case len(d.text) > syntax.MAX_BYTES:
 		return "file too large"
 	}
@@ -294,7 +294,7 @@ nav_run :: proc(app: ^App, kind: Nav_Kind) {
 			set_message(app, "gR: %s is local here, so no other file uses it (gr lists its uses)", name)
 			return
 		}
-		puses_start(app, name, r.lang, idx.names[i].ns, syntax.nav_member_side(idx, i))
+		puses_start(app, name, r.lang, idx.names[i].ns, syntax.nav_member_side(idx, r.text, i))
 	case .Uses:
 		local := syntax.nav_uses(idx, r.text, i, &out)
 		scope := " in its scope" if local >= 0 else ""
@@ -333,7 +333,7 @@ nav_tag :: proc(n: syntax.Nav_Name) -> string {
 	case .Local:
 		return "local"
 	case .Member:
-		return "field"
+		return "prop" if n.implicit else "field"
 	case .Definition:
 		return "var" if n.ns == 1 else "decl"
 	case .Global:

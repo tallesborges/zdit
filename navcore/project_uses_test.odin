@@ -369,3 +369,41 @@ test_word_offsets :: proc(t: ^testing.T) {
 		testing.expect_value(t, got[2], 35)
 	}
 }
+
+// gR for Swift and Kotlin: a property is used as p.label and, in extensions in other
+// files, as a plain name; a parameter of that name shadows it. Only files of the same
+// language are searched.
+@(test)
+test_project_uses_swift_kotlin :: proc(t: ^testing.T) {
+	e: Env
+	setup(t, &e, {
+		"ios/Point.swift", "struct Point {\n    var label: String\n    func describe() -> String { label }\n}\n",
+		"ios/Point+Debug.swift", "extension Point {\n    func debug() -> String { \"[\\(label)]\" }\n}\nfunc show(p: Point) -> String { p.label + p.describe() }\nfunc other(label: String) -> String { label }\n",
+		"android/Point.kt", "class Point(val label: String) {\n    fun describe() = label\n}\n",
+		"android/Ext.kt", "fun Point.debug() = \"[$label]\"\nfun show(p: Point) = p.label + p.describe()\nfun other(label: String) = label\n",
+	})
+	defer teardown(&e)
+	app := &e.app
+
+	testing.expect(t, open_path(app, "ios/Point.swift"))
+	app.mode = .Normal
+	testing.expect(t, g_R(&e, "label: String"))
+	// The open file first; the parameter label in other() is not listed.
+	testing.expect_value(t, rows(app), `use ios/Point.swift:3: func describe() -> String { label }
+use ios/Point+Debug.swift:2: func debug() -> String { "[\(label)]" }
+member ios/Point+Debug.swift:4: func show(p: Point) -> String { p.label + p.describe() }
+`)
+	handle_event(app, Key.Escape)
+	testing.expect(t, g_R(&e, "describe"))
+	testing.expect_value(t, rows(app), "member ios/Point+Debug.swift:4: func show(p: Point) -> String { p.label + p.describe() }\n")
+	handle_event(app, Key.Escape)
+
+	testing.expect(t, open_path(app, "android/Point.kt"))
+	app.mode = .Normal
+	testing.expect(t, g_R(&e, "label: String"))
+	testing.expect_value(t, rows(app), `use android/Point.kt:2: fun describe() = label
+use android/Ext.kt:1: fun Point.debug() = "[$label]"
+member android/Ext.kt:2: fun show(p: Point) = p.label + p.describe()
+`)
+	handle_event(app, Key.Escape)
+}

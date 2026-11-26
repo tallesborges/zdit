@@ -7,6 +7,7 @@ package syntax
 
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:text/regex"
 
 // Language, the grammar table (LANGS), and the file-name tables are generated from
@@ -263,6 +264,47 @@ kind_for_capture :: proc(name: string) -> (kind: Kind, ok: bool) {
 
 // ---------------------------------------------------------------- query state
 
+// Which query of a language: highlights.scm, the Cmd-R symbols, or gd / gr names.
+@(private)
+Query_Kind :: enum u8 {
+	Highlights,
+	Symbols,
+	Navigation,
+}
+
+@(private)
+Shared_Query :: struct {
+	mutex: sync.Mutex,
+	done:  bool,
+	query: ^TS_Query, // nil when it does not compile
+}
+
+// Compiled queries, one per language and kind for the whole process, shared by every
+// Context and Symbol_Context on every thread: a TSQuery is immutable and safe to share
+// (cursors are per context). Compiling takes long for large grammars (Swift: about
+// 0.5 s per query, more under load), and each search worker has its own context.
+// Never freed.
+@(private)
+shared_queries: [Query_Kind][Language]Shared_Query
+
+// The compiled query `src` of `lang`, compiled on first use; nil when it does not
+// compile. A thread that asks while another compiles it waits.
+@(private)
+shared_query :: proc(kind: Query_Kind, lang: Language, src: string) -> ^TS_Query {
+	sq := &shared_queries[kind][lang]
+	sync.mutex_lock(&sq.mutex)
+	defer sync.mutex_unlock(&sq.mutex)
+	if !sq.done {
+		sq.done = true
+		if len(src) > 0 && LANGS[lang].language != nil {
+			err_off: u32
+			err_type: TS_Query_Error
+			sq.query = ts_query_new(LANGS[lang].language(), raw_data(src), u32(len(src)), &err_off, &err_type)
+		}
+	}
+	return sq.query
+}
+
 @(private)
 Pred_Op :: enum {
 	Eq,
@@ -322,9 +364,6 @@ context_destroy :: proc(ctx: ^Context) {
 		if ls.parser != nil {
 			ts_parser_delete(ls.parser)
 		}
-		if ls.query != nil {
-			ts_query_delete(ls.query)
-		}
 		for ps in ls.preds {
 			for p in ps {
 				if p.op == .Match || p.op == .Not_Match {
@@ -374,9 +413,7 @@ lang_state :: proc(ctx: ^Context, lang: Language) -> ^Lang_State {
 		set_error(ctx, "ts_parser_set_language failed")
 		return nil
 	}
-	err_off: u32
-	err_type: TS_Query_Error
-	ls.query = ts_query_new(language, raw_data(info.query), u32(len(info.query)), &err_off, &err_type)
+	ls.query = shared_query(.Highlights, lang, info.query)
 	if ls.query == nil {
 		set_error(ctx, "highlights.scm does not compile for this grammar")
 		return nil

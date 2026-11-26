@@ -78,18 +78,12 @@ symbol_context_destroy :: proc(ctx: ^Symbol_Context) {
 		if sl.parser != nil {
 			ts_parser_delete(sl.parser)
 		}
-		if sl.query != nil {
-			ts_query_delete(sl.query)
-		}
 		delete(sl.roles)
 		delete(sl.kinds)
 		delete(sl.levels)
 		delete(sl.setext)
 	}
 	for &nl in ctx.nav {
-		if nl.query != nil {
-			ts_query_delete(nl.query)
-		}
 		delete(nl.roles)
 		delete(nl.ns)
 		for ps in nl.preds {
@@ -132,9 +126,7 @@ symbol_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Symbol_Lang {
 		ts_parser_delete(parser)
 		return nil
 	}
-	err_off: u32
-	err_type: TS_Query_Error
-	query := ts_query_new(language, raw_data(src), u32(len(src)), &err_off, &err_type)
+	query := shared_query(.Symbols, lang, src)
 	if query == nil {
 		ts_parser_delete(parser)
 		return nil

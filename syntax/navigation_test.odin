@@ -409,3 +409,194 @@ test_nav_many_locals :: proc(t: ^testing.T) {
 	r := nav_declarations(f.idx, f.text, i, &out)
 	testing.expect_value(t, r, Nav_Goto.Found)
 }
+
+@(private = "file")
+SWIFT_NAV_SRC :: `import Foundation
+let limit = 3
+struct Point {
+    var x: Double
+    var label: String?
+    init(x: Double, label: String? = nil) {
+        self.‹x› = ‹x›
+        self.label = label
+    }
+    func scaled(by factor: Double) -> Double {
+        let x = ‹x› * factor
+        if let label = ‹label› { print(‹label›) }
+        guard let v = Optional(‹factor›) else { return 0 }
+        for i in 0..<‹limit› { _ = ‹i› }
+        // x in a comment, "x" in a string
+        let s = "x \(‹x›)"
+        return ‹x› + ‹v› + Double(s.count)
+    }
+    func area() -> Double { ‹x› * 2 }
+}
+enum Direction { case north, south }
+extension Point {
+    func flipped() -> Point { Point(‹x›: -‹x›, label: nil) }
+}
+func main() {
+    let p = ‹Point›(x: 1)
+    let d: Direction = .‹north›
+    print(p.‹scaled›(by: 2), d)
+    let q = { (n: Int) in ‹n› + ‹limit› }
+    _ = q
+}
+`
+
+// Swift: parameters, shadowing lets (the outer name on the right), if let / guard let,
+// for and closure bindings, and properties reached as self.x, as plain x in methods,
+// in an extension, and as argument labels. Comments and string text are skipped;
+// interpolations are code.
+@(test)
+test_nav_swift :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f, SWIFT_NAV_SRC, .Swift) {
+		return
+	}
+	expect_gd(t, &f, 0, .Found, "4:9 x") // self.x: the property, not the parameter
+	expect_gd(t, &f, 1, .Found, "6:10 x") // the parameter
+	expect_gd(t, &f, 2, .Found, "4:9 x") // let x = x: the property on the right
+	expect_gd(t, &f, 3, .Found, "5:9 label") // if let label = label: the property
+	expect_gd(t, &f, 4, .Found, "12:16 label") // inside the if: the binding
+	expect_gd(t, &f, 5, .Found, "10:20 factor") // not the `by` label
+	expect_gd(t, &f, 6, .Found, "2:5 limit")
+	expect_gd(t, &f, 7, .Found, "14:13 i")
+	expect_gd(t, &f, 8, .Found, "11:13 x") // in an interpolation: the local
+	expect_gd(t, &f, 9, .Found, "11:13 x")
+	expect_gd(t, &f, 10, .Found, "13:19 v") // guard let: visible after the guard
+	expect_gd(t, &f, 11, .Found, "4:9 x") // x in another method: the property
+	expect_gd(t, &f, 12, .Found, "4:9 x") // an argument label
+	expect_gd(t, &f, 13, .Found, "4:9 x") // in an extension
+	expect_gd(t, &f, 14, .Found, "3:8 Point")
+	expect_gd(t, &f, 15, .Found, "21:23 north") // .north: the case
+	expect_gd(t, &f, 16, .Found, "10:10 scaled")
+	expect_gd(t, &f, 17, .Found, "29:16 n")
+	expect_gd(t, &f, 18, .Found, "2:5 limit")
+
+	// The property: self.x, labels, and the plain uses no local or parameter shadows.
+	prop := "7:14 x, 11:17 x, 19:29 x, 23:37 x, 23:41 x, 26:19 x"
+	testing.expect_value(t, gr(&f, 0), prop)
+	testing.expect_value(t, gr(&f, 11), prop)
+	testing.expect_value(t, gr(&f, 1), "7:18 x") // the parameter
+	testing.expect_value(t, gr(&f, 8), "16:22 x, 17:16 x") // the local
+	testing.expect_value(t, gr(&f, 3), "8:14 label, 12:24 label, 23:44 label")
+	testing.expect_value(t, gr(&f, 4), "12:38 label")
+	testing.expect_value(t, gr(&f, 10), "17:20 v")
+	testing.expect_value(t, gr(&f, 14), "22:11 Point, 23:23 Point, 23:31 Point, 26:13 Point")
+}
+
+@(private = "file")
+KOTLIN_NAV_SRC :: `package com.example.geo
+
+import kotlin.math.sqrt
+
+val limit = 3
+
+class Point(val x: Double, label: String?) {
+    var name: String = ‹label› ?: "none"
+
+    fun scaled(factor: Double): Double {
+        val x = ‹x› * factor
+        for (i in 0 until ‹limit›) { println(‹i›) }
+        // x in a comment, "x" in a string
+        val s = "x $‹x› ${‹name›.length}"
+        val f = { n: Int -> ‹n› + ‹limit› }
+        return ‹x› + this.‹x› + s.length + f(1)
+    }
+
+    fun area(): Double = ‹x› * 2
+
+    companion object {
+        const val K = 1
+    }
+}
+
+enum class Direction { NORTH, SOUTH }
+
+fun main() {
+    val p = ‹Point›(x = 1.0, label = null)
+    val d = Direction.‹NORTH›
+    println(p.‹scaled›(2.0) + ‹sqrt›(Point.‹K›.toDouble()))
+    try { println(d) } catch (e: Exception) { println(‹e›) }
+    when (val r = p.area()) { else -> println(‹r›) }
+}
+`
+
+// Kotlin: the same cases, with primary constructor parameters, $name and ${ } string
+// templates, named arguments, companion and enum members, catch and when bindings.
+@(test)
+test_nav_kotlin :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f, KOTLIN_NAV_SRC, .Kotlin) {
+		return
+	}
+	expect_gd(t, &f, 0, .Found, "7:28 label") // a constructor parameter
+	expect_gd(t, &f, 1, .Found, "7:17 x") // val x = x: the property on the right
+	expect_gd(t, &f, 2, .Found, "5:5 limit")
+	expect_gd(t, &f, 3, .Found, "12:14 i")
+	expect_gd(t, &f, 4, .Found, "11:13 x") // $x: the local
+	expect_gd(t, &f, 5, .Found, "8:9 name") // ${name.length}
+	expect_gd(t, &f, 6, .Found, "15:19 n")
+	expect_gd(t, &f, 7, .Found, "5:5 limit")
+	expect_gd(t, &f, 8, .Found, "11:13 x")
+	expect_gd(t, &f, 9, .Found, "7:17 x") // this.x: the property
+	expect_gd(t, &f, 10, .Found, "7:17 x") // x in another method
+	expect_gd(t, &f, 11, .Found, "7:7 Point")
+	expect_gd(t, &f, 12, .Found, "26:24 NORTH")
+	expect_gd(t, &f, 13, .Found, "10:9 scaled")
+	expect_gd(t, &f, 14, .Not_Found, "") // imported: no declaration in this file
+	expect_gd(t, &f, 15, .Found, "22:19 K") // a companion object constant
+	expect_gd(t, &f, 16, .Found, "32:31 e")
+	expect_gd(t, &f, 17, .Found, "33:15 r")
+
+	prop := "11:17 x, 16:25 x, 19:26 x, 29:19 x" // and the named argument x = 1.0
+	testing.expect_value(t, gr(&f, 1), prop)
+	testing.expect_value(t, gr(&f, 9), prop)
+	testing.expect_value(t, gr(&f, 8), "14:21 x, 16:16 x")
+	testing.expect_value(t, gr(&f, 0), "8:24 label, 29:28 label")
+	testing.expect_value(t, gr(&f, 12), "30:23 NORTH")
+}
+
+// Same-name methods in two types: p.area() offers both (no type checking); a local
+// shadows a property in its scope only.
+@(test)
+test_nav_swift_kotlin_ambiguous :: proc(t: ^testing.T) {
+	{
+		src := `struct Square { var side = 1.0; func area() -> Double { side * side } }
+struct Circle {
+    var side = 2.0
+    func area() -> Double { 3 * side }
+    func shrink() { let side = 0.5; print(‹side›) }
+    func grow() { print(‹side›) }
+}
+func total(s: Square) -> Double { s.‹area›() }
+`
+		f: Fixture
+		defer fixture_destroy(&f)
+		if fixture(t, &f, src, .Swift) {
+			expect_gd(t, &f, 0, .Found, "5:25 side") // the local
+			expect_gd(t, &f, 1, .Found, "3:9 side") // Circle's property: the type holds the use
+			expect_gd(t, &f, 2, .Choices, "1:38 area, 4:10 area")
+		}
+	}
+	{
+		src := `class Square(val side: Double) { fun area() = side * side }
+class Circle(val side: Double) {
+    fun area() = 3 * side
+    fun shrink() { val side = 0.5; println(‹side›) }
+    fun grow() { println(‹side›) }
+}
+fun total(s: Square) = s.‹area›()
+`
+		f: Fixture
+		defer fixture_destroy(&f)
+		if fixture(t, &f, src, .Kotlin) {
+			expect_gd(t, &f, 0, .Found, "4:24 side")
+			expect_gd(t, &f, 1, .Found, "2:18 side")
+			expect_gd(t, &f, 2, .Choices, "1:38 area, 3:9 area")
+		}
+	}
+}
