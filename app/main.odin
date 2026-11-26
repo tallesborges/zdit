@@ -48,6 +48,9 @@ State :: struct {
 	// success, else the reason. nil: spawn_window. Tests record the argv instead.
 	spawn:     proc(argv: []string) -> string,
 	term:      Terminal, // the terminal pane (terminal.odin)
+	// Cmd-J and the status bar's terminal button. nil: terminal_show. Tests record the
+	// call instead (no window).
+	toggle:    proc(st: ^State),
 	unfocused: bool, // the window was shown without taking focus (timings, self-tests)
 }
 
@@ -252,7 +255,9 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        trackpad scrolls the pane under the pointer; drag the tree's right edge to
        resize it. In the code, click moves the cursor, drag selects (as v), double-click
        selects a word, triple-click a line, Shift-click extends; y or Cmd-C copies.
-       The button at the left of the status bar shows or hides the tree (as Cmd-B).
+       The button at the left of the status bar shows or hides the tree (as Cmd-B);
+       the >_ button next to it shows or hides the terminal (as Cmd-J; underlined
+       while the terminal is open).
        Scroll bars (code: both axes; tree) show when the content does not fit: drag
        the thumb, or click the track to move one page. A sideways swipe, sideways
        wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
@@ -379,8 +384,9 @@ Window: Cmd-Shift-N opens a new window on the same folder with the file shown he
        zdit process started from this program file; this window, its tabs, and its
        history stay as they are. While a list previews a place, the new window opens
        that place and the list here stays open. A held-down key opens one window.
-Terminal: Cmd-J shows a shell in a panel under the code, as wide as the window, and
-       gives it the keyboard; Cmd-J again hides the panel. The shell (the login shell,
+Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
+       code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
+       panel. The shell (the login shell,
        in the folder) starts the first time and keeps running, with its jobs, while the
        panel is hidden. Ctrl-` + "`" + ` moves the keyboard to the terminal and back to the code
        (with the panel hidden: shows it). A click picks the pane; drag the line above
@@ -700,6 +706,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		if st.dirty {
 			l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
 			st.layout = l
+			st.r.term_shown = st.term.shown
 			render(&st.r, st.layer, &st.app, l, st.input_t, st.handled_t)
 			chrome_sync(st)
 			st.dirty = false
@@ -834,7 +841,7 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		}
 	case .Terminal_Toggle:
 		if !repeat {
-			terminal_show(st, !st.term.shown)
+			terminal_toggle(st)
 		}
 	case .Terminal_Focus:
 		if !repeat {

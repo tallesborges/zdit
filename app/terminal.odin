@@ -600,6 +600,15 @@ terminal_show :: proc(st: ^State, shown: bool) {
 	terminal_keys(st, true)
 }
 
+// Cmd-J: shows the panel (and gives the terminal the keyboard), or hides it.
+terminal_toggle :: proc(st: ^State) {
+	if st.toggle != nil {
+		st.toggle(st)
+		return
+	}
+	terminal_show(st, !st.term.shown)
+}
+
 // Gives the keyboard to the terminal (true) or the navigator. The terminal taking it
 // closes the navigator's open list, input, or Cmd-/ list, as Esc does.
 terminal_keys :: proc(st: ^State, want: bool) {

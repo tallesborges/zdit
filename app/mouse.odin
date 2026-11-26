@@ -21,6 +21,7 @@ Mouse :: struct {
 	on_button:     bool, // over the "ignored" button in the sidebar header
 	on_divider:    bool,
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
+	on_terminal:   bool, // over the terminal button, right of it
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
 	drag_bar:      Bar_Kind, // scroll bar being dragged
 	grab:          int, // pointer offset inside the dragged thumb, in pixels
@@ -209,6 +210,10 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		sidebar_button_press(st) // as Cmd-B, from any mode
 		return
 	}
+	if bx, by, bw, bh := terminal_button(app, gc, l^); bw > 0 && in_rect(x, y, {bx, by, bw, bh}) {
+		terminal_button_press(st) // as Cmd-J, from any mode
+		return
+	}
 	if changes_pane_mouse_down(st, x, y, clicks) {
 		return
 	}
@@ -395,7 +400,7 @@ mouse_leave :: proc(st: ^State) {
 	mouse_hover(st, -1, -1, false)
 }
 
-@(private = "file")
+@(private) // package: app tests drive it without a window
 mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	app := &st.app
 	l := &st.layout
@@ -409,9 +414,12 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		bx, bw := ignored_button(app, gc, l^)
 		button = bw > 0 && x >= bx && x < bx + bw
 	}
-	sidebar := false
+	sidebar, term := false, false
 	if bx, by, bw, bh := sidebar_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
 		sidebar = in_rect(x, y, {bx, by, bw, bh})
+	}
+	if bx, by, bw, bh := terminal_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
+		term = in_rect(x, y, {bx, by, bw, bh})
 	}
 	bar := Bar_Kind.None
 	if inside && !in_panel && mouse.drag == .None {
@@ -433,11 +441,12 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		mouse.on_tab = ttab + 1
 		st.dirty = true
 	}
-	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar {
+	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar || term != mouse.on_terminal {
 		mouse.tree_row = row + 1
 		mouse.on_button = button
 		mouse.on_divider = divider
 		mouse.on_sidebar = sidebar
+		mouse.on_terminal = term
 		st.dirty = true
 	}
 	cursor := 0

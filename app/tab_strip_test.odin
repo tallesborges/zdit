@@ -23,6 +23,7 @@ Tabs_Env :: struct {
 // Retina-sized (2x scale, odd line height).
 @(private = "file")
 tabs_env :: proc(t: ^testing.T, e: ^Tabs_Env, names: []string, w: int) {
+	mouse = {} // no drag or hover left by another test on this thread
 	tmp, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(tmp, "zdit-app-tabs-*", context.allocator)
 	testing.expect(t, err == nil)

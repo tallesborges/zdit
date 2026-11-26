@@ -147,6 +147,7 @@ Renderer :: struct {
 	icons:         Icon_Atlas, // material_icons.odin
 	frames:        []Frame_Record,
 	frame_count:   int,
+	term_shown:    bool, // the terminal panel is open: its status bar button is active
 }
 
 frames_global: []Frame_Record
@@ -308,6 +309,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	defer build_keys_screen(r, app, l) // runs last: the Cmd-/ list is over everything
 	defer build_key_hint(r, app, l)
 	defer build_sidebar_tooltip(r, app, l) // over the panels
+	defer build_terminal_tooltip(r, app, l)
 	defer build_changes_tooltip(r, app, l)
 	defer build_preview_strip(r, app, l) // after the list: its bar sits on the list's top edge
 	defer if app.mode == .Picker {
@@ -323,12 +325,16 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	} else if app.mode == .Project_Uses {
 		build_project_uses(r, app, l)
 	}
-	// Status bar: the sidebar button, then the file, mode, and message.
+	// Status bar: the sidebar and terminal buttons, then the file, mode, and message.
 	y := l.text_h
 	push_rect(r, 0, y, l.w, l.h - y, C_STATUS)
 	x := gc.cell_w
 	if bx, _, bw, _ := sidebar_button(app, gc, l); bw > 0 {
 		build_sidebar_button(r, app, l)
+		x = bx + bw + gc.cell_w / 2
+	}
+	if bx, _, bw, _ := terminal_button(app, gc, l); bw > 0 {
+		build_terminal_button(r, app, l)
 		x = bx + bw + gc.cell_w / 2
 	}
 	if q := &app.tree.q; app.mode == .Tree && q.typing && !app.keys.open {
