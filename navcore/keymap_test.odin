@@ -189,6 +189,12 @@ Probe_State :: struct {
 	ch_rows:       int,
 	ch_shown:      bool,
 	ch_refreshes:  int,
+	ch_tab:        Sidebar_Tab,
+	hist_sel:      int,
+	hist_rows:     int,
+	hist_mine:     bool,
+	hist_reads:    int,
+	hist_want:     string,
 	nav_sel:       int,
 	nav_pending:   bool,
 	pu_sel:        int,
@@ -233,6 +239,12 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		ch_rows = len(app.changes.rows),
 		ch_shown = app.changes.shown,
 		ch_refreshes = app.changes.refreshes,
+		ch_tab = app.changes.tab,
+		hist_sel = app.history.sel,
+		hist_rows = len(app.history.rows),
+		hist_mine = app.history.only_mine,
+		hist_reads = app.history.refreshes,
+		hist_want = strings.clone(app.history.want, a),
 		nav_sel = app.nav.sel,
 		nav_pending = app.nav.pending,
 		pu_sel = app.puses.sel,
@@ -356,7 +368,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			}
 		}
 	case .Changes:
-		if app.mode != .Changes {
+		if app.mode != .Changes || app.changes.tab != .Changes {
 			close_all(app)
 			if app.doc == nil {
 				open_path(app, "src/main.rs")
@@ -375,6 +387,38 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			}
 		}
 		changes_set_selected_open(app, false)
+	case .History:
+		h := &app.history
+		delete(h.want) // a diff asked for by the last key opens no more
+		h.want = ""
+		if app.mode != .Changes || app.changes.tab != .History {
+			close_all(app)
+			if app.doc == nil {
+				open_path(app, "src/main.rs")
+			}
+			app.mode = .Normal
+			open_history(app)
+		}
+		if !tick_until(app, proc(app: ^App) -> bool {return app.history.loaded && !history_reading(app) && len(app.history.commits) > 0}) {
+			return false
+		}
+		hash := h.commits[0].hash
+		if !h.open[hash] {
+			h.open[strings.clone(hash)] = true
+			history_build_rows(app, {})
+		}
+		if !tick_until(app, proc(app: ^App) -> bool {return app.history.commits[0].hash in app.history.files}) {
+			return false
+		}
+		history_build_rows(app, {})
+		prefix_clear(app)
+		for row, i in h.rows {
+			if row.kind == .File && row.file == 1 {
+				h.sel = i // a file in the middle: docs/notes.md
+			}
+		}
+		history_move(app, 0)
+		h.scroll = 0
 	case .Files:
 		if app.mode != .Picker {
 			close_all(app)
@@ -573,7 +617,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 	for k in Key {
 		if k not_in GLOBAL {
 			append(&events, k)
@@ -584,7 +628,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette}
+	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .History, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -1110,7 +1154,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 6, Tabs & windows 9, Terminal 2, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 9, Terminal 2, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

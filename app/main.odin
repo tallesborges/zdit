@@ -287,6 +287,18 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        a staged hunk under unstaged edits (the line is near). Deleted files are listed
        but cannot be opened. While shown it refreshes when files or the Git index
        change (from a subfolder of a repository, staging needs r).
+History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
+       commits reachable from HEAD, newest first, unpushed ones too: the subject, then
+       the short hash, author, and date. Cmd-9 shows it and gives it the keyboard
+       (again: hides the sidebar); Cmd-0 shows Changes. It reads 200 commits; the last
+       row reads 200 more. l/Right or Enter opens a commit to list the files it changed
+       (+added -removed, binary, renamed); on a file it shows that commit's diff of it
+       in the reader, read-only and not the file on disk (Ctrl-O goes back). A commit
+       is compared with its first parent: a merge too (a note says so), a root commit
+       with nothing. h/Left closes a commit or goes up to it. m (or the "mine" box)
+       keeps only commits whose author email is your user.email; without one it stays
+       off. r reads again; HEAD, branch, and index changes read it again by themselves.
+       Read-only: nothing stages, checks out, or rewrites history. No branch graph.
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes). Rust, Go, and Odin functions

@@ -33,16 +33,18 @@ changes_pane_cols :: proc(window_cols, tree_cols: int) -> (cols: int, overlay: b
 	return clamp(window_cols - 4, 1, want), true
 }
 
-// Cmd-0, Ctrl-Shift-G: shows the sidebar and gives it the keyboard; from the sidebar, hides it.
+// Cmd-0, Ctrl-Shift-G: shows the Changes tab of the sidebar and gives it the keyboard;
+// from it, hides the sidebar (from the History tab: shows Changes).
 open_changes :: proc(app: ^App) {
 	if !app.has_files {
 		set_message(app, "open a folder to see its Git changes")
 		return
 	}
-	if app.mode == .Changes {
+	if app.mode == .Changes && app.changes.tab == .Changes {
 		hide_changes(app)
 		return
 	}
+	app.changes.tab = .Changes
 	focus_changes(app)
 }
 
@@ -83,6 +85,9 @@ show_changes :: proc(app: ^App) {
 		changes_refresh(app)
 	} else if c.dirty {
 		changes_refresh(app)
+	}
+	if c.tab == .History {
+		history_wanted(app)
 	}
 }
 
@@ -140,6 +145,7 @@ changes_set_rows :: proc(app: ^App, rows: int) {
 		c.view_rows = max(rows, 1)
 		changes_move(app, 0)
 	}
+	history_set_rows(app, rows)
 }
 
 // ---------------------------------------------------------------- rows
@@ -492,6 +498,15 @@ changes_click :: proc(app: ^App, row: int, on_mark: bool) {
 changes_event :: proc(app: ^App, ev: Event) {
 	c := &app.changes
 	if key_prefix_event(app, ev, 0) {
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Tab {
+		app.message = ""
+		sidebar_show_tab(app, .Changes if c.tab == .History else .History)
+		return
+	}
+	if c.tab == .History {
+		history_event(app, ev)
 		return
 	}
 	page := max(c.view_rows - 1, 1)

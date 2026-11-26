@@ -36,8 +36,9 @@ new_window_args :: proc(app: ^nav.App, exe: string, allocator := context.allocat
 	args := make([dynamic]string, 0, 8, allocator)
 	append(&args, exe)
 	d := app.doc
-	// A file deleted on disk cannot be opened again; the new window shows the folder.
-	file := d != nil && !d.missing
+	// A file deleted on disk, or a commit's diff, cannot be opened there; the new window
+	// shows the folder.
+	file := d != nil && !d.missing && !d.git_view
 	if file {
 		line := nav.line_of(d, app.view.cursor)
 		col := nav.visual_col(d, app.view.cursor)

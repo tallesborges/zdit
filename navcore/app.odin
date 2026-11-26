@@ -36,6 +36,7 @@ Key :: enum {
 	Toggle_Tree,
 	Grep, // open project-wide search
 	Changes, // open the Git changes view
+	History, // Cmd-9: the History tab of the Git sidebar
 	Ctrl_I, // jump forward
 	Tab, // jump forward in the reader
 	Files, // toggle the file picker (the palette's Space f command)
@@ -118,6 +119,7 @@ App :: struct {
 	ignored_dirs: map[string]bool, // `git check-ignore` results for unlisted folders (owned keys)
 	grep:         Grep,
 	changes:      Changes,
+	history:      History, // the History tab of the Git sidebar (history.odin)
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	review:       Review, // [ and ] motions (review.odin)
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
@@ -175,6 +177,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= apply_fs_changes(app)
 	hl_changed |= finish_rescan(app)
 	hl_changed |= changes_poll(app)
+	hl_changed |= history_poll(app)
 	hl_changed |= review_poll(app)
 	hl_changed |= symbols_poll(app)
 	hl_changed |= psym_poll(app)
@@ -249,7 +252,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	if app.keys.open {
 		// The Cmd-/ list or the palette has the keyboard. A global shortcut closes it,
 		// then runs (its own key only closes it: Cmd-/ the list, Cmd-P the palette).
-		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
+		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 		if k, is_key := ev.(Key); is_key && k in GLOBAL {
 			run := app.keys.run
 			keys_close(app)
@@ -289,12 +292,12 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok {
 		#partial switch k {
-		case .Grep, .Changes, .Files, .Reveal:
+		case .Grep, .Changes, .History, .Files, .Reveal:
 			// From a symbol list: back to its origin before the other panel uses app.doc.
 			preview_end(app, true)
 		}
 		#partial switch k {
-		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
+		case .Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
 			prefix_clear(app)
 		}
 	}
@@ -312,6 +315,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok && k == .Changes {
 		open_changes(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .History {
+		open_history(app)
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Symbols {
@@ -424,7 +431,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			} else {
 				app.search_hidden = len(app.last_search) > 0
 			}
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {
@@ -1026,6 +1033,7 @@ app_destroy :: proc(app: ^App) {
 	watcher_stop(&app.watcher)
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)
+	history_stop(&app.history)
 	symbols_stop(&app.symbols)
 	review_stop(&app.review)
 	psym_stop(&app.psym)

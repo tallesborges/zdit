@@ -7,8 +7,9 @@ import "core:unicode/utf8"
 
 import nav "../navcore"
 
-// The Git changes sidebar on the right (navcore/changes_pane.odin has its rows and
-// keys), and its button at the right of the status bar. Geometry is in device pixels.
+// The Git sidebar on the right: its Changes tab (navcore/changes_pane.odin has its rows
+// and keys) and History tab (navcore/history.odin), and its button at the right of the
+// status bar. Geometry is in device pixels.
 
 C_PANE_FOLDER :: Color{176, 181, 191, 255}
 
@@ -21,8 +22,8 @@ layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: i
 		return
 	}
 	defer {
-		pane_mouse.laid_rev = app.changes.rows_rev
-		pane_mouse.laid_scroll = app.changes.scroll
+		pane_mouse.laid_tab = app.changes.tab
+		pane_mouse.laid_rev, pane_mouse.laid_scroll = pane_list(app)
 	}
 	cw := gc.cell_w
 	tree_cols := l.side_cols if l.side_w > 0 else 0
@@ -37,7 +38,7 @@ layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: i
 
 // ---------------------------------------------------------------- hit testing
 
-@(private = "file")
+@(private)
 pane_in_rect :: proc(x, y: int, r: [4]int) -> bool {
 	return x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
 }
@@ -46,18 +47,90 @@ in_changes_pane :: proc(l: Layout, x, y: int) -> bool {
 	return l.pane[2] > 0 && pane_in_rect(x, y, l.pane)
 }
 
-// The sidebar row at a point (an index into app.changes.rows), or -1.
+// The shown tab's rows_rev and scroll.
+@(private)
+pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
+	if app.changes.tab == .History {
+		return app.history.rows_rev, app.history.scroll
+	}
+	return app.changes.rows_rev, app.changes.scroll
+}
+
+// The shown tab's row count and rows that fit.
+@(private)
+pane_count :: proc(app: ^nav.App) -> (rows, view: int) {
+	if app.changes.tab == .History {
+		return len(app.history.rows), app.history.view_rows
+	}
+	return len(app.changes.rows), app.changes.view_rows
+}
+
+// The sidebar row at a point (an index into the shown tab's rows), or -1.
 changes_row_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> int {
 	lh := gc.line_h
 	if !in_changes_pane(l, x, y) || y < lh {
 		return -1
 	}
-	c := &app.changes
-	row := c.scroll + (y - lh) / lh
-	if row - c.scroll >= max(c.view_rows, 1) || row >= len(c.rows) {
+	_, scroll := pane_list(app)
+	n, view := pane_count(app)
+	row := scroll + (y - lh) / lh
+	if row - scroll >= max(view, 1) || row >= n {
 		return -1
 	}
 	return row
+}
+
+// Where the title row's parts are: the two tabs, and the History tab's "mine" box (w 0
+// when it does not fit or the Changes tab is shown). x and w in device pixels.
+Pane_Title :: struct {
+	tab_x, tab_w: [nav.Sidebar_Tab]int,
+	mine_x:       int,
+	mine_w:       int,
+	right:        int, // where the title's other text must end
+}
+
+PANE_TAB_NAMES := [nav.Sidebar_Tab]string {
+	.Changes = "Changes",
+	.History = "History",
+}
+
+MINE_LABEL :: "mine"
+
+pane_title :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (t: Pane_Title) {
+	cw := gc.cell_w
+	g := tree_geom(gc)
+	x := l.pane[0] + pane_edge(gc) + g.pad
+	for tab in nav.Sidebar_Tab {
+		w := ui_width(gc, PANE_TAB_NAMES[tab])
+		t.tab_x[tab], t.tab_w[tab] = x - cw / 2, w + cw // a click a little around the name counts
+		x += w + 2 * cw
+	}
+	t.right = l.pane[0] + l.pane[2] - cw / 2
+	if app.changes.tab == .History {
+		w := ui_width(gc, MINE_LABEL) + 2 * cw + cw / 2 // the box, the label, padding
+		if t.right - w >= x {
+			t.mine_x, t.mine_w = t.right - w, w
+			t.right = t.mine_x - cw / 2
+		}
+	}
+	return
+}
+
+// The title part at a point: 0 none, 1 + a tab, or 3 for the mine box.
+pane_title_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> int {
+	if !in_changes_pane(l, x, y) || y >= gc.line_h {
+		return 0
+	}
+	t := pane_title(app, gc, l)
+	for tab in nav.Sidebar_Tab {
+		if x >= t.tab_x[tab] && x < t.tab_x[tab] + t.tab_w[tab] {
+			return 1 + int(tab)
+		}
+	}
+	if t.mine_w > 0 && x >= t.mine_x && x < t.mine_x + t.mine_w {
+		return 3
+	}
+	return 0
 }
 
 // Left edge of a row's content at `depth`. Deep rows in a narrow sidebar are drawn less
@@ -68,7 +141,7 @@ pane_depth_x :: proc(gc: ^Glyph_Cache, l: Layout, depth: int) -> int {
 	return l.pane[0] + pane_edge(gc) + g.pad + min(depth, max(room / g.indent, 0)) * g.indent
 }
 
-@(private = "file")
+@(private)
 pane_edge :: proc(gc: ^Glyph_Cache) -> int {
 	return max(1, gc.cell_w / 8)
 }
@@ -76,6 +149,14 @@ pane_edge :: proc(gc: ^Glyph_Cache) -> int {
 // Whether x is on the open/close mark of folder or file row `row`.
 changes_on_mark :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, row, x: int) -> bool {
 	c := &app.changes
+	if c.tab == .History {
+		h := &app.history
+		if row < 0 || row >= len(h.rows) || h.rows[row].kind != .Commit {
+			return false
+		}
+		mx := pane_depth_x(gc, l, 0)
+		return x >= mx - gc.cell_w / 2 && x < mx + tree_geom(gc).icon_x
+	}
 	if row < 0 || row >= len(c.rows) {
 		return false
 	}
@@ -107,10 +188,12 @@ CHANGES_SHORTCUT :: "⌃⇧G"
 
 Pane_Mouse :: struct {
 	row:         int, // sidebar row under the pointer plus one; 0 when none
+	title:       int, // the title part under the pointer (pane_title_at)
 	on_button:   bool, // over the status bar button
 	scroll_acc:  f64, // scrolled rows not applied yet
-	laid_rev:    int, // app.changes.rows_rev and scroll of the last layout (-1: none)
+	laid_rev:    int, // the shown tab's rows_rev and scroll at the last layout (-1: none)
 	laid_scroll: int,
+	laid_tab:    nav.Sidebar_Tab,
 }
 
 pane_mouse: Pane_Mouse
@@ -145,13 +228,24 @@ changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 		if app.mode == .Search {
 			nav.close_panel(app)
 		}
-		c := &app.changes
 		row := changes_row_at(app, gc, l, x, y)
-		switch {
-		case row >= 0 && (pane_mouse.laid_rev != c.rows_rev || pane_mouse.laid_scroll != c.scroll):
+		rev, scroll := pane_list(app)
+		switch part := pane_title_at(app, gc, l, x, y); {
+		case part == 1 + int(nav.Sidebar_Tab.Changes):
+			nav.sidebar_show_tab(app, .Changes)
+			nav.focus_changes(app)
+		case part == 1 + int(nav.Sidebar_Tab.History):
+			nav.sidebar_show_tab(app, .History)
+			nav.focus_changes(app)
+		case part == 3:
+			nav.focus_changes(app)
+			nav.history_toggle_mine(app)
+		case row >= 0 && (pane_mouse.laid_rev != rev || pane_mouse.laid_scroll != scroll || pane_mouse.laid_tab != app.changes.tab):
 			// The rows changed since they were drawn (a refresh, a key): the press is not
 			// on what it looked like it was on. It only gives the sidebar the keyboard.
 			nav.focus_changes(app)
+		case row >= 0 && app.changes.tab == .History:
+			nav.history_click(app, row, changes_on_mark(app, gc, l, row, x))
 		case row >= 0:
 			nav.changes_click(app, row, changes_on_mark(app, gc, l, row, x))
 		case:
@@ -176,7 +270,11 @@ changes_pane_scroll :: proc(st: ^State, x, y: int, lines: f64) -> bool {
 	pane_mouse.scroll_acc += lines
 	if n := int(pane_mouse.scroll_acc); n != 0 {
 		pane_mouse.scroll_acc -= f64(n)
-		nav.changes_scroll(app, n)
+		if app.changes.tab == .History {
+			nav.history_scroll(app, n)
+		} else {
+			nav.changes_scroll(app, n)
+		}
 		st.dirty = true
 	}
 	return true
@@ -188,17 +286,20 @@ changes_pane_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	gc := &st.r.gc
 	l := st.layout
 	row := -1
+	title := 0
 	button := false
 	if inside {
 		if pane_takes_input(app) {
 			row = changes_row_at(app, gc, l, x, y)
+			title = pane_title_at(app, gc, l, x, y)
 		}
 		if bx, by, bw, bh := changes_button(app, gc, l); bw > 0 {
 			button = pane_in_rect(x, y, {bx, by, bw, bh})
 		}
 	}
-	if row + 1 != pane_mouse.row || button != pane_mouse.on_button {
+	if row + 1 != pane_mouse.row || button != pane_mouse.on_button || title != pane_mouse.title {
 		pane_mouse.row = row + 1
+		pane_mouse.title = title
 		pane_mouse.on_button = button
 		st.dirty = true
 	}
@@ -221,9 +322,14 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	focused := app.mode == .Changes
 	g := tree_geom(gc)
 
-	// Title: "Changes", the number of changed files, and what git is doing.
+	// Title: the two tabs; for Changes, the number of changed files and what git does.
 	title_x := inner_x + g.pad
-	n := push_str(r, "Changes", title_x, 0, C_ACCENT if focused else C_FG)
+	pt := build_pane_title(r, app, l)
+	push_rect(r, inner_x, lh - bw, pw - bw, bw, C_BORDER)
+	if c.tab == .History {
+		build_history(r, app, l, pt)
+		return
+	}
 	info: string
 	info_color := C_DIM
 	switch {
@@ -241,10 +347,9 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			info = fmt.tprintf("%s …", info)
 		}
 	}
-	if k := utf8.rune_count(info); k > 0 && (right - title_x) / cw >= n + 2 + k {
+	if k := utf8.rune_count(info); k > 0 && pt.right - k * cw >= pt.tab_x[.History] + pt.tab_w[.History] + cw {
 		push_str(r, info, right - k * cw, 0, info_color)
 	}
-	push_rect(r, inner_x, lh - bw, pw - bw, bw, C_BORDER)
 
 	cells := (right - title_x) / cw
 	if res == nil || len(c.rows) == 0 {
@@ -349,7 +454,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 }
 
-@(private = "file")
+@(private)
 Counts :: struct {
 	added, removed: int,
 	tag:            string, // shown instead of the counts when there are none
@@ -405,7 +510,7 @@ change_status_letter :: proc(status: nav.Change_Status) -> (string, Color) {
 
 // A row's text from `x`, and its counts (+N −M) right-aligned at `right`. The counts
 // go first when the row is too narrow for both and the text keeps at least 6 cells.
-@(private = "file")
+@(private)
 build_pane_row_text :: proc(r: ^Renderer, text: string, counts: Counts, x, right, y: int, color: Color, selected: bool) {
 	gc := &r.gc
 	cw := gc.cell_w

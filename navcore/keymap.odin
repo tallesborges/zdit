@@ -25,6 +25,7 @@ Key_Context :: enum u8 {
 	Tree_Filter, // the tree filtered by /, after the typing
 	Tree_Filter_Input, // /: typing the name to keep
 	Changes,
+	History, // the History tab of the Git sidebar
 	Files, // Ctrl-P, Space f
 	Search, // the / input
 	Line_Jump, // the : input
@@ -48,6 +49,7 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Tree_Filter     = "tree filter",
 	.Tree_Filter_Input = "tree filter: typing",
 	.Changes         = "Git changes",
+	.History         = "Git history",
 	.Files           = "find files",
 	.Search          = "/ search",
 	.Line_Jump       = ": go to line",
@@ -70,7 +72,10 @@ CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
 // Views without text entry, where Space is a prefix: Space e, Space s, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
-SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Locations, .Project_Uses}
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .History, .Locations, .Project_Uses}
+// The Git sidebar, either tab.
+@(private)
+SIDEBAR :: Key_Contexts{.Changes, .History}
 // The folder tree, also while a find goes on (n / N).
 @(private)
 TREE :: Key_Contexts{.Tree, .Tree_Find}
@@ -119,6 +124,7 @@ Key_Action :: enum u8 {
 	Palette_Toggle,
 	Tree_Toggle,
 	Changes_Open,
+	History_Open,
 	Reveal_Toggle,
 	Tab_Next_Global,
 	Tab_Prev_Global,
@@ -261,10 +267,10 @@ BINDINGS := [?]Binding {
 	{keys = {"] B"}, does = "last tab", ctx = READ + TREE, act = .Tab_Last, also = "buffer", group = .Tabs},
 	{keys = {"[ B"}, does = "first tab", ctx = READ + TREE, act = .Tab_First, also = "buffer", group = .Tabs},
 	// Places.
-	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + TREE + {.Changes}, also = "jump history", group = .Jump},
+	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + TREE + SIDEBAR, also = "jump history", group = .Jump},
 	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history", group = .Jump},
-	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + {.Changes}, also = "jump history", group = .Jump},
-	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + {.Changes}, also = "picker open", group = .Files},
+	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + SIDEBAR, also = "jump history", group = .Jump},
+	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + SIDEBAR, also = "picker open", group = .Files},
 	{keys = {"Space f"}, does = "find files by name", ctx = READ + TREE, act = .Files_Open, also = "picker open Helix", group = .Files},
 	{keys = {"Cmd-Shift-O"}, does = "find files by name", ctx = EVERYWHERE, act = .Files_Open, also = "picker open go to file IntelliJ", group = .Files},
 	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix", group = .Files},
@@ -304,18 +310,25 @@ BINDINGS := [?]Binding {
 	{keys = {"h", "Left"}, does = "go to the folder above", ctx = {.Tree_Filter}, also = "parent", group = .Files},
 	{keys = {"/"}, does = "edit the filter text", ctx = {.Tree_Filter}, group = .Search},
 	// The Git changes sidebar.
-	{keys = {"j", "Down"}, does = "next row", ctx = {.Changes}, group = .Move},
-	{keys = {"k", "Up"}, does = "previous row", ctx = {.Changes}, group = .Move},
-	{keys = {"G"}, does = "last row", ctx = {.Changes}, group = .Move},
-	{keys = {"g g"}, does = "first row", ctx = {.Changes}, act = .List_Top, group = .Move},
+	{keys = {"j", "Down"}, does = "next row", ctx = SIDEBAR, group = .Move},
+	{keys = {"k", "Up"}, does = "previous row", ctx = SIDEBAR, group = .Move},
+	{keys = {"G"}, does = "last row", ctx = SIDEBAR, group = .Move},
+	{keys = {"g g"}, does = "first row", ctx = SIDEBAR, act = .List_Top, group = .Move},
 	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = {.Changes}, also = "expand", group = .Git},
 	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = {.Changes}, also = "collapse", group = .Git},
 	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = {.Changes}, also = "open hunk", group = .Git},
-	{keys = {"r"}, does = "read Git again", ctx = {.Changes}, also = "refresh reload", group = .Git},
-	{keys = {"q"}, does = "hide the sidebar", ctx = {.Changes}, also = "close", group = .Git},
-	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes}, group = .Git},
-	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = {.Changes}, group = .Move},
-	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = {.Changes}, group = .Move},
+	{keys = {"r"}, does = "read Git again", ctx = SIDEBAR, also = "refresh reload", group = .Git},
+	{keys = {"q"}, does = "hide the sidebar", ctx = SIDEBAR, also = "close", group = .Git},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = SIDEBAR, group = .Git},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = SIDEBAR, group = .Move},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = SIDEBAR, group = .Move},
+	{keys = {"Tab"}, does = "the History tab", ctx = {.Changes}, also = "commits log switch", group = .Git},
+	// The History tab of the Git sidebar.
+	{keys = {"Tab"}, does = "the Changes tab", ctx = {.History}, also = "switch", group = .Git},
+	{keys = {"l", "Right"}, does = "show the commit's files, or the file's diff", ctx = {.History}, also = "expand open", group = .Git},
+	{keys = {"h", "Left"}, does = "hide the commit's files, or go to the commit", ctx = {.History}, also = "collapse", group = .Git},
+	{keys = {"o", "Enter"}, does = "show or hide the files; on a file, its diff", ctx = {.History}, also = "open commit diff load more", group = .Git},
+	{keys = {"m"}, does = "only my commits (again: all authors)", ctx = {.History}, also = "mine author filter user.email", group = .Git},
 	// The gd / gr and gR lists.
 	{keys = {"j", "Down", "Ctrl-N"}, does = "next row", ctx = CMD_LISTS, group = .Move},
 	{keys = {"k", "Up", "Ctrl-P"}, does = "previous row", ctx = CMD_LISTS, group = .Move},
@@ -371,6 +384,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-O"}, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
 	{keys = {"Cmd-0", "Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
+	{keys = {"Cmd-9"}, does = "Git history: the commits", ctx = EVERYWHERE, act = .History_Open, also = "log commits sidebar", group = .Git},
 	{keys = {"Cmd-B"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar", group = .Files},
 	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
@@ -470,7 +484,7 @@ key_context :: proc(app: ^App) -> Key_Context {
 		}
 		return .Tree
 	case .Changes:
-		return .Changes
+		return .History if app.changes.tab == .History else .Changes
 	case .Picker:
 		return .Files
 	case .Grep:
@@ -561,6 +575,8 @@ global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 		return .Grep, true
 	case .Changes_Open:
 		return .Changes, true
+	case .History_Open:
+		return .History, true
 	case .Tree_Toggle:
 		return .Toggle_Tree, true
 	case .Reveal_Toggle:
@@ -606,7 +622,11 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 	case .List_Top:
 		#partial switch app.mode {
 		case .Changes:
-			changes_move(app, -len(app.changes.rows))
+			if app.changes.tab == .History {
+				history_move(app, -len(app.history.rows))
+			} else {
+				changes_move(app, -len(app.changes.rows))
+			}
 		case .Locations:
 			locations_move(app, -len(app.nav.locs))
 		case .Project_Uses:

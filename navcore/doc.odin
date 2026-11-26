@@ -27,6 +27,7 @@ Document :: struct {
 	stale:       bool, // changed on disk; reload before it is shown again
 	missing:     bool, // deleted on disk; the last version stays on screen
 	max_cols:    int, // widest line in cells plus one; 0 until doc_max_cols (main thread)
+	git_view:    bool, // a commit's diff (history.odin): not a file on disk, never re-read
 }
 
 View_State :: struct {

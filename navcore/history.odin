@@ -1,0 +1,1233 @@
+package navcore
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+
+import "../syntax"
+
+// The History tab of the Git sidebar (beside Changes): the commits reachable from HEAD,
+// newest first, unpushed ones too, read with `git log` in pages of HISTORY_PAGE (a
+// "Load more" row reads the next page). No branch graph. Each commit is two rows: its
+// subject, then its short hash, author, and date. Opening a commit lists the files it
+// changed with +added −removed lines (read when first opened); opening a file shows
+// that commit's diff of it in the reader, as a read-only document that is not a file
+// on disk (Document.git_view), read when first opened. A commit is compared with its
+// first parent (a merge too: the note row says so), a root commit with nothing.
+//
+// "Only mine" (m) keeps the commits whose author email is the local user.email; with
+// no user.email set it stays off and says so. HEAD, refs, and index changes read the
+// list again (while the tab is shown, else when it is shown next); a commit's files and
+// diffs never change, so they are kept. Read-only: git runs with --no-optional-locks
+// and nothing here stages, checks out, or writes the index.
+
+HISTORY_PAGE :: 200
+MAX_HISTORY_DIFF :: 8 * 1024 * 1024 // bytes of one diff shown; longer is cut
+MAX_HISTORY_OUT :: 16 * 1024 * 1024 // bytes of a log page or a file list
+
+Sidebar_Tab :: enum u8 {
+	Changes,
+	History,
+}
+
+History_Commit :: struct {
+	hash, short: string,
+	parent:      string, // the first parent; "" for a root commit
+	parents:     int,
+	author:      string,
+	email:       string,
+	date:        string, // author date, YYYY-MM-DD
+	subject:     string,
+}
+
+Commit_File :: struct {
+	status:   u8, // 'A', 'M', 'D', 'R', 'C', 'T' (type), 'U'
+	path:     string, // relative to the opened folder; the new path of a rename
+	old_path: string, // rename or copy source, else ""
+	added:    int,
+	removed:  int,
+	binary:   bool,
+}
+
+Commit_Files :: struct {
+	arena: virtual.Arena, // owns files and their paths
+	files: []Commit_File,
+	error: string, // static text
+}
+
+History_Row_Kind :: enum u8 {
+	Commit,
+	Info, // the commit's hash, author, and date (not selectable)
+	Note, // a line about the opened commit (not selectable)
+	File,
+	More, // load the next page
+}
+
+History_Note :: enum u8 {
+	Reading,
+	Merge, // compared with the first parent
+	Root,
+	Empty,
+	Error,
+}
+
+History_Row :: struct {
+	kind:   History_Row_Kind,
+	note:   History_Note,
+	commit: int, // index into History.commits (More: -1)
+	file:   int, // File: index into its Commit_Files.files
+}
+
+@(private)
+History_Job_Kind :: enum u8 {
+	Log,
+	Files,
+	Diff,
+}
+
+@(private)
+History_Job :: struct {
+	kind:     History_Job_Kind,
+	root:     string,
+	gen:      int, // Log: History.gen when it started
+	skip:     int, // Log: commits before this page
+	limit:    int, // Log: commits asked for (one more than shown, to know if more follow)
+	key:      string, // Files: the hash; Diff: hash + "\x00" + path
+	args:     [dynamic]string, // the main git command, without the "git ..." start
+	mine:     string, // Log: the email the list is limited to, or ""
+	// Results (heap allocator).
+	out:      []u8,
+	cut:      bool,
+	ok:       bool,
+	email:    string, // Log: user.email
+	prefix:   string, // Log: the opened folder in the repository ("sub/"), or ""
+	no_head:  bool, // Log: a Git work tree without commits
+	done:     bool, // atomic
+	quit:     bool, // atomic
+	mutex:    sync.Mutex,
+	process:  os.Process, // guarded by mutex while running
+	running:  bool,
+	worker:   ^thread.Thread,
+	notify:   proc(),
+}
+
+History :: struct {
+	arena:       virtual.Arena, // the commits' strings
+	arena_ok:    bool,
+	commits:     [dynamic]History_Commit,
+	loaded:      bool, // a list was read
+	more:        bool, // the last page was full: Load more
+	error:       string, // static text: why there is no list
+	no_commits:  bool,
+	email:       string, // owned: user.email, "" when not set
+	prefix:      string, // owned: the opened folder in the repository
+	only_mine:   bool,
+	mine:        string, // owned: the email the shown list is limited to ("" = all authors)
+	files:       map[string]^Commit_Files, // by hash (owned keys)
+	open:        map[string]bool, // opened commits by hash (owned keys)
+	diffs:       map[string]^Document, // by hash + "\x00" + path (owned keys); never freed before the app
+	rows:        [dynamic]History_Row,
+	sel:         int,
+	scroll:      int,
+	view_rows:   int,
+	rows_rev:    int,
+	jobs:        [dynamic]^History_Job,
+	gen:         int, // bumped by each full read: older list reads are dropped
+	dirty:       bool, // HEAD, refs, or the index changed since the last read
+	refreshes:   int, // full reads started (tests and diagnostics)
+	want:        string, // owned: the diff to show when it is read
+	want_rev:    int, // rows_rev and sel when it was asked for: the user moved on otherwise
+	want_sel:    int,
+}
+
+// ---------------------------------------------------------------- the tab
+
+// Cmd-9: shows the History tab and gives it the keyboard; from it, hides the sidebar.
+open_history :: proc(app: ^App) {
+	if !app.has_files {
+		set_message(app, "open a folder to see its Git history")
+		return
+	}
+	if app.mode == .Changes && app.changes.tab == .History {
+		hide_changes(app)
+		return
+	}
+	app.changes.tab = .History
+	focus_changes(app)
+}
+
+// Tab in the sidebar, or a click on a tab: shows the other tab; the sidebar keeps the
+// keyboard.
+sidebar_show_tab :: proc(app: ^App, tab: Sidebar_Tab) {
+	app.changes.tab = tab
+	if tab == .History {
+		history_wanted(app)
+	} else if app.changes.dirty {
+		changes_refresh(app)
+	}
+}
+
+// The History tab is shown: reads the list when it was never read or is old.
+@(private)
+history_wanted :: proc(app: ^App) {
+	h := &app.history
+	if !h.loaded && !history_reading(app) || h.dirty {
+		history_refresh(app)
+	}
+}
+
+history_shown :: proc(app: ^App) -> bool {
+	return app.changes.shown && app.changes.tab == .History
+}
+
+// Whether the list is being read.
+history_reading :: proc(app: ^App) -> bool {
+	for j in app.history.jobs {
+		if j.kind == .Log && j.gen == app.history.gen {
+			return true
+		}
+	}
+	return false
+}
+
+// Whether the next page is being read.
+history_reading_more :: proc(app: ^App) -> bool {
+	for j in app.history.jobs {
+		if j.kind == .Log && j.gen == app.history.gen && j.skip > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Reads the list again from the top: as many commits as are shown (at least a page).
+history_refresh :: proc(app: ^App) {
+	h := &app.history
+	h.dirty = false
+	h.gen += 1
+	h.refreshes += 1
+	n := max(HISTORY_PAGE, len(h.commits))
+	history_start_log(app, 0, n)
+}
+
+@(private)
+history_start_log :: proc(app: ^App, skip, n: int) {
+	h := &app.history
+	job := history_job(app, .Log)
+	job.gen = h.gen
+	job.skip = skip
+	job.limit = n + 1
+	// Only mine needs the email first; a list read with "Only mine" uses the email
+	// known now (the job reads it again for next time).
+	if h.only_mine && len(h.email) > 0 {
+		job.mine = strings.clone(h.email)
+	}
+	job_args(job, "log", "--no-color", "-z", "--date=short", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s", fmt.tprintf("-n%d", job.limit), fmt.tprintf("--skip=%d", skip))
+	if len(job.mine) > 0 {
+		job_args(job, "-i", "-F", fmt.tprintf("--author=<%s>", job.mine))
+	}
+	job_args(job, "HEAD", "--")
+	history_job_start(app, job)
+}
+
+// m: only the commits of user.email, or again all of them.
+history_toggle_mine :: proc(app: ^App) {
+	h := &app.history
+	if !h.loaded {
+		set_message(app, "only mine: reading the history…")
+		return
+	}
+	if !h.only_mine && len(h.email) == 0 {
+		set_message(app, "only mine: no user.email in the Git config (git config user.email you@example.com)")
+		return
+	}
+	h.only_mine = !h.only_mine
+	history_refresh(app)
+	if h.only_mine {
+		set_message(app, "history: only commits by %s", h.email)
+	} else {
+		set_message(app, "history: all authors")
+	}
+}
+
+// ---------------------------------------------------------------- jobs
+
+@(private)
+history_job :: proc(app: ^App, kind: History_Job_Kind) -> ^History_Job {
+	job := new(History_Job)
+	job.kind = kind
+	job.root = strings.clone(app.root)
+	job.notify = app.hl.notify
+	return job
+}
+
+@(private)
+history_job_start :: proc(app: ^App, job: ^History_Job) {
+	job.worker = thread.create_and_start_with_poly_data(job, history_worker)
+	if job.worker == nil {
+		job.ok = false
+		sync.atomic_store(&job.done, true)
+	}
+	append(&app.history.jobs, job)
+}
+
+@(private)
+history_job_free :: proc(job: ^History_Job) {
+	if job.worker != nil {
+		thread.join(job.worker)
+		thread.destroy(job.worker)
+	}
+	for a in job.args {
+		delete(a)
+	}
+	delete(job.args)
+	delete(job.out, runtime.heap_allocator())
+	delete(job.email, runtime.heap_allocator())
+	delete(job.prefix, runtime.heap_allocator())
+	delete(job.mine)
+	delete(job.key)
+	delete(job.root)
+	free(job)
+}
+
+@(private)
+history_worker :: proc(job: ^History_Job) {
+	context.allocator = runtime.heap_allocator()
+	defer {
+		sync.atomic_store(&job.done, true)
+		if job.notify != nil {
+			job.notify()
+		}
+	}
+	limit := MAX_HISTORY_DIFF if job.kind == .Diff else MAX_HISTORY_OUT
+	job.out, job.cut, job.ok = history_git(job, job.args[:], limit)
+	if job.kind != .Log {
+		return
+	}
+	if email, _, ok := history_git(job, {"config", "--get", "user.email"}, 4096); ok {
+		job.email = strings.clone(strings.trim_space(string(email)))
+		delete(email)
+	}
+	if prefix, _, ok := history_git(job, {"rev-parse", "--show-prefix"}, 4096); ok {
+		job.prefix = strings.clone(strings.trim_right(string(prefix), "\n"))
+		delete(prefix)
+		// In a work tree, a failed log is a branch without commits.
+		job.no_head = !job.ok
+	}
+}
+
+// Runs git with `args` in job.root; stdout (heap allocator), at most `limit` bytes:
+// cut is true when it was longer. Stderr is discarded. Stops early when the job quits.
+@(private)
+history_git :: proc(job: ^History_Job, args: []string, limit: int) -> (out: []u8, cut: bool, ok: bool) {
+	if sync.atomic_load(&job.quit) {
+		return nil, false, false
+	}
+	cmd := make([dynamic]string, 0, len(args) + 8)
+	defer delete(cmd)
+	append(&cmd, "git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.quotepath=off", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false")
+	append(&cmd, ..args)
+	rd, wr, perr := os.pipe()
+	if perr != nil {
+		return nil, false, false
+	}
+	defer os.close(rd)
+	process, serr := os.process_start({working_dir = job.root, command = cmd[:], stdout = wr})
+	os.close(wr)
+	if serr != nil {
+		return nil, false, false
+	}
+	sync.mutex_lock(&job.mutex)
+	job.process, job.running = process, true
+	if sync.atomic_load(&job.quit) {
+		_ = os.process_kill(process) // history_stop ran before the process was published
+	}
+	sync.mutex_unlock(&job.mutex)
+	buf := make([dynamic]u8, 0, 64 * 1024)
+	chunk: [64 * 1024]u8
+	for {
+		n, rerr := os.read(rd, chunk[:])
+		if n > 0 {
+			if len(buf) + n > limit {
+				append(&buf, ..chunk[:limit - len(buf)])
+				cut = true
+				break
+			}
+			append(&buf, ..chunk[:n])
+		}
+		if rerr != nil || n == 0 {
+			break
+		}
+	}
+	sync.mutex_lock(&job.mutex)
+	job.running = false
+	if cut {
+		_ = os.process_kill(process)
+	}
+	sync.mutex_unlock(&job.mutex)
+	state, werr := os.process_wait(process)
+	if werr != nil || (!cut && (!state.exited || state.exit_code != 0)) {
+		delete(buf)
+		return nil, false, false
+	}
+	return buf[:], cut, true
+}
+
+history_stop :: proc(h: ^History) {
+	for job in h.jobs {
+		sync.atomic_store(&job.quit, true)
+		sync.mutex_lock(&job.mutex)
+		if job.running {
+			_ = os.process_kill(job.process)
+		}
+		sync.mutex_unlock(&job.mutex)
+	}
+	for job in h.jobs {
+		history_job_free(job)
+	}
+	delete(h.jobs)
+	if h.arena_ok {
+		virtual.arena_destroy(&h.arena)
+	}
+	delete(h.commits)
+	for k, f in h.files {
+		delete(k)
+		virtual.arena_destroy(&f.arena)
+		free(f)
+	}
+	delete(h.files)
+	for k in h.open {
+		delete(k)
+	}
+	delete(h.open)
+	for k, d in h.diffs {
+		delete(k)
+		doc_destroy(d)
+	}
+	delete(h.diffs)
+	delete(h.rows)
+	delete(h.email)
+	delete(h.prefix)
+	delete(h.mine)
+	delete(h.want)
+	h^ = {}
+}
+
+// Takes finished reads; starts a read when the list is old and the tab is shown.
+// Returns true when the screen may change.
+@(private)
+history_poll :: proc(app: ^App) -> bool {
+	h := &app.history
+	changed := false
+	for i := 0; i < len(h.jobs); {
+		job := h.jobs[i]
+		if !sync.atomic_load(&job.done) {
+			i += 1
+			continue
+		}
+		ordered_remove(&h.jobs, i)
+		thread.join(job.worker)
+		thread.destroy(job.worker)
+		job.worker = nil
+		switch job.kind {
+		case .Log:
+			history_take_log(app, job)
+		case .Files:
+			history_take_files(app, job)
+		case .Diff:
+			history_take_diff(app, job)
+		}
+		history_job_free(job)
+		changed = true
+	}
+	if h.dirty && history_shown(app) && !history_reading(app) {
+		history_refresh(app)
+	}
+	return changed
+}
+
+@(private)
+history_take_log :: proc(app: ^App, job: ^History_Job) {
+	h := &app.history
+	if job.gen != h.gen {
+		return // an older read: a newer one runs
+	}
+	delete(h.email)
+	h.email = strings.clone(job.email)
+	delete(h.prefix)
+	h.prefix = strings.clone(job.prefix)
+	if job.skip == 0 {
+		key := history_sel_key(app)
+		defer delete(key.hash)
+		defer delete(key.path)
+		if h.arena_ok {
+			virtual.arena_destroy(&h.arena)
+		}
+		h.arena = {}
+		h.arena_ok = virtual.arena_init_growing(&h.arena) == nil
+		clear(&h.commits)
+		h.loaded = true
+		h.more = false
+		h.error = ""
+		h.no_commits = false
+		delete(h.mine)
+		h.mine = strings.clone(job.mine)
+		switch {
+		case !job.ok && job.no_head:
+			h.no_commits = true
+		case !job.ok:
+			h.error = CHANGES_NOT_GIT
+		case h.only_mine && len(job.mine) == 0:
+			h.only_mine = false // user.email went away
+		}
+		if job.ok && h.arena_ok {
+			history_parse_log(h, string(job.out), job.limit)
+		}
+		history_build_rows(app, key)
+		return
+	}
+	if job.ok && h.arena_ok {
+		history_parse_log(h, string(job.out), job.limit)
+	} else {
+		h.more = false
+		set_message(app, "history: git log failed")
+	}
+	history_rebuild(app)
+}
+
+// Appends the commits of a `git log -z` page; more is true when it had `limit` of them
+// (one more than kept).
+@(private)
+history_parse_log :: proc(h: ^History, out: string, limit: int) {
+	if h.commits.allocator.procedure == nil {
+		h.commits = make([dynamic]History_Commit) // not in the arena: it is replaced on refresh
+	}
+	context.allocator = virtual.arena_allocator(&h.arena)
+	rest := out
+	n := 0
+	h.more = false
+	for len(rest) > 0 {
+		rec: string
+		if i := strings.index_byte(rest, 0); i >= 0 {
+			rec, rest = rest[:i], rest[i + 1:]
+		} else {
+			rec, rest = rest, ""
+		}
+		rec = strings.trim_left(rec, "\n")
+		if len(rec) == 0 {
+			continue
+		}
+		n += 1
+		if n >= limit {
+			h.more = true
+			break
+		}
+		f := strings.split_n(rec, "\x1f", 7, context.temp_allocator)
+		if len(f) < 7 {
+			continue
+		}
+		parents := strings.fields(f[2], context.temp_allocator)
+		c := History_Commit {
+			hash    = strings.clone(f[0]),
+			short   = strings.clone(f[1]),
+			parents = len(parents),
+			author  = strings.clone(f[3]),
+			email   = strings.clone(f[4]),
+			date    = strings.clone(f[5]),
+			subject = strings.clone(f[6]),
+		}
+		if len(parents) > 0 {
+			c.parent = strings.clone(parents[0])
+		}
+		append(&h.commits, c)
+	}
+}
+
+// Next page: the Load more row.
+@(private)
+history_load_more :: proc(app: ^App) {
+	h := &app.history
+	if !h.more || history_reading_more(app) {
+		return
+	}
+	history_start_log(app, len(h.commits), HISTORY_PAGE)
+	h.rows_rev += 1 // the row's text changes
+	set_message(app, "history: reading %d more commits…", HISTORY_PAGE)
+}
+
+// ---------------------------------------------------------------- a commit's files
+
+@(private)
+history_files_wanted :: proc(app: ^App, c: History_Commit) {
+	h := &app.history
+	if c.hash in h.files {
+		return
+	}
+	for j in h.jobs {
+		if j.kind == .Files && j.key == c.hash {
+			return
+		}
+	}
+	job := history_job(app, .Files)
+	job.key = strings.clone(c.hash)
+	job_args(job, "diff-tree", "-r", "-M", "--relative", "--no-commit-id", "--raw", "--numstat", "-z")
+	if len(c.parent) > 0 {
+		job_args(job, c.parent, c.hash)
+	} else {
+		job_args(job, "--root", c.hash)
+	}
+	history_job_start(app, job)
+}
+
+// Appends owned copies of `args` to the job's git command.
+@(private)
+job_args :: proc(job: ^History_Job, args: ..string) {
+	for a in args {
+		append(&job.args, strings.clone(a))
+	}
+}
+
+@(private)
+history_take_files :: proc(app: ^App, job: ^History_Job) {
+	h := &app.history
+	if job.key in h.files {
+		return
+	}
+	cf := new(Commit_Files)
+	if virtual.arena_init_growing(&cf.arena) != nil {
+		free(cf)
+		return
+	}
+	switch {
+	case !job.ok:
+		cf.error = "git diff-tree failed"
+	case:
+		cf.files = parse_commit_files(&cf.arena, string(job.out))
+		if job.cut {
+			cf.error = "too many files: the list is cut"
+		}
+	}
+	h.files[strings.clone(job.key)] = cf
+	history_rebuild(app)
+}
+
+// Parses `git diff-tree -z --raw --numstat`: the raw entries (status and paths), then
+// the numstat entries in the same order (counts; "-" for binary files).
+parse_commit_files :: proc(arena: ^virtual.Arena, out: string) -> []Commit_File {
+	context.allocator = virtual.arena_allocator(arena)
+	files := make([dynamic]Commit_File)
+	toks := strings.split(out, "\x00", context.temp_allocator)
+	i := 0
+	for i < len(toks) && strings.has_prefix(toks[i], ":") {
+		meta := toks[i]
+		sp := strings.last_index_byte(meta, ' ')
+		status := meta[sp + 1] if sp >= 0 && sp + 1 < len(meta) else 'M'
+		f := Commit_File{status = status}
+		if (status == 'R' || status == 'C') && i + 2 < len(toks) {
+			f.old_path = strings.clone(toks[i + 1])
+			f.path = strings.clone(toks[i + 2])
+			i += 3
+		} else if i + 1 < len(toks) {
+			f.path = strings.clone(toks[i + 1])
+			i += 2
+		} else {
+			break
+		}
+		append(&files, f)
+	}
+	for k := 0; k < len(files) && i < len(toks); k += 1 {
+		t := toks[i]
+		parts := strings.split_n(t, "\t", 3, context.temp_allocator)
+		if len(parts) < 3 {
+			break
+		}
+		f := &files[k]
+		if parts[0] == "-" {
+			f.binary = true
+		} else {
+			f.added, _ = strconv.parse_int(parts[0], 10)
+			f.removed, _ = strconv.parse_int(parts[1], 10)
+		}
+		// A rename's numstat entry has its two paths in the next tokens.
+		i += 3 if len(parts[2]) == 0 else 1
+	}
+	return files[:]
+}
+
+// ---------------------------------------------------------------- a file's diff
+
+@(private)
+diff_key :: proc(hash, path: string, allocator := context.temp_allocator) -> string {
+	return strings.concatenate({hash, "\x00", path}, allocator)
+}
+
+// Shows the diff of the selected file row: at once when it was read, else when it is.
+@(private)
+history_open_file :: proc(app: ^App) {
+	h := &app.history
+	if h.sel >= len(h.rows) || h.rows[h.sel].kind != .File {
+		return
+	}
+	row := h.rows[h.sel]
+	c := h.commits[row.commit]
+	f := h.files[c.hash].files[row.file]
+	key := diff_key(c.hash, f.path)
+	if d, ok := h.diffs[key]; ok {
+		history_show_diff(app, d)
+		return
+	}
+	delete(h.want)
+	h.want = strings.clone(key)
+	h.want_rev, h.want_sel = h.rows_rev, h.sel
+	set_message(app, "%s %s: reading the diff…", c.short, f.path)
+	for j in h.jobs {
+		if j.kind == .Diff && j.key == key {
+			return
+		}
+	}
+	job := history_job(app, .Diff)
+	job.key = strings.clone(key)
+	job_args(job, "diff-tree", "-p", "-M", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--no-commit-id")
+	if len(c.parent) > 0 {
+		job_args(job, c.parent, c.hash)
+	} else {
+		job_args(job, "--root", c.hash)
+	}
+	job_args(job, "--", f.path)
+	if len(f.old_path) > 0 {
+		job_args(job, f.old_path) // rename detection needs both paths
+	}
+	history_job_start(app, job)
+}
+
+@(private)
+history_take_diff :: proc(app: ^App, job: ^History_Job) {
+	h := &app.history
+	want := h.want == job.key
+	if want {
+		delete(h.want)
+		h.want = ""
+	}
+	if !job.ok {
+		if want {
+			set_message(app, "history: git diff-tree failed")
+		}
+		return
+	}
+	d, ok := h.diffs[job.key]
+	if !ok {
+		hash := job.key[:strings.index_byte(job.key, 0)]
+		path := job.key[len(hash) + 1:]
+		c, f, found := history_find_file(h, hash, path)
+		if !found {
+			return
+		}
+		d = history_diff_doc(c, f, job.out, job.cut)
+		h.diffs[strings.clone(job.key)] = d
+	}
+	// Shown only when the user did not move on meanwhile.
+	if want && app.mode == .Changes && app.changes.tab == .History && h.rows_rev == h.want_rev && h.sel == h.want_sel {
+		history_show_diff(app, d)
+	}
+}
+
+@(private)
+history_find_file :: proc(h: ^History, hash, path: string) -> (c: History_Commit, f: Commit_File, ok: bool) {
+	cf, has := h.files[hash]
+	if !has {
+		return
+	}
+	for cm in h.commits {
+		if cm.hash != hash {
+			continue
+		}
+		for file in cf.files {
+			if file.path == path {
+				return cm, file, true
+			}
+		}
+	}
+	return
+}
+
+// The document of a commit's diff of one file: a short header, then git's diff, with
+// colors for added, removed, and hunk lines.
+@(private)
+history_diff_doc :: proc(c: History_Commit, f: Commit_File, diff: []u8, cut: bool) -> ^Document {
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "%s %s\n", c.short, c.subject)
+	fmt.sbprintf(&b, "%s <%s>, %s\n", c.author, c.email, c.date)
+	what := commit_file_what(f)
+	switch {
+	case c.parents == 0:
+		fmt.sbprintf(&b, "%s: %s; a root commit, compared with nothing\n", f.path, what)
+	case c.parents > 1:
+		fmt.sbprintf(&b, "%s: %s; a merge, compared with its first parent %s\n", f.path, what, c.parent[:min(len(c.parent), len(c.short))])
+	case:
+		fmt.sbprintf(&b, "%s: %s; compared with the parent %s\n", f.path, what, c.parent[:min(len(c.parent), len(c.short))])
+	}
+	strings.write_string(&b, "This is the commit's diff, read-only; not the file on disk.\n\n")
+	header := len(b.buf)
+	strings.write_bytes(&b, diff)
+	if len(diff) == 0 {
+		strings.write_string(&b, "(no text changes)\n")
+	}
+	if cut {
+		fmt.sbprintf(&b, "\n… the diff is cut at %d MiB\n", MAX_HISTORY_DIFF / (1024 * 1024))
+	}
+	text := b.buf[:]
+	d := doc_from_bytes(fmt.aprintf("%s @%s", f.path, c.short), text)
+	d.git_view = true
+	d.binary = false // git's text; a NUL in it is shown as text
+	build_line_index(d)
+	d.spans = diff_spans(d, header)
+	sync.atomic_store(&d.hl_state, .Ready)
+	return d
+}
+
+@(private)
+commit_file_what :: proc(f: Commit_File) -> string {
+	what: string
+	switch f.status {
+	case 'A':
+		what = "added"
+	case 'D':
+		what = "deleted"
+	case 'R':
+		what = fmt.tprintf("renamed from %s", f.old_path)
+	case 'C':
+		what = fmt.tprintf("copied from %s", f.old_path)
+	case 'T':
+		what = "type changed"
+	case:
+		what = "modified"
+	}
+	if f.binary {
+		return fmt.tprintf("%s, binary", what)
+	}
+	return fmt.tprintf("%s, +%d −%d", what, f.added, f.removed)
+}
+
+// Colors for a diff: the header (from 0 to `header`) as comments, then per line.
+@(private)
+diff_spans :: proc(d: ^Document, header: int) -> []syntax.Span {
+	out := make([dynamic]syntax.Span, runtime.heap_allocator())
+	for line in 0 ..< line_count(d) {
+		s, e := line_start(d, line), line_end(d, line)
+		if e <= s {
+			continue
+		}
+		t := string(d.text[s:e])
+		kind := syntax.Kind.Plain
+		switch {
+		case s < header:
+			kind = .Keyword if line == 0 else .Comment
+		case strings.has_prefix(t, "+++") || strings.has_prefix(t, "---"):
+			kind = .Comment
+		case t[0] == '+':
+			kind = .String // green
+		case t[0] == '-':
+			kind = .Namespace // red
+		case strings.has_prefix(t, "@@"):
+			kind = .Function
+		case t[0] != ' ':
+			kind = .Comment // diff --git, index, rename, mode, Binary files ...
+		}
+		if kind != .Plain {
+			append(&out, syntax.Span{u32(s), u32(e), kind})
+		}
+	}
+	return out[:]
+}
+
+// Shows a diff document in the reader (one jump: Ctrl-O comes back). The sidebar stays;
+// the code gets the keyboard.
+@(private)
+history_show_diff :: proc(app: ^App, d: ^Document) {
+	if d != app.doc {
+		push_jump(app)
+		switch_doc(app, d, d.last if d.has_last else View_State{})
+		ensure_visible(app, false)
+	}
+	app.mode = .Normal
+	set_message(app, "%s: the commit's diff (read-only)", d.path)
+}
+
+// ---------------------------------------------------------------- rows
+
+@(private)
+History_Key :: struct {
+	kind: History_Row_Kind,
+	hash: string, // owned by the caller (heap)
+	path: string,
+}
+
+@(private)
+history_sel_key :: proc(app: ^App) -> History_Key {
+	h := &app.history
+	if h.sel >= len(h.rows) {
+		return {}
+	}
+	row := h.rows[h.sel]
+	k := History_Key{kind = row.kind}
+	if row.commit >= 0 && row.commit < len(h.commits) {
+		c := h.commits[row.commit]
+		k.hash = strings.clone(c.hash)
+		if row.kind == .File {
+			k.path = strings.clone(h.files[c.hash].files[row.file].path)
+		}
+	}
+	return k
+}
+
+// Rebuilds the rows, keeping the selection on its commit or file.
+@(private)
+history_rebuild :: proc(app: ^App) {
+	key := history_sel_key(app)
+	history_build_rows(app, key)
+	delete(key.hash)
+	delete(key.path)
+}
+
+// Rebuilds the rows; the selection stays on the same commit or file when listed.
+@(private)
+history_build_rows :: proc(app: ^App, key: History_Key) {
+	h := &app.history
+	h.rows_rev += 1
+	clear(&h.rows)
+	for c, i in h.commits {
+		append(&h.rows, History_Row{kind = .Commit, commit = i}, History_Row{kind = .Info, commit = i})
+		if !h.open[c.hash] {
+			continue
+		}
+		cf, has := h.files[c.hash]
+		if !has {
+			append(&h.rows, History_Row{kind = .Note, note = .Reading, commit = i})
+			history_files_wanted(app, c)
+			continue
+		}
+		if c.parents > 1 {
+			append(&h.rows, History_Row{kind = .Note, note = .Merge, commit = i})
+		} else if c.parents == 0 {
+			append(&h.rows, History_Row{kind = .Note, note = .Root, commit = i})
+		}
+		for _, k in cf.files {
+			append(&h.rows, History_Row{kind = .File, commit = i, file = k})
+		}
+		if len(cf.error) > 0 {
+			append(&h.rows, History_Row{kind = .Note, note = .Error, commit = i})
+		} else if len(cf.files) == 0 {
+			append(&h.rows, History_Row{kind = .Note, note = .Empty, commit = i})
+		}
+	}
+	if h.more {
+		append(&h.rows, History_Row{kind = .More, commit = -1})
+	}
+	old := h.sel
+	h.sel = 0
+	found := false
+	if len(key.hash) > 0 {
+		commit_row := -1
+		for row, i in h.rows {
+			if row.commit < 0 || h.commits[row.commit].hash != key.hash {
+				continue
+			}
+			if row.kind == .Commit {
+				commit_row = i
+			}
+			if row.kind == key.kind && (row.kind != .File || h.files[key.hash].files[row.file].path == key.path) {
+				h.sel = i
+				found = true
+				break
+			}
+		}
+		if !found && commit_row >= 0 {
+			h.sel, found = commit_row, true
+		}
+	} else if key.kind == .More {
+		h.sel, found = max(len(h.rows) - 1, 0), true
+	}
+	if !found {
+		h.sel = min(old, max(len(h.rows) - 1, 0))
+	}
+	history_move(app, 0)
+}
+
+@(private)
+history_selectable :: proc(row: History_Row) -> bool {
+	return row.kind == .Commit || row.kind == .File || row.kind == .More
+}
+
+// Moves the selection by `delta` rows, over the info and note rows, and keeps it in
+// view (a commit with its info row).
+history_move :: proc(app: ^App, delta: int) {
+	h := &app.history
+	n := len(h.rows)
+	if n == 0 {
+		h.sel, h.scroll = 0, 0
+		return
+	}
+	step := 1 if delta >= 0 else -1
+	sel := clamp(h.sel, 0, n - 1)
+	// Row by row: `delta` selectable rows (a page or G stop at the ends).
+	for left := abs(delta); left > 0; {
+		next := sel + step
+		for next >= 0 && next < n && !history_selectable(h.rows[next]) {
+			next += step
+		}
+		if next < 0 || next >= n {
+			break
+		}
+		sel = next
+		left -= 1
+	}
+	for !history_selectable(h.rows[sel]) {
+		// Not on a selectable row (after a rebuild): the nearest one above, else below.
+		up := sel - 1
+		for up >= 0 && !history_selectable(h.rows[up]) {
+			up -= 1
+		}
+		if up >= 0 {
+			sel = up
+			break
+		}
+		down := sel + 1
+		for down < n && !history_selectable(h.rows[down]) {
+			down += 1
+		}
+		if down >= n {
+			break
+		}
+		sel = down
+	}
+	h.sel = sel
+	rows := max(h.view_rows, 1)
+	last := sel + 1 if h.rows[sel].kind == .Commit && sel + 1 < n else sel // the info row too
+	if sel < h.scroll {
+		h.scroll = sel
+	} else if last >= h.scroll + rows {
+		h.scroll = min(last - rows + 1, sel)
+	}
+	h.scroll = clamp(h.scroll, 0, max(n - rows, 0))
+}
+
+// Scrolls the list by `delta` rows (mouse wheel). The selection stays.
+history_scroll :: proc(app: ^App, delta: int) {
+	h := &app.history
+	h.scroll = clamp(h.scroll + delta, 0, max(len(h.rows) - max(h.view_rows, 1), 0))
+}
+
+@(private)
+history_set_open :: proc(app: ^App, open: bool) -> bool {
+	h := &app.history
+	if h.sel >= len(h.rows) || h.rows[h.sel].kind != .Commit {
+		return false
+	}
+	c := h.commits[h.rows[h.sel].commit]
+	if h.open[c.hash] == open {
+		return false
+	}
+	if open {
+		h.open[strings.clone(c.hash)] = true
+	} else if k, ok := delete_key(&h.open, c.hash); ok {
+		delete(k)
+	}
+	history_rebuild(app)
+	return true
+}
+
+// Enter, o, or a click: a commit opens or closes; a file shows its diff; Load more reads
+// the next page.
+history_activate :: proc(app: ^App) {
+	h := &app.history
+	if h.sel >= len(h.rows) {
+		return
+	}
+	#partial switch h.rows[h.sel].kind {
+	case .Commit:
+		c := h.commits[h.rows[h.sel].commit]
+		history_set_open(app, !h.open[c.hash])
+	case .File:
+		history_open_file(app)
+	case .More:
+		history_load_more(app)
+	}
+}
+
+// l, Right: opens a commit; on an open one goes to its first file; on a file shows its
+// diff; on Load more reads it.
+@(private)
+history_right :: proc(app: ^App) {
+	h := &app.history
+	if h.sel >= len(h.rows) {
+		return
+	}
+	#partial switch h.rows[h.sel].kind {
+	case .Commit:
+		if !history_set_open(app, true) {
+			if h.sel + 2 < len(h.rows) && h.rows[h.sel + 2].kind != .Commit {
+				history_move(app, 1)
+			}
+		}
+	case .File:
+		history_open_file(app)
+	case .More:
+		history_load_more(app)
+	}
+}
+
+// h, Left: closes an open commit; on a file goes to its commit.
+@(private)
+history_left :: proc(app: ^App) {
+	h := &app.history
+	if h.sel >= len(h.rows) {
+		return
+	}
+	row := h.rows[h.sel]
+	if row.kind == .File {
+		for i := h.sel - 1; i >= 0; i -= 1 {
+			if h.rows[i].kind == .Commit {
+				h.sel = i
+				history_move(app, 0)
+				return
+			}
+		}
+	}
+	history_set_open(app, false)
+}
+
+// A click on History row `row`; `on_mark`: on a commit's open/close mark.
+history_click :: proc(app: ^App, row: int, on_mark: bool) {
+	h := &app.history
+	if row < 0 || row >= len(h.rows) {
+		return
+	}
+	focus_changes(app)
+	r := h.rows[row]
+	if r.kind == .Info || r.kind == .Note {
+		// The commit's second line, or a note under it: the commit.
+		for i := row; i >= 0; i -= 1 {
+			if h.rows[i].kind == .Commit {
+				h.sel = i
+				break
+			}
+		}
+		history_move(app, 0)
+		if r.kind == .Info && !on_mark {
+			history_activate(app)
+		}
+		return
+	}
+	h.sel = row
+	history_move(app, 0)
+	history_activate(app)
+}
+
+@(private)
+history_event :: proc(app: ^App, ev: Event) {
+	h := &app.history
+	page := max(h.view_rows - 1, 1)
+	switch e in ev {
+	case rune:
+		app.message = ""
+		switch e {
+		case 'j':
+			history_move(app, 1)
+		case 'k':
+			history_move(app, -1)
+		case 'G':
+			history_move(app, len(h.rows))
+		case 'g':
+			app.pending_g = true
+		case ' ':
+			app.pending_space = true
+		case 'l':
+			history_right(app)
+		case 'h':
+			history_left(app)
+		case 'o':
+			history_activate(app)
+		case 'm':
+			history_toggle_mine(app)
+		case 'r':
+			history_refresh(app)
+			set_message(app, "history: reading Git again…")
+		case 'q':
+			hide_changes(app)
+		}
+	case Key:
+		#partial switch e {
+		case .Escape:
+			app.message = ""
+			close_changes(app)
+		case .Enter:
+			history_activate(app)
+		case .Right:
+			history_right(app)
+		case .Left:
+			history_left(app)
+		case .Up:
+			history_move(app, -1)
+		case .Down:
+			history_move(app, 1)
+		case .Ctrl_P:
+			open_picker(app)
+		case .Page_Up, .Ctrl_U:
+			history_move(app, -page)
+		case .Page_Down, .Ctrl_D:
+			history_move(app, page)
+		case .Ctrl_O:
+			jump_back(app)
+			if app.doc != nil {
+				app.mode = .Normal
+			}
+		case .Ctrl_I:
+			jump_forward(app)
+			if app.doc != nil {
+				app.mode = .Normal
+			}
+		}
+	}
+}
+
+// Rows that fit below the sidebar title (set with the Changes rows).
+@(private)
+history_set_rows :: proc(app: ^App, rows: int) {
+	h := &app.history
+	if max(rows, 1) != h.view_rows {
+		h.view_rows = max(rows, 1)
+		history_move(app, 0)
+	}
+}
+
+// What a note row says.
+history_note_text :: proc(app: ^App, row: History_Row) -> string {
+	h := &app.history
+	c := h.commits[row.commit]
+	switch row.note {
+	case .Reading:
+		return "reading the files…"
+	case .Merge:
+		return fmt.tprintf("merge: vs its first parent %s", c.parent[:min(len(c.parent), len(c.short))])
+	case .Root:
+		return "root commit: compared with nothing"
+	case .Empty:
+		return "no file changes in this folder" if len(h.prefix) > 0 else "no file changes"
+	case .Error:
+		if cf, ok := h.files[c.hash]; ok {
+			return cf.error
+		}
+	}
+	return ""
+}
+
+// The file of a File row.
+history_row_file :: proc(app: ^App, row: History_Row) -> Commit_File {
+	h := &app.history
+	return h.files[h.commits[row.commit].hash].files[row.file]
+}

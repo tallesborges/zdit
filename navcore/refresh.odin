@@ -111,6 +111,9 @@ EMPTY_CONFIRM :: 0.25
 // is unchanged or cannot be read (then d.missing says whether it was deleted), or when
 // it was just emptied (then d.stale is set and a re-read is scheduled).
 reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
+	if d.git_view {
+		return d // not a file on disk
+	}
 	full := join_path(app.root, d.path)
 	defer delete(full)
 	data, err := os.read_entire_file(full, context.allocator)
@@ -195,7 +198,7 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 	changes, rescan_all := watcher_take(&app.watcher)
 	defer watcher_free_changes(changes)
 	file_changed := sync.atomic_exchange(&app.file_watch.changed, false)
-	defer if app.doc != nil {
+	defer if app.doc != nil && !app.doc.git_view {
 		file_watch_set(&app.file_watch, app.root, app.doc.path)
 	}
 	if len(changes) == 0 && !rescan_all && !file_changed {

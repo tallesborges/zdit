@@ -145,6 +145,7 @@ Changes :: struct {
 	again:     bool, // refresh once more when `job` is done
 	dirty:     bool, // files or the Git index changed since the last refresh
 	shown:     bool, // the right sidebar is visible
+	tab:       Sidebar_Tab, // Changes or History (history.odin)
 	rows:      [dynamic]Change_Row,
 	sel:       int,
 	scroll:    int,
@@ -194,6 +195,7 @@ changes_poll :: proc(app: ^App) -> bool {
 	c := &app.changes
 	if sync.atomic_exchange(&app.watcher.git_changed, false) {
 		c.dirty = true
+		app.history.dirty = true // HEAD or a branch may have moved
 		inline_invalidate(app) // staged and unstaged hunks may differ now
 	}
 	changed := false
