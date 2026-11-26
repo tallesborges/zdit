@@ -29,7 +29,8 @@ is_single_key :: proc(k: string) -> bool {
 
 @(private = "file")
 is_chord :: proc(k: string) -> bool {
-	sp := strings.index_byte(k, ' ')
+	// A prefix (g, Space, Space h, ...), a space, then one key.
+	sp := strings.last_index_byte(k, ' ')
 	if sp < 0 {
 		return false
 	}
@@ -621,11 +622,14 @@ test_keymap_parity :: proc(t: ^testing.T) {
 				if !prep(t, app, ctx) {
 					return
 				}
-				sp := strings.index_byte(k, ' ')
-				pre, key := k[:sp], k[sp + 1:]
-				pre_ev: Event = ' ' if pre == "Space" else rune(pre[0])
+				// Every key but the last is a prefix (Space h p: Space, then h).
+				parts := strings.split(k, " ", context.temp_allocator)
+				pre := strings.join(parts[:len(parts) - 1], " ", context.temp_allocator)
+				for part in parts[:len(parts) - 1] {
+					handle_event(app, ' ' if part == "Space" else rune(part[0]))
+				}
+				key := parts[len(parts) - 1]
 				key_ev: Event = ' ' if key == "Space" else rune(key[0])
-				handle_event(app, pre_ev)
 				before := probe_state(app)
 				testing.expectf(t, before.prefix != .None, "%v: %s did not wait for a chord", ctx, pre)
 				before.prefix = .None

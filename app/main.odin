@@ -327,7 +327,7 @@ Preview: every result list (Ctrl-P files, Cmd-Shift-F text, gs and Cmd-Shift-R
        move it. Esc goes back to the exact place; Enter or a click keeps the place as
        one jump (Ctrl-O returns). On by default except for files. Each list's choice is
        saved in ~/Library/Application Support/zdit/preferences (or $ZDIT_PREFS).
-Keys: after g, z, d, [, ], or Space, a pause of half a second shows the keys that can
+Keys: after g, z, d, [, ], Space, or Space h, a pause of half a second shows the keys that can
        follow (a chord typed faster runs at once, with no hint). Space then a pause
        shows every key of the view, global shortcuts too, in the code, the tree, the
        Git sidebar, and the gd / gr / gR lists; the next key works as usual. Esc
@@ -356,11 +356,12 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        ends (top-level declarations; Markdown headings), from this file's gs symbols.
        Hunk, function, and section moves are jumps (Ctrl-O). ]b [b next / previous
        tab, ]B [B last / first tab (tab order, not jumps).
-       d o shows the Git change at the cursor in place, read-only: removed lines as
-       rows between the lines, added working-tree lines tinted, with a header that says
-       staged (HEAD → index) or unstaged (index → working tree). A staged change of a
-       file with unstaged edits shows its index lines as rows too. While shown, ]c [c
-       and the Git sidebar move it; d o again or Esc hides it. The file and the index
+       d o (or Space h p, preview hunk) shows the Git change at the cursor in place,
+       read-only: removed lines as rows between the lines, added working-tree lines
+       tinted, with a header that says staged (HEAD → index) or unstaged (index →
+       working tree). A staged change of a file with unstaged edits shows its index
+       lines as rows too. While shown, ]c [c and the Git sidebar move it; d o or
+       Space h p again, or Esc, hides it. The file and the index
        do not change. It waits for a new Git read after the file or the index changes,
        cuts large hunks to fit ("… N more lines"), and needs at least 8 text rows.
        Outline aliases: gO, Space s as gs; gS, Space S, Cmd-T, Cmd-Option-O as

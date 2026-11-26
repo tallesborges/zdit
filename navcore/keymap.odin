@@ -7,7 +7,7 @@ import "core:time"
 import "core:unicode/utf8"
 
 // Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
-// and in which views. The which-key hint (a pause after g, z, d, [, ], or Space), the
+// and in which views. The which-key hint (a pause after g, z, d, [, ], Space, or Space h), the
 // Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show it. Prefix
 // chords (g d, z z, ] c, Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through
 // it: chord_action and global_action read the table, so what is shown is what runs (the
@@ -245,7 +245,7 @@ BINDINGS := [?]Binding {
 	// Review motions.
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff", group = .Git},
-	{keys = {"d o"}, does = "show the change here, removed and added lines (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff hunk expand Git Zed", group = .Git},
+	{keys = {"d o", "Space h p"}, does = "preview hunk: removed and added lines here (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff show change expand Git Zed", group = .Git},
 	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git", group = .Git},
 	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git", group = .Git},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method", group = .Jump},
@@ -383,7 +383,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-`"}, does = "keyboard to the terminal, or back to the code", ctx = EVERYWHERE, act = .Terminal_Focus, also = "focus toggle Zed", group = .Terminal},
 }
 
-// A key typed before another: g, z, d, [, ], Space.
+// A key typed before another: g, z, d, [, ], Space; and Space h, a group after Space.
 Key_Prefix :: enum u8 {
 	None,
 	G,
@@ -392,6 +392,7 @@ Key_Prefix :: enum u8 {
 	Open_Bracket,
 	Close_Bracket,
 	Space,
+	Space_H, // Space h: Git hunks
 }
 
 KEY_PREFIX_NAMES := [Key_Prefix]string {
@@ -402,6 +403,7 @@ KEY_PREFIX_NAMES := [Key_Prefix]string {
 	.Open_Bracket  = "[",
 	.Close_Bracket = "]",
 	.Space         = "Space",
+	.Space_H       = "Space h",
 }
 
 // The prefix waiting for its next key, or .None.
@@ -417,8 +419,33 @@ key_pending :: proc(app: ^App) -> Key_Prefix {
 		return .Open_Bracket
 	case app.pending_bracket == ']':
 		return .Close_Bracket
+	case app.pending_space_h:
+		return .Space_H
 	case app.pending_space:
 		return .Space
+	}
+	return .None
+}
+
+// The group prefix that `p` then `r` starts in `ctx` (Space then h: Space h), when the
+// table has chords after it there; else .None.
+@(private)
+key_group_prefix :: proc(ctx: Key_Context, p: Key_Prefix, r: rune) -> Key_Prefix {
+	if p == .None {
+		return .None
+	}
+	rb: [8]u8
+	buf: [32]u8
+	spec := fmt.bprintf(buf[:], "%s %s", KEY_PREFIX_NAMES[p], key_rune_name(r, rb[:]))
+	for name, g in KEY_PREFIX_NAMES {
+		if g == .None || name != spec {
+			continue
+		}
+		for &b in BINDINGS {
+			if b.act != .None && ctx in b.ctx && len(binding_after(&b, g)) > 0 {
+				return g
+			}
+		}
 	}
 	return .None
 }
@@ -636,14 +663,15 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 	}
 }
 
-// The key after a prefix (g, z, d, [, ], Space) in a view without text entry. Returns
-// true when the key was used: a chord of the table, Esc (it only cancels the prefix), or
-// any key after [, ], z, or d (they take the next key). Otherwise the key goes on as if no
-// prefix had been typed: g j moves down, Space j too.
+// The key after a prefix (g, z, d, [, ], Space, Space h) in a view without text entry.
+// Returns true when the key was used: a chord of the table, a group prefix (Space h
+// waits for its next key), Esc (it only cancels the prefix), or any key after [, ], z,
+// d, or Space h (they take the next key). Otherwise the key goes on as if no prefix had
+// been typed: g j moves down, Space j too.
 @(private)
 key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	p := key_pending(app)
-	app.pending_g, app.pending_z, app.pending_d, app.pending_space, app.pending_bracket = false, false, false, false, 0
+	app.pending_g, app.pending_z, app.pending_d, app.pending_space, app.pending_space_h, app.pending_bracket = false, false, false, false, false, 0
 	if p == .None {
 		return false
 	}
@@ -652,8 +680,13 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	}
 	r, is_rune := ev.(rune)
 	if is_rune {
-		if act := chord_action(key_context(app), p, r); act != .None {
+		ctx := key_context(app)
+		if act := chord_action(ctx, p, r); act != .None {
 			key_run(app, act, count)
+			return true
+		}
+		if key_group_prefix(ctx, p, r) == .Space_H {
+			app.pending_space_h = true
 			return true
 		}
 	}
@@ -661,6 +694,11 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	case .Z, .D:
 		if is_rune {
 			set_message(app, "%s%c: not a command", KEY_PREFIX_NAMES[p], r)
+		}
+		return true
+	case .Space_H:
+		if is_rune {
+			set_message(app, "%s %c: not a command", KEY_PREFIX_NAMES[p], r)
 		}
 		return true
 	case .Open_Bracket, .Close_Bracket:

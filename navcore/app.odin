@@ -103,6 +103,7 @@ App :: struct {
 	tree_rows:    int, // visible sidebar rows, set by the UI
 	tree_cols:    int, // sidebar width in cells set by dragging its edge; 0: automatic
 	pending_space: bool,
+	pending_space_h: bool, // Space h typed: a Git hunk key follows (Space h p)
 	picker_return: Mode,
 	hl:           Highlighter,
 	hl_seen:      int, // highlight jobs already reflected on screen
@@ -366,6 +367,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 prefix_clear :: proc(app: ^App) {
 	app.pending_g = false
 	app.pending_space = false
+	app.pending_space_h = false
 	app.pending_bracket = 0
 	app.pending_z = false
 	app.pending_d = false

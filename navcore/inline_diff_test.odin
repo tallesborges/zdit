@@ -368,3 +368,106 @@ test_inline_diff_body_limit :: proc(t: ^testing.T) {
 	testing.expect(t, len(h.body) <= MAX_HUNK_BODY && strings.has_suffix(h.body, "\n"))
 	testing.expect(t, strings.has_prefix(h.body, "-removed line 0\n"))
 }
+
+// Space h p is d o: the same toggle, one row in the hints, Cmd-/, and Cmd-P. Space h
+// waits for its key (a pause shows p); Esc, another key, or a focus change ends it. Bare
+// h still moves, and typed text keeps Space and h.
+@(test)
+test_inline_diff_space_h_p :: proc(t: ^testing.T) {
+	e: Env
+	defer free_env(&e)
+	if !make_env(t, &e) {
+		return
+	}
+	app := &e.app
+	open_at(t, app, "a.txt", 10)
+	keys(app, " hp")
+	settle(t, app)
+	testing.expect(t, inline_on_here(app), app.message)
+	want := shown(app)
+	testing.expect(t, len(want) > 0)
+	keys(app, " hp")
+	testing.expect(t, !app.inline.on)
+	testing.expect_value(t, app.message, "do: inline diff hidden")
+	keys(app, "do") // the same toggle either way
+	testing.expect_value(t, shown(app), want)
+	keys(app, " hp")
+	testing.expect(t, !app.inline.on)
+	keys(app, " hp")
+	handle_event(app, Key.Escape)
+	testing.expect(t, !app.inline.on)
+
+	// Space h waits; a pause shows one key, p, on the d o row.
+	view := app.view
+	keys(app, " h")
+	testing.expect_value(t, key_pending(app), Key_Prefix.Space_H)
+	testing.expect_value(t, app.view, view) // h did not move
+	rows := make([dynamic]int, context.temp_allocator)
+	key_hint_rows(app, &rows)
+	testing.expect_value(t, len(rows), 1)
+	testing.expect_value(t, BINDINGS[rows[0]].act, Key_Action.Inline_Diff)
+	testing.expect_value(t, binding_after(&BINDINGS[rows[0]], .Space_H), "p")
+	testing.expect_value(t, binding_keys(&BINDINGS[rows[0]]), "d o, Space h p")
+	// Esc ends it; another key ends it with a message; neither moves or toggles.
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, key_pending(app), Key_Prefix.None)
+	keys(app, " hj")
+	testing.expect_value(t, app.message, "Space h j: not a command")
+	testing.expect_value(t, app.view, view)
+	// A focus change ends it: the p after it is not a chord.
+	keys(app, " h")
+	handle_event(app, Key.Toggle_Tree)
+	testing.expect_value(t, key_pending(app), Key_Prefix.None)
+	app.mode = .Normal
+	keys(app, "p")
+	testing.expect(t, !app.inline.on)
+	// The Space overview lists the row once, with both keys.
+	keys(app, " ")
+	key_hint_rows(app, &rows)
+	n := 0
+	for i in rows {
+		n += 1 if BINDINGS[i].act == .Inline_Diff else 0
+	}
+	testing.expect_value(t, n, 1)
+	handle_event(app, Key.Escape)
+
+	// Bare h moves left.
+	app.view.cursor = line_start(app.doc, 9) + 3
+	keys(app, "h")
+	testing.expect_value(t, app.view.cursor, line_start(app.doc, 9) + 2)
+	// In / Space and h are text.
+	keys(app, "/ hp")
+	testing.expect_value(t, string(app.search_input[:]), " hp")
+	handle_event(app, Key.Escape)
+	testing.expect(t, !app.inline.on && key_pending(app) == .None)
+	// In the tree Space h is not a group: h works there as before.
+	app.mode = .Tree
+	keys(app, " h")
+	testing.expect_value(t, key_pending(app), Key_Prefix.None)
+	app.mode = .Normal
+
+	// Cmd-/: one row for "preview hunk". Cmd-P: one row with both keys; Enter toggles it.
+	keys_open(app)
+	for r in "preview hunk" {
+		handle_event(app, r)
+	}
+	n = 0
+	for row in app.keys.rows {
+		n += 1 if row.binding >= 0 && BINDINGS[row.binding].act == .Inline_Diff else 0
+	}
+	testing.expect_value(t, n, 1)
+	handle_event(app, Key.Escape)
+	app.view.cursor = line_start(app.doc, 9)
+	handle_event(app, Key.Palette)
+	for r in "preview hunk" {
+		handle_event(app, r)
+	}
+	testing.expect(t, app.keys.sel < len(app.keys.rows) && app.keys.rows[app.keys.sel].binding >= 0)
+	row := app.keys.rows[app.keys.sel]
+	testing.expect_value(t, BINDINGS[row.binding].act, Key_Action.Inline_Diff)
+	testing.expect_value(t, palette_keys(app, row), "d o, Space h p")
+	handle_event(app, Key.Enter)
+	settle(t, app)
+	testing.expect(t, inline_on_here(app), app.message)
+	testing.expect_value(t, shown(app), want)
+}
