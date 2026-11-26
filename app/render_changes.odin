@@ -386,7 +386,11 @@ file_counts :: proc(f: nav.Change_File) -> Counts {
 // One letter for a file's change, and its color.
 @(private = "file")
 change_status_mark :: proc(f: nav.Change_File) -> (string, Color) {
-	switch f.status {
+	return change_status_letter(f.status)
+}
+
+change_status_letter :: proc(status: nav.Change_Status) -> (string, Color) {
+	switch status {
 	case .Modified:
 		return "M", C_ACCENT
 	case .Added:

@@ -128,6 +128,7 @@ Changes :: struct {
 	scroll:    int,
 	view_rows: int, // rows that fit in the sidebar, set by the UI
 	rows_rev:  int, // bumped when the rows are rebuilt (a click must hit the rows drawn)
+	by_path:   map[string]Path_Change, // the changed paths of `result` (keys in its arena)
 	toggled:   map[string]bool, // folders the user closed, files the user opened (owned keys)
 	ret:       Mode, // where the focus was before the sidebar got it
 	refreshes: int, // refreshes started (tests and diagnostics)
@@ -181,15 +182,17 @@ changes_poll :: proc(app: ^App) -> bool {
 		old := c.result
 		c.result = job.result
 		changes_build_rows(app, old)
+		changes_index_paths(c)
 		changes_result_destroy(old)
 		delete(job.root)
 		free(job)
 		changed = true
-		if c.again && c.shown {
+		if c.again && (c.shown || app.review.follow) {
 			changes_refresh(app)
 		}
 	}
-	if c.dirty && c.shown {
+	// Hidden, the changes stay fresh once ]c used them (review.odin).
+	if c.dirty && (c.shown || app.review.follow) {
 		changes_refresh(app)
 	}
 	return changed
@@ -226,6 +229,7 @@ changes_stop :: proc(c: ^Changes) {
 	changes_result_destroy(c.result)
 	c.result = nil
 	delete(c.rows)
+	delete(c.by_path)
 	for k in c.toggled {
 		delete(k)
 	}

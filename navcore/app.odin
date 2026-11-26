@@ -114,6 +114,8 @@ App :: struct {
 	grep:         Grep,
 	changes:      Changes,
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
+	review:       Review, // [ and ] motions (review.odin)
+	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
 	puses:        Project_Uses, // gR: candidate uses in all files (project_uses.odin)
 	preview:      Preview, // the symbol lists' live preview (preview.odin)
@@ -158,6 +160,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= apply_fs_changes(app)
 	hl_changed |= finish_rescan(app)
 	hl_changed |= changes_poll(app)
+	hl_changed |= review_poll(app)
 	hl_changed |= symbols_poll(app)
 	hl_changed |= psym_poll(app)
 	hl_changed |= puses_poll(app)
@@ -228,9 +231,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 		}
 		#partial switch k {
 		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
-			// A g or Space typed before a global shortcut must not prefix the next key.
+			// A g, Space, [, or ] typed before a global shortcut must not prefix the next key.
 			app.pending_g = false
 			app.pending_space = false
+			app.pending_bracket = 0
 		}
 	}
 	if k, ok := ev.(Key); ok && k == .Toggle_Tree {
@@ -302,6 +306,17 @@ normal_event :: proc(app: ^App, ev: Event) {
 	app.pending_g = false
 	pending_space := app.pending_space
 	app.pending_space = false
+	if bracket := app.pending_bracket; bracket != 0 {
+		app.pending_bracket = 0
+		// [ or ] then a key: a review motion (review.odin). Any other key, Esc too, only
+		// cancels the prefix.
+		if r, ok := ev.(rune); ok {
+			if !review_bracket(app, bracket, r) {
+				set_message(app, "%c%c: not a motion", rune(bracket), r)
+			}
+		}
+		return
+	}
 	if visual_event(app, ev) {
 		return
 	}
@@ -344,6 +359,10 @@ normal_event :: proc(app: ^App, ev: Event) {
 		if e == '/' {
 			app.mode = .Search
 			clear(&app.search_input)
+			return
+		}
+		if e == '[' || e == ']' {
+			app.pending_bracket = u8(e)
 			return
 		}
 		if e == ' ' {
@@ -865,6 +884,7 @@ app_destroy :: proc(app: ^App) {
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)
 	symbols_stop(&app.symbols)
+	review_stop(&app.review)
 	psym_stop(&app.psym)
 	puses_stop(app)
 	nav_stop(&app.nav)
@@ -934,6 +954,13 @@ tree_event :: proc(app: ^App, ev: Event) {
 	app.pending_g = false
 	pending_space := app.pending_space
 	app.pending_space = false
+	if bracket := app.pending_bracket; bracket != 0 {
+		app.pending_bracket = 0
+		if r, ok := ev.(rune); ok && !review_bracket(app, bracket, r) {
+			set_message(app, "%c%c: not a motion in the tree", rune(bracket), r)
+		}
+		return
+	}
 	page := max(app.tree_rows - 2, 1)
 	switch e in ev {
 	case Key:
@@ -995,10 +1022,13 @@ tree_event :: proc(app: ^App, ev: Event) {
 			}
 		case ' ':
 			app.pending_space = true
+		case '[', ']':
+			app.pending_bracket = u8(e)
 		case 'e':
 			if pending_space {
 				reveal_in_tree(app)
 			}
+
 		}
 	}
 }

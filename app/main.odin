@@ -223,6 +223,15 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        place, Enter or a click keeps it as one jump (Ctrl-O returns).
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
+Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
+       ]c [c next / previous Git hunk of the open file (wraps, centered, marked; staged
+       and unstaged, untracked as one); in the tree, next / previous changed file,
+       selected with its status, and the tree shows status letters. Git is read in the
+       background with the sidebar hidden too, then kept fresh as files change.
+       ]m [m function starts, ]M [M function ends, ]] [[ section starts, ][ [] section
+       ends (top-level declarations; Markdown headings), from the Cmd-R symbols.
+       Hunk, function, and section moves are jumps (Ctrl-O). ]b [b next / previous
+       tab, ]B [B last / first tab (tab order, not jumps).
 Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E show the
        file in the tree (from the tree: back to the code), Cmd-W closes the open panel
        (picker, search, changes, / input), else the active tab. g / also opens project

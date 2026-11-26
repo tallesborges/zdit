@@ -680,6 +680,14 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			color = C_IGNORED
 		}
 		cells := (inner - x - g.name_x - cw / 2) / cw
+		// A changed file gets its Git status letter at the right (render_changes.odin).
+		if !n.is_dir {
+			if status, _, changed := nav.change_status_of(app, n.path); changed {
+				letter, lcolor := change_status_letter(status)
+				push_str(r, letter, inner - cw / 2 - cw, y, lcolor)
+				cells -= 2
+			}
+		}
 		// A closed folder that holds the open document gets a dot at the right.
 		if n.is_dir && !expanded && len(doc_path) > len(n.path) && strings.has_prefix(doc_path, n.path) && doc_path[len(n.path)] == '/' {
 			d := max(4, cw / 3)
