@@ -446,9 +446,9 @@ mstest_check :: proc(st: ^State, i: int) {
 		ok = arrived && mouse.on_sidebar && sidebar_button_label(app) == "Hide sidebar"
 		what = "pointer on the sidebar button: tooltip \"Hide sidebar ⌘B\""
 	case .Sidebar_Hide:
-		ok = arrived && !app.tree_shown && l.side_w == 0 && app.mode == .Normal && app.message == "status message kept"
+		ok = arrived && !app.tree_shown && l.side_w == 0 && app.mode == .Normal && app.message == "status message kept" && mouse.on_sidebar
 		why = fmt.tprintf("tree shown %v, side_w %d", app.tree_shown, l.side_w)
-		what = "click hides the tree (from tree focus to the code, as Cmd-B); the status message stays"
+		what = "click hides the tree (from tree focus to the code, as Cmd-B); the status message and the tooltip stay"
 	case .Sidebar_Leave:
 		ok = arrived && !mouse.on_sidebar
 		what = "pointer away from the button: the tooltip goes"
@@ -483,7 +483,7 @@ mstest_check :: proc(st: ^State, i: int) {
 		ok = c != C_TOOLTIP
 		why = "the tooltip is still drawn"
 	}
-	if ok && (step == .Sidebar_Hover || step == .Sidebar_Hover_Hidden) {
+	if ok && (step == .Sidebar_Hover || step == .Sidebar_Hide || step == .Sidebar_Hover_Hidden) {
 		c := tooltip_pixel(st, &capture, l)
 		ok = c == C_TOOLTIP
 		why = fmt.tprintf("tooltip pixel %v, want %v", c, C_TOOLTIP)
