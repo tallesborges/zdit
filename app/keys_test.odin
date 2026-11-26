@@ -255,3 +255,67 @@ test_sheet_place :: proc(t: ^testing.T) {
 		testing.expect_value(t, items, 29)
 	}
 }
+
+// The IntelliJ keys, by their modifiers, through handle_key: Cmd-O Go to type,
+// Cmd-Shift-O the file list, Cmd-Option-O all symbols, Cmd-R this file's symbols; Ctrl-O
+// and Cmd-Ctrl-O are not them. Cmd-P is the palette and Ctrl-P the file list.
+@(test)
+test_intellij_keys :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	buf: [48]u8
+	o, _ := code_of("O")
+	spec :: proc(cmd, ctrl, opt, shift: bool, code: u16, chars: string, buf: []u8) -> nav.Key_Action {
+		return nav.global_action(global_spec(cmd, ctrl, opt, shift, code, chars, buf))
+	}
+	testing.expect_value(t, spec(true, false, false, false, o, "o", buf[:]), nav.Key_Action.Project_Types)
+	testing.expect_value(t, spec(true, false, false, true, o, "O", buf[:]), nav.Key_Action.Files_Open)
+	testing.expect_value(t, spec(true, false, true, false, o, "ø", buf[:]), nav.Key_Action.Project_Symbols)
+	testing.expect_value(t, spec(true, false, true, true, o, "Ø", buf[:]), nav.Key_Action.None) // Cmd-Option-Shift-O
+	testing.expect_value(t, spec(true, true, false, false, o, "o", buf[:]), nav.Key_Action.None) // Cmd-Ctrl-O
+	testing.expect_value(t, spec(false, true, false, false, o, "o", buf[:]), nav.Key_Action.None) // Ctrl-O: a view key
+
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zdit-app-ij-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/main.rs", dir), "struct Alpha {}\nfn beta() {}\n")
+	st := new(State)
+	defer free(st)
+	app := &st.app
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	start := time.tick_now()
+	for !app.files_done && time.duration_seconds(time.tick_since(start)) < 5 {
+		nav.app_tick(app)
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, nav.open_path(app, "main.rs"))
+	app.mode = .Normal
+	esc :: proc(st: ^State) {
+		nav.handle_event(&st.app, nav.Key.Escape)
+		testing.expect_value(nil, st.app.mode, nav.Mode.Normal)
+	}
+	handle_key(st, key_event("o", "o", o, {.Command}))
+	testing.expect(t, app.mode == .Project_Symbols && app.psym.types)
+	handle_key(st, key_event("ø", "o", o, {.Command, .Option})) // in the list: switches
+	testing.expect(t, app.mode == .Project_Symbols && !app.psym.types)
+	esc(st)
+	handle_key(st, key_event("O", "O", o, {.Command, .Shift}))
+	testing.expect_value(t, app.mode, nav.Mode.Picker)
+	esc(st)
+	handle_key(st, key_event("r", "r", 15, {.Command}))
+	testing.expect_value(t, app.mode, nav.Mode.Symbols)
+	esc(st)
+	handle_key(st, key_event("\x10", "p", 35, {.Control}))
+	testing.expect_value(t, app.mode, nav.Mode.Picker)
+	esc(st)
+	handle_key(st, key_event("p", "p", 35, {.Command}))
+	testing.expect(t, app.keys.open && app.keys.run)
+	nav.handle_event(app, nav.Key.Escape)
+	handle_key(st, key_event("\x0f", "o", o, {.Control})) // Ctrl-O: back, not a list
+	testing.expect_value(t, app.mode, nav.Mode.Normal)
+	testing.expect(t, !app.keys.open)
+}

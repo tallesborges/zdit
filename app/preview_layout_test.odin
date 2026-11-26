@@ -124,7 +124,6 @@ test_preview_dock_layout :: proc(t: ^testing.T) {
 }
 
 // A key event object handed to handle_key directly (not posted anywhere).
-@(private = "file")
 key_event :: proc(chars, ign: string, code: u16, flags: NS.EventModifierFlags) -> ^NS.Event {
 	c := NS.String.alloc()->initWithOdinString(chars)
 	ci := NS.String.alloc()->initWithOdinString(ign)

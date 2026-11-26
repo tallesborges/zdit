@@ -469,3 +469,90 @@ test_project_symbols_native_langs :: proc(t: ^testing.T) {
 		testing.expectf(t, rows(app) == "", "%s: %q", q, rows(app))
 	}
 }
+
+// Every row's kind is a type kind (Go to type).
+@(private = "file")
+only_types :: proc(app: ^App) -> bool {
+	for i in 0 ..< psym_match_count(app) {
+		if _, e := psym_row(app, i); e.kind not_in TYPE_KINDS {
+			return false
+		}
+	}
+	return true
+}
+
+// Cmd-O (Key.Project_Types) is the Cmd-Shift-R list over the same index with only type
+// declarations, also for results that arrive while it is open. Cmd-Option-O
+// (Key.Project_Symbols) from it switches to all symbols with the same query, and back;
+// gS after Go to type is unfiltered. Enter opens a type, Ctrl-O goes back, Esc restores
+// the view and the file the preview showed.
+@(test)
+test_project_types :: proc(t: ^testing.T) {
+	e: Env
+	setup(t, &e, {
+		"src/store.rs", "pub struct Store { n: u32 }\n\nimpl Store {\n    pub fn store_items(&self) -> u32 { self.n }\n}\n\npub enum StoreMode { On, Off }\n\npub trait StoreLike {}\n\ntype StoreId = u32;\n\nconst STORE_MAX: u32 = 4;\n\nfn store_count() -> u32 { 0 }\n",
+		"net/conn.go", "package net\n\ntype StoreConn interface { Close() error }\n\nfunc StoreDial() {}\n",
+		"app/model.py", "class StoreModel:\n    def store_save(self):\n        pass\n",
+		"README.md", "# Store notes\n",
+	})
+	defer teardown(&e)
+	app := &e.app
+	testing.expect(t, open_path(app, "README.md"))
+	app.mode = .Normal
+	before := app.view
+
+	// Typed before the index is built: the results that arrive are filtered too.
+	handle_event(app, Key.Project_Types)
+	testing.expect_value(t, app.mode, Mode.Project_Symbols)
+	testing.expect(t, app.psym.types)
+	type(app, "store")
+	testing.expect(t, until(&e, psym_idle))
+	types := rows(app)
+	for want in ([]string{"struct Store src/store.rs:1", "enum StoreMode src/store.rs:7", "trait StoreLike src/store.rs:9", "type StoreId src/store.rs:11", "iface StoreConn net/conn.go:3", "class StoreModel app/model.py:1"}) {
+		testing.expectf(t, strings.contains(types, want), "Go to type has no %q in:\n%s", want, types)
+	}
+	testing.expectf(t, only_types(app), "Go to type lists other kinds:\n%s", types)
+	testing.expect_value(t, psym_match_count(app), 6)
+	testing.expect_value(t, app.psym.type_count, 6)
+	testing.expect(t, app.psym.entries > app.psym.type_count)
+
+	// A longer query filters the type matches; the other list keeps the query.
+	type(app, "m")
+	narrow := rows(app)
+	testing.expect(t, psym_match_count(app) == 2 && strings.contains(narrow, "enum StoreMode") && strings.contains(narrow, "class StoreModel"))
+	handle_event(app, Key.Backspace)
+	handle_event(app, Key.Project_Symbols) // Cmd-Option-O, Cmd-Shift-R
+	testing.expect(t, !app.psym.types && app.mode == .Project_Symbols)
+	testing.expect_value(t, string(app.psym.query[:]), "store")
+	all := rows(app)
+	testing.expect(t, strings.contains(all, "fn store_count") && strings.contains(all, "impl Store") && strings.contains(all, "struct Store src"))
+	testing.expect(t, psym_match_count(app) > 6)
+	handle_event(app, Key.Project_Types)
+	testing.expect(t, app.psym.types)
+	testing.expect_value(t, rows(app), types)
+
+	// Esc: back to the reader as it was (the preview showed other files).
+	handle_event(app, Key.Down)
+	testing.expect(t, app.preview.shown && app.doc.path != "README.md")
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, app.mode, Mode.Normal)
+	testing.expect_value(t, app.doc.path, "README.md")
+	testing.expect(t, app.view == before)
+
+	// gS after Go to type: all symbols.
+	type(app, "gS")
+	testing.expect(t, app.mode == .Project_Symbols && !app.psym.types)
+	testing.expect(t, strings.contains(rows(app), "fn store_count"))
+	handle_event(app, Key.Escape)
+
+	// Enter opens the type at its name; Ctrl-O comes back.
+	handle_event(app, Key.Project_Types)
+	clear_query(app)
+	type(app, "storeconn")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, app.mode, Mode.Normal)
+	testing.expect_value(t, app.doc.path, "net/conn.go")
+	testing.expect_value(t, line_of(app.doc, app.view.cursor), 2)
+	handle_event(app, Key.Ctrl_O)
+	testing.expect_value(t, app.doc.path, "README.md")
+}

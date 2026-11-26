@@ -22,7 +22,7 @@ test_terminal_route :: proc(t: ^testing.T) {
 	for act in ([]nav.Key_Action{.Terminal_Toggle, .Terminal_Focus, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global}) {
 		testing.expectf(t, terminal_route(act) == .App, "%v", act)
 	}
-	for act in ([]nav.Key_Action{.Palette_Toggle, .Symbols, .Project_Symbols, .Grep_Open, .Changes_Open, .Reveal_Toggle, .Keys_Toggle}) {
+	for act in ([]nav.Key_Action{.Palette_Toggle, .Files_Open, .Project_Types, .Symbols, .Project_Symbols, .Grep_Open, .Changes_Open, .Reveal_Toggle, .Keys_Toggle}) {
 		testing.expectf(t, terminal_route(act) == .Navigator, "%v", act)
 	}
 	// The keys as typed: Cmd-J and Ctrl-` are the table's; Cmd-K, Cmd-V, and Ctrl-C are not.

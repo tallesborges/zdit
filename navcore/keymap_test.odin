@@ -572,7 +572,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 	for k in Key {
 		if k not_in GLOBAL {
 			append(&events, k)
@@ -889,7 +889,7 @@ test_palette :: proc(t: ^testing.T) {
 	keys_refilter(app)
 	row := app.keys.rows[app.keys.sel]
 	testing.expect_value(t, BINDINGS[row.binding].act, Key_Action.Symbols)
-	testing.expect_value(t, palette_keys(app, row), "Cmd-R, Cmd-Shift-O, g s, g O, Space s")
+	testing.expect_value(t, palette_keys(app, row), "Cmd-R, g s, g O, Space s")
 	testing.expect(t, has_cmd_key(&BINDINGS[row.binding]))
 	// A key name finds it too; Space and Ctrl-P are list keys, not a prefix or files.
 	set_text(&app.keys.query, "")
@@ -1100,7 +1100,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 5, Tabs & windows 9, Terminal 2, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Git review 4, Files & tree 6, Tabs & windows 9, Terminal 2, Help 4")
 	// Aliases: g s next to Cmd-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {
@@ -1110,7 +1110,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		i, _ := slice.linear_search(order, k)
 		return i
 	}
-	testing.expect_value(t, at(order[:], "Cmd-R, Cmd-Shift-O"), at(order[:], "g s, g O, Space s") + 1)
+	testing.expect_value(t, at(order[:], "Cmd-R"), at(order[:], "g s, g O, Space s") + 1)
 	testing.expect_value(t, at(order[:], "Cmd-Shift-]"), at(order[:], "] b") + 1)
 	// The tree: its rows first, as in its event code.
 	tree := make([dynamic]string, context.temp_allocator)

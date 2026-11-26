@@ -172,7 +172,8 @@ sym_row_text :: proc(r: ^Renderer, e: nav.Symbol_Entry, x, ry, avail: int, query
 	}
 }
 
-// Project symbol panel (Cmd-Shift-R): query line with the index state, then one row per
+// Project symbol panel (Cmd-Shift-R; Cmd-O: types only): query line with the index
+// state, then one row per
 // match: kind tag, label and signature as in the Cmd-R list, and "path:line" on the
 // right, cut from the left so the file name and line stay.
 build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
@@ -185,11 +186,16 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	x := px + gc.cell_w
 	max_cells := (pw - 2 * gc.cell_w) / gc.cell_w
 
-	n := push_str(r, "# ", x, py, C_ACCENT)
+	n := push_str(r, "T " if ps.types else "# ", x, py, C_ACCENT)
 	n += push_str(r, string(ps.query[:]), x + n * gc.cell_w, py, C_FG)
 	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
 	if len(ps.query) == 0 {
-		n += 1 + push_str(r, "go to a symbol in any file: type its name", x + (n + 1) * gc.cell_w, py, SYM_MUTED)
+		hint := "go to a type in any file: type its name (Cmd-Option-O: all symbols)" if ps.types else "go to a symbol in any file: type its name"
+		n += 1 + push_str(r, hint, x + (n + 1) * gc.cell_w, py, SYM_MUTED)
+	}
+	what, total := "symbols", ps.entries
+	if ps.types {
+		what, total = "types", ps.type_count
 	}
 
 	matches := nav.psym_match_count(app)
@@ -201,15 +207,15 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case pending > 0 && len(ps.query) > 0:
 		info = fmt.tprintf("%d found, indexing %d files…", matches, pending)
 	case pending > 0:
-		info = fmt.tprintf("%d symbols, indexing %d files…", ps.entries, pending)
+		info = fmt.tprintf("%d %s, indexing %d files…", total, what, pending)
 	case len(ps.query) > 0 && matches == 0:
-		info = "no matching symbol"
+		info = "no matching type" if ps.types else "no matching symbol"
 	case len(ps.query) > 0:
-		info = fmt.tprintf("%d/%d symbols", matches, ps.entries)
+		info = fmt.tprintf("%d/%d %s", matches, total, what)
 	case ps.too_large + ps.too_slow > 0:
-		info = fmt.tprintf("%d symbols in %d files, %d skipped (over 8 MiB or too slow)", ps.entries, len(ps.files), ps.too_large + ps.too_slow)
+		info = fmt.tprintf("%d %s in %d files, %d skipped (over 8 MiB or too slow)", total, what, len(ps.files), ps.too_large + ps.too_slow)
 	case:
-		info = fmt.tprintf("%d symbols in %d files", ps.entries, len(ps.files))
+		info = fmt.tprintf("%d %s in %d files", total, what, len(ps.files))
 	}
 	info_n := utf8.rune_count(info)
 	if info_n < max_cells - n - 2 {

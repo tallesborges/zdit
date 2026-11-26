@@ -292,6 +292,11 @@ Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go
        opens, shows results while it grows, and follows file changes; files over
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
        code, gs opens the Cmd-R list and gS the Cmd-Shift-R one (Zed Vim mode keys).
+       Cmd-O (IntelliJ: Go to Type) is the same list from the same index with only
+       type declarations: structs, classes, enums, unions, interfaces, traits, and
+       type aliases. Cmd-Option-O (IntelliJ: Go to Symbol) is Cmd-Shift-R. From one of
+       the two lists the other key switches the filter and keeps the query; Enter,
+       Esc, Ctrl-O, and the Preview switch work the same in both.
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash, Swift, Kotlin; current file only). Names match by text, with
        scopes from the syntax tree: a local wins over a file-level name, p.x looks for
@@ -352,7 +357,7 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        and the Git sidebar move it; d o again or Esc hides it. The file and the index
        do not change. It waits for a new Git read after the file or the index changes,
        cuts large hunks to fit ("… N more lines"), and needs at least 8 text rows.
-       Outline aliases: gs, gO, Space s, Cmd-Shift-O as Cmd-R; gS, Space S, Cmd-T as
+       Outline aliases: gs, gO, Space s as Cmd-R; gS, Space S, Cmd-T, Cmd-Option-O as
        Cmd-Shift-R.
 Zed:   Cmd-Shift-F project search, Cmd-Shift-E show the file in the tree (from the
        tree: back to the code), Cmd-W closes the open panel (picker, search, changes,
@@ -365,7 +370,8 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        shown, and the reader and the jump history stay. At the right, "7/14" counts
        the open files (hover for how many are hidden); when the tabs do not fit, "‹3"
        and "2›" show how many are hidden on each side, and a click shows the next one.
-Any:   Ctrl-P (or Space f in the code and the tree) find files by name, Ctrl-O back to
+Any:   Ctrl-P or Cmd-Shift-O (IntelliJ: Go to File; also Space f in the code and the
+       tree) find files by name, Ctrl-O back to
        the previous place, Space e show the current file in the tree, Cmd-B show/hide
        the tree, Cmd-Q quit.
 Window: Cmd-Shift-N opens a new window on the same folder with the file shown here, at
@@ -381,8 +387,9 @@ Terminal: Cmd-J shows a shell in a panel under the code, as wide as the window, 
        the panel to resize it. In the terminal, keys go to the shell (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
        panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P (the
-       command palette), Cmd-R, Cmd-T, Cmd-Shift-F, Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/
-       give the keyboard to the code and open their view there. When the shell exits, the panel closes and the
+       command palette), Cmd-Shift-O, Cmd-R, Cmd-T, Cmd-O, Cmd-Option-O, Cmd-Shift-F,
+       Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the code and open
+       their view there. When the shell exits, the panel closes and the
        next Cmd-J starts a new shell. Settings: the Ghostty config, then
        ~/Library/Application Support/zdit/ghostty (or $ZDIT_GHOSTTY_CONFIG).
 

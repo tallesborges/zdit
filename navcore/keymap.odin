@@ -90,6 +90,7 @@ Key_Action :: enum u8 {
 	Project_Uses,
 	Symbols,
 	Project_Symbols,
+	Project_Types, // Cmd-O: Go to type
 	Reveal_In_Tree,
 	Files_Open, // Space f: the Ctrl-P list
 	Keys_Open,
@@ -265,6 +266,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + {.Changes}, also = "jump history", group = .Jump},
 	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + {.Changes}, also = "picker open", group = .Files},
 	{keys = {"Space f"}, does = "find files by name", ctx = READ + TREE, act = .Files_Open, also = "picker open Helix", group = .Files},
+	{keys = {"Cmd-Shift-O"}, does = "find files by name", ctx = EVERYWHERE, act = .Files_Open, also = "picker open go to file IntelliJ", group = .Files},
 	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix", group = .Files},
 	// The folder tree.
 	{keys = {"j", "Down"}, does = "next row", ctx = TREE + {.Tree_Filter}, group = .Move},
@@ -365,8 +367,9 @@ BINDINGS := [?]Binding {
 	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
 	// Everywhere.
 	{keys = {"Cmd-P"}, does = "run a command by name (again: close)", ctx = EVERYWHERE, act = .Palette_Toggle, also = "command palette actions Zed", group = .Help},
-	{keys = {"Cmd-R", "Cmd-Shift-O"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed", group = .Symbols},
-	{keys = {"Cmd-T", "Cmd-Shift-R"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed", group = .Symbols},
+	{keys = {"Cmd-R"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed", group = .Symbols},
+	{keys = {"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed go to symbol IntelliJ", group = .Symbols},
+	{keys = {"Cmd-O"}, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
 	{keys = {"Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
 	{keys = {"Cmd-B"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar", group = .Files},
@@ -526,6 +529,8 @@ global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 		return .Symbols, true
 	case .Project_Symbols:
 		return .Project_Symbols, true
+	case .Project_Types:
+		return .Project_Types, true
 	case .Grep_Open:
 		return .Grep, true
 	case .Changes_Open:

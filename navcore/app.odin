@@ -43,7 +43,8 @@ Key :: enum {
 	Symbols, // Cmd-R: symbols in the current file
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
 	Prev_Tab, // Cmd-Shift-[: previous file tab
-	Project_Symbols, // Cmd-Shift-R: symbols in all files
+	Project_Symbols, // Cmd-Shift-R, Cmd-Option-O: symbols in all files
+	Project_Types, // Cmd-O: type declarations in all files (Go to type)
 	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
 	Keys, // Cmd-/: the list of keys (keys.odin)
 	Palette, // Cmd-P: the command palette (keys.odin)
@@ -247,7 +248,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	if app.keys.open {
 		// The Cmd-/ list or the palette has the keyboard. A global shortcut closes it,
 		// then runs (its own key only closes it: Cmd-/ the list, Cmd-P the palette).
-		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
+		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 		if k, is_key := ev.(Key); is_key && k in GLOBAL {
 			run := app.keys.run
 			keys_close(app)
@@ -292,7 +293,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 			preview_end(app, true)
 		}
 		#partial switch k {
-		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
+		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
 			prefix_clear(app)
 		}
 	}
@@ -316,8 +317,8 @@ handle_event :: proc(app: ^App, ev: Event) {
 		open_symbols(app)
 		return
 	}
-	if k, ok := ev.(Key); ok && k == .Project_Symbols {
-		open_project_symbols(app)
+	if k, ok := ev.(Key); ok && (k == .Project_Symbols || k == .Project_Types) {
+		open_project_symbols(app, k == .Project_Types)
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Files {
@@ -421,7 +422,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			} else {
 				app.search_hidden = len(app.last_search) > 0
 			}
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {

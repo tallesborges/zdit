@@ -13,8 +13,11 @@ import "core:unicode/utf8"
 
 import "../syntax"
 
-// Symbols in all project files (Cmd-Shift-R): the declarations of every listed file
-// whose language has a symbol query (syntax/languages.manifest), fuzzy-filtered by name.
+// Symbols in all project files (Cmd-Shift-R, Cmd-Option-O): the declarations of every
+// listed file whose language has a symbol query (syntax/languages.manifest),
+// fuzzy-filtered by name. Go to type (Cmd-O) is the same list over the same index with
+// only the type declarations (TYPE_KINDS); `types` says which one is open, and opening
+// the other one switches the filter and keeps the query.
 // Moving the selection or filtering previews the declaration in the reader, in its file,
 // without opening a tab (preview.odin). Enter opens the declaration's name; Ctrl-O goes
 // back; Esc restores the view. No language server.
@@ -101,6 +104,8 @@ Project_Symbols :: struct {
 	queued:     map[string]u64, // path (owned) -> newest generation asked for
 	next_gen:   u64,
 	entries:    int, // symbols in `files`
+	type_count: int, // of them, type declarations (TYPE_KINDS)
+	types:      bool, // Go to type: only TYPE_KINDS match
 	too_large:  int, // files skipped for their size
 	too_slow:   int, // files skipped because their query took too long
 	query:      [dynamic]u8,
@@ -137,13 +142,24 @@ psym_candidate :: proc(path: string) -> bool {
 	return syntax.language_from_text(path)
 }
 
-open_project_symbols :: proc(app: ^App) {
+// The kinds Go to type lists: declarations of types, not functions, values, impls,
+// modules, or headings.
+TYPE_KINDS :: bit_set[syntax.Symbol_Kind]{.Struct, .Enum, .Union, .Interface, .Trait, .Type, .Class}
+
+// Opens the list of symbols in all files; `types`: only type declarations (Go to type).
+// From the other list, the filter changes and the query stays.
+open_project_symbols :: proc(app: ^App, types := false) {
+	ps := &app.psym
+	if ps.types != types {
+		ps.types = types
+		clear(&ps.last_query) // the old matches are of the other filter
+		psym_refilter(app)
+	}
 	preview_end(app, true)
 	if !app.has_files {
 		set_message(app, "open a folder to find symbols in all files")
 		return
 	}
-	ps := &app.psym
 	if app.mode != .Project_Symbols {
 		ps.ret = app.mode
 	}
@@ -371,10 +387,14 @@ psym_merge :: proc(app: ^App, results: []Psym_Result) {
 		}
 		ps.files[f.path] = f
 		ps.entries += len(f.entries)
+		ps.type_count += psym_types_in(f)
 		ps.too_large += 1 if f.skip == .Too_Large else 0
 		ps.too_slow += 1 if f.skip == .Too_Slow else 0
 		if matching {
 			for e, i in f.entries {
+				if ps.types && e.kind not_in TYPE_KINDS {
+					continue
+				}
 				if score, ok := fuzzy_match(e.label, e.lower, e.base, string(ps.query[:]), lquery); ok {
 					append(&ps.matches, psym_match(f, i, score))
 					changed = true
@@ -397,6 +417,7 @@ psym_remove_file :: proc(ps: ^Project_Symbols, path: string) {
 	}
 	delete_key(&ps.files, path)
 	ps.entries -= len(f.entries)
+	ps.type_count -= psym_types_in(f)
 	ps.too_large -= 1 if f.skip == .Too_Large else 0
 	ps.too_slow -= 1 if f.skip == .Too_Slow else 0
 	n := 0
@@ -408,6 +429,15 @@ psym_remove_file :: proc(ps: ^Project_Symbols, path: string) {
 	}
 	resize(&ps.matches, n)
 	psym_free_file(f)
+}
+
+@(private)
+psym_types_in :: proc(f: ^Proj_File) -> int {
+	n := 0
+	for e in f.entries {
+		n += 1 if e.kind in TYPE_KINDS else 0
+	}
+	return n
 }
 
 @(private)
@@ -533,6 +563,9 @@ psym_refilter :: proc(app: ^App) {
 	} else {
 		for _, f in ps.files {
 			for e, i in f.entries {
+				if ps.types && e.kind not_in TYPE_KINDS {
+					continue
+				}
 				if score, ok := fuzzy_match(e.label, e.lower, e.base, query, lquery); ok {
 					append(&ps.scratch, psym_match(f, i, score))
 				}
