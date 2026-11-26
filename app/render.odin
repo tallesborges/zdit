@@ -205,7 +205,11 @@ push_rect :: proc(r: ^Renderer, x, y, w, h: int, color: Color) {
 }
 
 push_rune :: proc(r: ^Renderer, ch: rune, x, top: int, color: Color) {
-	g := glyph_get(&r.gc, ch)
+	push_glyph(r, glyph_get(&r.gc, ch), x, top, color)
+}
+
+// Draws glyph `g` with the pen at x on the baseline of the line at `top`.
+push_glyph :: proc(r: ^Renderer, g: Glyph, x, top: int, color: Color) {
 	if g.w == 0 {
 		return
 	}
@@ -357,19 +361,18 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	right: string
 	if app.doc == nil && app.has_files {
-		n := push_str(r, app.root, x, y, C_FG)
-		x += (n + 3) * gc.cell_w
+		x += push_ui_str(r, app.root, x, y, C_FG) + 3 * gc.cell_w
 	}
 	if app.doc != nil {
 		d := app.doc
 		line := nav.line_of(d, app.view.cursor)
 		col := nav.visual_col(d, app.view.cursor)
 		right = fmt.tprintf("%d/%d:%d", line + 1, nav.line_count(d), col + 1)
-		n := push_str(r, d.path, x, y, C_FG)
+		w := push_ui_str(r, d.path, x, y, C_FG)
 		if d.missing {
-			n += push_str(r, "  deleted on disk, showing the last version", x + n * gc.cell_w, y, C_ERROR)
+			w += push_ui_str(r, "  deleted on disk, showing the last version", x + w, y, C_ERROR)
 		}
-		x += (n + 3) * gc.cell_w
+		x += w + 3 * gc.cell_w
 	}
 	if vk := app.visual.kind; vk != .None && app.doc != nil {
 		n := push_str(r, "-- VISUAL LINE --" if vk == .Line else "-- VISUAL --", x, y, C_ACCENT)
@@ -670,7 +673,7 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		} else {
 			push_frame(r, boxx, boxy, box, box, max(2, bw), C_FG if mouse.on_button else C_DIM)
 		}
-		push_str(r, IGNORED_LABEL, bx + 2 * cw, 0, C_FG if on || mouse.on_button else C_DIM)
+		push_ui_str(r, IGNORED_LABEL, bx + 2 * cw, 0, C_FG if on || mouse.on_button else C_DIM)
 		right = bx - cw / 2
 	}
 	name_color := C_FG
@@ -678,20 +681,23 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		// A filter or find: its text and matches replace the folder name.
 		name, info, name_color = label, qinfo, C_ACCENT
 	}
-	info_n := utf8.rune_count(info)
-	name_cells := (right - g.pad) / cw
-	if name_cells - info_n - 1 >= 4 {
-		push_str(r, info, right - info_n * cw, 0, C_DIM)
-		name_cells -= info_n + 1
+	info_w := ui_width(gc, info)
+	head_w := right - g.pad
+	if gc.ui_font == nil {
+		head_w = head_w / cw * cw // whole cells, as before
 	}
-	push_clipped(r, name, g.pad, 0, name_color, max(name_cells, 1))
+	if head_w - info_w - cw >= 4 * cw {
+		push_ui_str(r, info, right - info_w, 0, C_DIM)
+		head_w -= info_w + cw
+	}
+	push_ui_clipped(r, name, g.pad, 0, name_color, max(head_w, cw))
 	push_rect(r, 0, lh - bw, inner, bw, C_BORDER)
 
 	focused := app.mode == .Tree
 	doc_path := app.doc.path if app.doc != nil else ""
 	end := min(t.scroll + app.tree_rows, len(t.rows))
 	if len(t.rows) == 0 && nav.tree_filtering(t) {
-		push_clipped(r, "no name contains it; Esc: whole tree", g.pad, lh, C_DIM, max((inner - g.pad) / cw, 1))
+		push_ui_clipped(r, "no name contains it; Esc: whole tree", g.pad, lh, C_DIM, max(inner - g.pad, cw))
 	}
 	for i in t.scroll ..< end {
 		n := &t.nodes[t.rows[i]]
@@ -725,30 +731,33 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		push_tree_icon(r, n, expanded, x + g.icon_x, y + (lh - g.icon_h) / 2, g.icon_w, g.icon_h)
 		color := C_IGNORED if n.ignored else C_FG
-		cells := (inner - x - g.name_x - cw / 2) / cw
+		name_w := inner - x - g.name_x - cw / 2
 		// A changed file gets its Git status letter at the right (render_changes.odin).
 		if !n.is_dir {
 			if status, _, changed := nav.change_status_of(app, n.path); changed {
 				letter, lcolor := change_status_letter(status)
 				push_str(r, letter, inner - cw / 2 - cw, y, lcolor)
-				cells -= 2
+				name_w -= 2 * cw
 			}
 		}
 		// A closed folder that holds the open document gets a dot at the right.
 		if n.is_dir && !expanded && len(doc_path) > len(n.path) && strings.has_prefix(doc_path, n.path) && doc_path[len(n.path)] == '/' {
 			d := max(4, cw / 3)
 			push_rect(r, inner - cw / 2 - d, y + (lh - d) / 2, d, d, C_ACCENT)
-			cells -= 1
+			name_w -= cw
+		}
+		if gc.ui_font == nil {
+			name_w = name_w / cw * cw // whole cells
 		}
 		if lo, hi, ok := nav.tree_name_match(t, n); ok {
 			// The text of the filter or find, marked in the name.
-			c0 := utf8.rune_count(n.name[:lo])
-			c1 := min(c0 + utf8.rune_count(n.name[lo:hi]), cells)
-			if c1 > c0 {
-				push_rect(r, x + g.name_x + c0 * cw, y + max(2, lh / 10), (c1 - c0) * cw, lh - 2 * max(2, lh / 10), C_MATCH)
+			x0 := ui_offset(gc, n.name, lo)
+			x1 := min(ui_offset(gc, n.name, hi), name_w)
+			if x1 > x0 {
+				push_rect(r, x + g.name_x + x0, y + max(2, lh / 10), x1 - x0, lh - 2 * max(2, lh / 10), C_MATCH)
 			}
 		}
-		push_clipped(r, n.name, x + g.name_x, y, color, cells)
+		push_ui_clipped(r, n.name, x + g.name_x, y, color, name_w)
 	}
 	build_tree_bar(r, app, l)
 }

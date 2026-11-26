@@ -58,8 +58,9 @@ build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	n := push_str(r, "@ ", x, py, C_ACCENT)
 	n += push_str(r, string(s.query[:]), x + n * gc.cell_w, py, C_FG)
 	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	end_x := x + n * gc.cell_w // after the query
 	if len(s.query) == 0 {
-		n += 1 + push_str(r, "go to a symbol in this file: type its name", x + (n + 1) * gc.cell_w, py, SYM_MUTED)
+		end_x += gc.cell_w + push_ui_str(r, "go to a symbol in this file: type its name", end_x + gc.cell_w, py, SYM_MUTED)
 	}
 
 	info: string
@@ -81,9 +82,8 @@ build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case:
 		info = fmt.tprintf("%d/%d symbols", len(s.matches), len(res.entries))
 	}
-	info_n := utf8.rune_count(info)
-	if info_n < max_cells - n - 2 {
-		push_str(r, info, px + pw - (info_n + 1) * gc.cell_w, py, color)
+	if info_w := ui_width(gc, info); end_x + 2 * gc.cell_w + info_w < x + max_cells * gc.cell_w {
+		push_ui_str(r, info, px + pw - gc.cell_w - info_w, py, color)
 	}
 	push_rect(r, px, py + gc.line_h, pw, max(1, gc.cell_w / 8), C_BORDER)
 	if !ready {
@@ -189,9 +189,10 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	n := push_str(r, "T " if ps.types else "# ", x, py, C_ACCENT)
 	n += push_str(r, string(ps.query[:]), x + n * gc.cell_w, py, C_FG)
 	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	end_x := x + n * gc.cell_w // after the query
 	if len(ps.query) == 0 {
 		hint := "go to a type in any file: type its name (Cmd-Option-O: all symbols)" if ps.types else "go to a symbol in any file: type its name"
-		n += 1 + push_str(r, hint, x + (n + 1) * gc.cell_w, py, SYM_MUTED)
+		end_x += gc.cell_w + push_ui_str(r, hint, end_x + gc.cell_w, py, SYM_MUTED)
 	}
 	what, total := "symbols", ps.entries
 	if ps.types {
@@ -217,9 +218,8 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case:
 		info = fmt.tprintf("%d %s in %d files", total, what, len(ps.files))
 	}
-	info_n := utf8.rune_count(info)
-	if info_n < max_cells - n - 2 {
-		push_str(r, info, px + pw - (info_n + 1) * gc.cell_w, py, SYM_MUTED)
+	if info_w := ui_width(gc, info); end_x + 2 * gc.cell_w + info_w < x + max_cells * gc.cell_w {
+		push_ui_str(r, info, px + pw - gc.cell_w - info_w, py, SYM_MUTED)
 	}
 	push_rect(r, px, py + gc.line_h, pw, max(1, gc.cell_w / 8), C_BORDER)
 
@@ -241,21 +241,19 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_str(r, nav.symbol_kind_tag(e), x, ry, on_select(kind) if selected else kind)
 		// The name keeps up to 20 cells; the place gets what is left, or is left out when
 		// fewer than 6 cells remain (a very narrow window).
+		// The place is UI text; it keeps its end: "…dir/file.rs:12".
 		loc := fmt.tprintf("%s:%d", path, e.line + 1)
-		loc_n := utf8.rune_count(loc)
+		loc_w := 0
 		loc_cap := min(loc_max, max_cells - SYM_TAG_CELLS - 2 - min(utf8.rune_count(e.label), 20))
-		if loc_cap < 6 {
-			loc, loc_n = "", 0
-		} else if loc_n > loc_cap {
-			// Keep the end: "…dir/file.rs:12".
-			for _ in 0 ..< loc_n - (loc_cap - 1) {
-				_, w := utf8.decode_rune_in_string(loc)
-				loc = loc[w:]
+		if loc_cap >= 6 {
+			start, dots, w := ui_fit_tail(gc, loc, loc_cap * gc.cell_w)
+			if dots {
+				loc = fmt.tprintf("…%s", loc[start:])
 			}
-			loc = fmt.tprintf("…%s", loc)
-			loc_n = loc_cap
+			loc_w = w
+			push_ui_str(r, loc, px + pw - gc.cell_w - loc_w, ry, muted)
 		}
-		push_str(r, loc, px + pw - (loc_n + 1) * gc.cell_w, ry, muted)
-		sym_row_text(r, e, x + SYM_TAG_CELLS * gc.cell_w, ry, max_cells - SYM_TAG_CELLS - loc_n - 2, query, positions[:], use_pos, muted)
+		loc_cells := (loc_w + gc.cell_w - 1) / gc.cell_w
+		sym_row_text(r, e, x + SYM_TAG_CELLS * gc.cell_w, ry, max_cells - SYM_TAG_CELLS - loc_cells - 2, query, positions[:], use_pos, muted)
 	}
 }

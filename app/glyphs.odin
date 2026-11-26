@@ -4,7 +4,9 @@ import "base:intrinsics"
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:strings"
 import "core:unicode/utf16"
+import CF "core:sys/darwin/CoreFoundation"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 
@@ -33,6 +35,8 @@ CFRange :: struct {
 	location, length: int,
 }
 CTFontRef :: distinct rawptr
+CGFontRef :: distinct rawptr
+CGDataProviderRef :: distinct rawptr
 CGContextRef :: distinct rawptr
 CGColorSpaceRef :: distinct rawptr
 CFStringRef :: distinct rawptr
@@ -46,6 +50,10 @@ foreign CoreText {
 	CTFontGetBoundingRectsForGlyphs :: proc(font: CTFontRef, orientation: u32, glyphs: [^]CGGlyph, rects: [^]CGRect, count: int) -> CGRect ---
 	CTFontDrawGlyphs :: proc(font: CTFontRef, glyphs: [^]CGGlyph, positions: [^]CGPoint, count: c.size_t, ctx: CGContextRef) ---
 	CTFontCreateForString :: proc(current: CTFontRef, str: CFStringRef, range: CFRange) -> CTFontRef ---
+	CTFontCreateWithGraphicsFont :: proc(font: CGFontRef, size: CGFloat, mat: rawptr, attrs: rawptr) -> CTFontRef ---
+	CTFontGetXHeight :: proc(font: CTFontRef) -> CGFloat ---
+	CTFontGetSize :: proc(font: CTFontRef) -> CGFloat ---
+	CTFontCopyPostScriptName :: proc(font: CTFontRef) -> CFStringRef ---
 }
 
 @(default_calling_convention = "c")
@@ -60,6 +68,9 @@ foreign CoreGraphics {
 	CGContextSetShouldSmoothFonts :: proc(ctx: CGContextRef, should: bool) ---
 	CGContextSetAllowsFontSubpixelPositioning :: proc(ctx: CGContextRef, allows: bool) ---
 	CGContextSetShouldSubpixelPositionFonts :: proc(ctx: CGContextRef, should: bool) ---
+	CGDataProviderCreateWithData :: proc(info: rawptr, data: rawptr, size: c.size_t, release: rawptr) -> CGDataProviderRef ---
+	CGDataProviderRelease :: proc(p: CGDataProviderRef) ---
+	CGFontCreateWithDataProvider :: proc(p: CGDataProviderRef) -> CGFontRef ---
 }
 
 @(default_calling_convention = "c")
@@ -76,15 +87,38 @@ WHITE :: 4 // a WHITE x WHITE block of full coverage at (0, 0), for solid rectan
 Glyph :: struct {
 	u, v, w, h: i32, // atlas rectangle in pixels; w == 0 means nothing to draw
 	ox, oy:     i32, // bitmap top-left relative to the pen on the baseline (y down)
+	adv:        f32, // advance in device pixels (UI text; code text moves by cell_w)
 }
+
+// The fonts zdit draws with (ZDIT_FONTS). .System: SF Mono for all text, on the cell
+// grid. .Jetbrains_SF: JetBrains Mono for code, built into the binary (app/fonts/LICENSE;
+// nothing is installed), and the macOS system UI font (SF Pro) for UI text: names, paths,
+// and labels in the tree and the lists (ui_text.odin), which is proportional.
+Font_Set :: enum {
+	System,
+	Jetbrains_SF,
+}
+
+FONT_SET_NAMES :: [Font_Set]string {
+	.System       = "system",
+	.Jetbrains_SF = "jetbrains-sf",
+}
+
+JETBRAINS_MONO_TTF := #load("fonts/JetBrainsMono-Regular.ttf")
+
+// The UI font's em size per point of the font size: 13 pt at the default 15.
+UI_FONT_RATIO :: 13.0 / 15.0
 
 Glyph_Cache :: struct {
 	font:      CTFontRef,
+	ui_font:   CTFontRef, // nil: UI text is code text on the cell grid
+	fonts:     Font_Set,
 	fallbacks: [dynamic]CTFontRef,
 	gray:      CGColorSpaceRef,
 	scale:     f64,
 	size_pt:   f64,
 	glyphs:    map[rune]Glyph,
+	ui_glyphs: map[rune]Glyph,
 	atlas:     ^MTL.Texture,
 	pack_x:    int,
 	pack_y:    int,
@@ -93,8 +127,14 @@ Glyph_Cache :: struct {
 	// Cell metrics in device pixels.
 	cell_w:    int,
 	line_h:    int,
-	baseline:  int, // from the top of a line
+	baseline:  int, // from the top of a line; UI text uses it too
 	raster_ms: f64,
+}
+
+// The system UI font (SF Pro), regular weight.
+system_ui_font :: proc(size_pt: f64) -> CTFontRef {
+	f := intrinsics.objc_send(rawptr, NSFont, "systemFontOfSize:weight:", NS.Float(size_pt), NS.Float(0))
+	return CTFontRef(CFRetain(f))
 }
 
 // The system monospaced font (SF Mono).
@@ -103,8 +143,39 @@ system_mono_font :: proc(size_pt: f64) -> CTFontRef {
 	return CTFontRef(CFRetain(f))
 }
 
-glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: f64) {
+// A font from TTF bytes built into the binary (nil if they cannot be read).
+embedded_font :: proc(data: []u8, size_pt: f64) -> CTFontRef {
+	p := CGDataProviderCreateWithData(nil, raw_data(data), c.size_t(len(data)), nil)
+	if p == nil {
+		return nil
+	}
+	g := CGFontCreateWithDataProvider(p)
+	CGDataProviderRelease(p)
+	if g == nil {
+		return nil
+	}
+	f := CTFontCreateWithGraphicsFont(g, size_pt, nil, nil)
+	CFRelease(rawptr(g))
+	return f
+}
+
+// The PostScript name of `f`, as Core Text reports it.
+font_name :: proc(f: CTFontRef, allocator := context.temp_allocator) -> string {
+	if f == nil {
+		return ""
+	}
+	s := CTFontCopyPostScriptName(f)
+	defer CFRelease(rawptr(s))
+	buf: [256]u8
+	if !CF.StringGetCString(CF.String(s), &buf[0], len(buf), CF.StringEncoding(CF.StringBuiltInEncodings.UTF8)) {
+		return ""
+	}
+	return strings.clone_from_cstring(cstring(&buf[0]), allocator)
+}
+
+glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: f64, fonts := Font_Set.System) {
 	gc.size_pt = size_pt
+	gc.fonts = .System
 	gc.gray = CGColorSpaceCreateDeviceGray()
 	// The font size is the glyph box height (ascent + descent), not the em size. This keeps
 	// the size of the earlier raylib build, whose font loader used that convention.
@@ -112,6 +183,20 @@ glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: 
 	em := size_pt * size_pt / (CTFontGetAscent(probe) + CTFontGetDescent(probe))
 	CFRelease(rawptr(probe))
 	gc.font = system_mono_font(em)
+	if fonts == .Jetbrains_SF {
+		// JetBrains Mono gets the x-height SF Mono has at this size, so code reads as large
+		// as before (the same em would make it 7% smaller). The line height stays.
+		if unit := embedded_font(JETBRAINS_MONO_TTF, em); unit != nil {
+			code := embedded_font(JETBRAINS_MONO_TTF, em * CTFontGetXHeight(gc.font) / CTFontGetXHeight(unit))
+			CFRelease(rawptr(unit))
+			CFRelease(rawptr(gc.font))
+			gc.font = code
+			gc.ui_font = system_ui_font(size_pt * UI_FONT_RATIO)
+			gc.fonts = .Jetbrains_SF
+		} else {
+			fmt.eprintln("zdit: cannot read the built-in JetBrains Mono; using the system fonts")
+		}
+	}
 	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.R8Unorm, ATLAS_SIZE, ATLAS_SIZE, false)
 	desc->setUsage({.ShaderRead})
 	desc->setStorageMode(.Shared)
@@ -123,6 +208,7 @@ glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: 
 glyph_cache_set_scale :: proc(gc: ^Glyph_Cache, scale: f64) {
 	gc.scale = scale
 	clear(&gc.glyphs)
+	clear(&gc.ui_glyphs)
 	gc.full = false
 	white: [WHITE * WHITE]u8
 	for &b in white {
@@ -147,43 +233,67 @@ glyph_cache_set_scale :: proc(gc: ^Glyph_Cache, scale: f64) {
 
 	for r in rune(32) ..= 126 {
 		glyph_get(gc, r)
+		if gc.ui_font != nil {
+			ui_glyph(gc, r)
+		}
 	}
 }
 
 glyph_get :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
-	if g, ok := gc.glyphs[r]; ok {
-		return g
-	}
-	g := rasterize(gc, r)
-	gc.glyphs[r] = g
-	return g
+	return lookup(gc, gc.font, &gc.glyphs, r)
+}
+
+// A glyph of the UI font; only when gc.ui_font is set.
+ui_glyph :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
+	return lookup(gc, gc.ui_font, &gc.ui_glyphs, r)
 }
 
 @(private = "file")
-rasterize :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
-	if r == ' ' || r == '\t' {
-		return {}
+lookup :: proc(gc: ^Glyph_Cache, font: CTFontRef, glyphs: ^map[rune]Glyph, r: rune) -> Glyph {
+	if g, ok := glyphs[r]; ok {
+		return g
+	}
+	g, ok := rasterize(gc, font, r)
+	if !ok {
+		g = lookup(gc, font, glyphs, '?') if r != '?' else {}
+	}
+	glyphs[r] = g
+	return g
+}
+
+// Draws `r` of `font` (or of the font Core Text picks for it, when `font` has none) into
+// the atlas. ok is false when no font has it.
+@(private = "file")
+rasterize :: proc(gc: ^Glyph_Cache, font: CTFontRef, r: rune) -> (Glyph, bool) {
+	if r == '\t' {
+		return rasterize(gc, font, ' ')
 	}
 	u: [2]u16
 	n := utf16.encode(u[:], {r})
 	gl: [2]CGGlyph
-	font := gc.font
+	font := font
 	if !CTFontGetGlyphsForCharacters(font, &u[0], &gl[0], n) || gl[0] == 0 {
 		s := CFStringCreateWithCharacters(nil, &u[0], n)
-		fb := CTFontCreateForString(gc.font, s, {0, n})
+		fb := CTFontCreateForString(font, s, {0, n})
 		CFRelease(rawptr(s))
 		if fb == nil || !CTFontGetGlyphsForCharacters(fb, &u[0], &gl[0], n) || gl[0] == 0 {
-			return glyph_get(gc, '?') if r != '?' else {}
+			return {}, false
 		}
 		append(&gc.fallbacks, fb)
 		font = fb
 	}
+	s := gc.scale
+	advs: [1]CGSize
+	CTFontGetAdvancesForGlyphs(font, 0, &gl[0], &advs[0], 1)
+	adv := f32(advs[0].width * s)
+	if r == ' ' {
+		return {adv = adv}, true
+	}
 	rect: CGRect
 	CTFontGetBoundingRectsForGlyphs(font, 0, &gl[0], &rect, 1)
 	if rect.size.width <= 0 || rect.size.height <= 0 {
-		return {}
+		return {adv = adv}, true
 	}
-	s := gc.scale
 	x0 := int(math.floor(rect.origin.x * s)) - GLYPH_PAD
 	y0 := int(math.floor(rect.origin.y * s)) - GLYPH_PAD
 	x1 := int(math.ceil((rect.origin.x + rect.size.width) * s)) + GLYPH_PAD
@@ -200,7 +310,7 @@ rasterize :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
 			fmt.eprintln("zdit: glyph atlas is full")
 			gc.full = true
 		}
-		return {}
+		return {adv = adv}, true
 	}
 	buf := make([]u8, w * h, context.temp_allocator)
 	ctx := CGBitmapContextCreate(raw_data(buf), c.size_t(w), c.size_t(h), 8, c.size_t(w), gc.gray, 0)
@@ -215,8 +325,8 @@ rasterize :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
 	CGContextRelease(ctx)
 
 	gc.atlas->replaceRegion(MTL.Region{{NS.Integer(gc.pack_x), NS.Integer(gc.pack_y), 0}, {NS.Integer(w), NS.Integer(h), 1}}, 0, raw_data(buf), NS.UInteger(w))
-	g := Glyph{i32(gc.pack_x), i32(gc.pack_y), i32(w), i32(h), i32(x0), i32(-y1)}
+	g := Glyph{i32(gc.pack_x), i32(gc.pack_y), i32(w), i32(h), i32(x0), i32(-y1), adv}
 	gc.pack_x += w + 1
 	gc.row_h = max(gc.row_h, h + 1)
-	return g
+	return g, true
 }

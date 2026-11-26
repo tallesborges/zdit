@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:math"
 import "core:unicode/utf8"
 
 import nav "../navcore"
@@ -19,7 +20,8 @@ Picker_Seg :: struct {
 	dots:   bool,
 }
 
-// What a row shows: up to two parts of the name and two of the folder.
+// What a row shows: up to two parts of the name and two of the folder. Widths are in
+// the units of the Row_Measure the row was laid out with.
 Picker_Row :: struct {
 	name:       [2]Picker_Seg,
 	name_n:     int,
@@ -33,31 +35,61 @@ PICKER_ICON_CELLS :: 2 // the icon and the space after it
 PICKER_GAP_CELLS :: 1 // between the name and the folder
 PICKER_MIN_DIR_CELLS :: 4 // a folder in less room is left out
 
-// Byte offset after the first `cells` code points of `s`.
+// How picker_row measures text: in cells (code points) when gc is nil, else in device
+// pixels of UI text (ui_text.odin). Gaps and minimums are cells of code text either way.
+Row_Measure :: struct {
+	gc: ^Glyph_Cache,
+}
+
 @(private = "file")
-cut_head :: proc(s: string, cells: int) -> int {
-	n := 0
-	for _, b in s {
-		if n == cells {
+m_width :: proc(m: Row_Measure, s: string) -> int {
+	return utf8.rune_count(s) if m.gc == nil else ui_width(m.gc, s)
+}
+
+@(private = "file")
+m_unit :: proc(m: Row_Measure) -> int {
+	return 1 if m.gc == nil else m.gc.cell_w
+}
+
+// Byte offset after the longest start of `s` at most `w` wide.
+@(private = "file")
+cut_head :: proc(m: Row_Measure, s: string, w: int) -> int {
+	pen := 0.0
+	for ch, b in s {
+		pen += 1 if m.gc == nil else ui_adv(m.gc, ch)
+		if pen > f64(w) + 1e-6 {
 			return b
 		}
-		n += 1
 	}
 	return len(s)
 }
 
-// Byte offset where the last `cells` code points of `s` start.
+// Byte offset where the longest end of `s` at most `w` wide starts.
 @(private = "file")
-cut_tail :: proc(s: string, cells: int) -> int {
-	return cut_head(s, max(utf8.rune_count(s) - cells, 0))
+cut_tail :: proc(m: Row_Measure, s: string, w: int) -> int {
+	if m.gc == nil {
+		return cut_head(m, s, max(utf8.rune_count(s) - w, 0))
+	}
+	total := 0.0
+	for ch in s {
+		total += ui_adv(m.gc, ch)
+	}
+	pre := 0.0
+	for ch, b in s {
+		if total - pre <= f64(w) + 1e-6 {
+			return b
+		}
+		pre += ui_adv(m.gc, ch)
+	}
+	return len(s)
 }
 
-// The start of the last `cells` code points of folder path `dir` (it ends with '/'),
-// moved forward to a '/' when one follows, so no folder is shown cut: "…/b/c/", not
+// The start of the end of folder path `dir` (it ends with '/') at most `w` wide, moved
+// forward to a '/' when one follows, so no folder is shown cut: "…/b/c/", not
 // "…ld_b/c/". A last folder that does not fit whole is cut.
 @(private = "file")
-dir_tail :: proc(dir: string, cells: int) -> int {
-	t := cut_tail(dir, cells)
+dir_tail :: proc(m: Row_Measure, dir: string, w: int) -> int {
+	t := cut_tail(m, dir, w)
 	for i in t ..< len(dir) - 1 {
 		if dir[i] == '/' {
 			return i
@@ -66,35 +98,40 @@ dir_tail :: proc(dir: string, cells: int) -> int {
 	return t
 }
 
-// Lays out `path` in `max_cells` cells (after the icon).
-picker_row :: proc(path: string, max_cells: int) -> (row: Picker_Row) {
+// Lays out `path` in `max_w` (after the icon): cells, or pixels with m.gc set.
+picker_row :: proc(path: string, max_w: int, m := Row_Measure{}) -> (row: Picker_Row) {
+	unit := m_unit(m)
+	dots := m_width(m, "…")
 	base := nav.basename_offset(path)
 	name := path[base:]
 	dir := path[:base] // with its trailing '/'; "" at the top level
-	nc := utf8.rune_count(name)
-	if nc > max_cells {
+	nc := m_width(m, name)
+	if nc > max_w {
 		// The name alone: shortened in the middle, so its extension stays.
-		if max_cells < 3 {
-			row.name[0] = {base, base + cut_head(name, max(max_cells, 0)), false}
+		if max_w < 3 * unit {
+			cut := cut_head(m, name, max(max_w, 0))
+			row.name[0] = {base, base + cut, false}
 			row.name_n = 1
-			row.name_cells = max(max_cells, 0)
+			row.name_cells = m_width(m, name[:cut])
 			return
 		}
-		tail := (max_cells - 1) / 2
-		head := max_cells - 1 - tail
-		row.name[0] = {base, base + cut_head(name, head), false}
-		row.name[1] = {base + cut_tail(name, tail), len(path), true}
+		tail := (max_w - dots) / 2
+		head := max_w - dots - tail
+		h := cut_head(m, name, head)
+		t := cut_tail(m, name, tail)
+		row.name[0] = {base, base + h, false}
+		row.name[1] = {base + t, len(path), true}
 		row.name_n = 2
-		row.name_cells = max_cells
+		row.name_cells = m_width(m, name[:h]) + dots + m_width(m, name[t:])
 		return
 	}
 	row.name[0] = {base, len(path), false}
 	row.name_n = 1
 	row.name_cells = nc
-	room := max_cells - nc - PICKER_GAP_CELLS
-	dc := utf8.rune_count(dir)
+	room := max_w - nc - PICKER_GAP_CELLS * unit
+	dc := m_width(m, dir)
 	switch {
-	case dc == 0 || room < PICKER_MIN_DIR_CELLS:
+	case dc == 0 || room < PICKER_MIN_DIR_CELLS * unit:
 	case dc <= room:
 		row.dir[0] = {0, base, false}
 		row.dir_n = 1
@@ -108,16 +145,16 @@ picker_row :: proc(path: string, max_cells: int) -> (row: Picker_Row) {
 				break
 			}
 		}
-		fc := utf8.rune_count(dir[:first])
-		if fc + 1 + 3 <= room && first < base {
+		fc := m_width(m, dir[:first])
+		if fc + dots + 3 * unit <= room && first < base {
 			row.dir[0] = {0, first, false}
-			row.dir[1] = {max(dir_tail(dir, room - fc - 1), first), base, true}
+			row.dir[1] = {max(dir_tail(m, dir, room - fc - dots), first), base, true}
 			row.dir_n = 2
-			row.dir_cells = fc + 1 + utf8.rune_count(dir[row.dir[1].lo:])
+			row.dir_cells = fc + dots + m_width(m, dir[row.dir[1].lo:])
 		} else {
-			row.dir[0] = {dir_tail(dir, room - 1), base, true}
+			row.dir[0] = {dir_tail(m, dir, room - dots), base, true}
 			row.dir_n = 1
-			row.dir_cells = 1 + utf8.rune_count(dir[row.dir[0].lo:])
+			row.dir_cells = dots + m_width(m, dir[row.dir[0].lo:])
 		}
 	}
 	return
@@ -150,7 +187,7 @@ build_picker :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case:
 		info = fmt.tprintf("%d/%d", len(p.matches), len(app.snap.paths))
 	}
-	push_str(r, info, px + pw - (utf8.rune_count(info) + 1) * cw, py, C_DIM)
+	push_ui_str(r, info, px + pw - cw - ui_width(gc, info), py, C_DIM)
 	push_rect(r, px, py + gc.line_h, pw, max(1, cw / 8), C_BORDER)
 	if app.snap == nil {
 		return
@@ -175,7 +212,8 @@ build_picker :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		node := nav.Tree_Node{name = path[nav.basename_offset(path):]}
 		push_tree_icon(r, &node, false, x, ry + (gc.line_h - g.icon_h) / 2, g.icon_w, g.icon_h)
-		row := picker_row(path, max_cells - PICKER_ICON_CELLS)
+		// On the grid the row is laid out in cells, as before; with the UI font, in pixels.
+		row := picker_row(path, max_cells - PICKER_ICON_CELLS) if gc.ui_font == nil else picker_row(path, pw - (2 + PICKER_ICON_CELLS) * cw, {gc})
 		muted := on_select(C_PICK_DIR) if selected else C_PICK_DIR
 		cx := x + PICKER_ICON_CELLS * cw
 		cx = push_segs(r, path, row.name[:row.name_n], positions[:npos], cx, ry, C_FG, muted, true)
@@ -185,21 +223,22 @@ build_picker :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 }
 
-// Draws the parts of `path` from x on; matched letters (byte offsets in `positions`,
-// ascending) are in the accent color, and in the name also on the match background.
-// Returns the x after the last cell.
+// Draws the parts of `path` as UI text from x on; matched letters (byte offsets in
+// `positions`, ascending) are in the accent color, and in the name also on the match
+// background. Returns the x after the last letter.
 @(private = "file")
 push_segs :: proc(r: ^Renderer, path: string, segs: []Picker_Seg, positions: []int, x, y: int, color, dots: Color, mark_bg: bool) -> int {
 	gc := &r.gc
-	cx := x
+	pen := f64(x)
 	k := 0
 	for seg in segs {
 		if seg.dots {
-			push_rune(r, '…', cx, y, dots)
-			cx += gc.cell_w
+			push_ui_rune(r, '…', pen, y, dots)
+			pen += ui_adv(gc, '…')
 		}
 		for b := seg.lo; b < seg.hi; {
 			ch, w := utf8.decode_rune(path[b:seg.hi])
+			adv := ui_adv(gc, ch)
 			for k < len(positions) && positions[k] < b {
 				k += 1
 			}
@@ -207,16 +246,17 @@ push_segs :: proc(r: ^Renderer, path: string, segs: []Picker_Seg, positions: []i
 			if k < len(positions) && positions[k] == b {
 				if mark_bg {
 					inset := max(1, gc.line_h / 10)
-					push_rect(r, cx, y + inset, gc.cell_w, gc.line_h - 2 * inset, C_MATCH)
+					x0, x1 := int(math.round(pen)), int(math.round(pen + adv))
+					push_rect(r, x0, y + inset, x1 - x0, gc.line_h - 2 * inset, C_MATCH)
 				}
 				c = C_ACCENT
 			}
 			if ch != ' ' {
-				push_rune(r, ch if ch != utf8.RUNE_ERROR else '?', cx, y, c)
+				push_ui_rune(r, ch if ch != utf8.RUNE_ERROR else '?', pen, y, c)
 			}
-			cx += gc.cell_w
+			pen += adv
 			b += max(w, 1)
 		}
 	}
-	return cx
+	return int(math.round(pen))
 }

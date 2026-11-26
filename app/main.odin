@@ -442,7 +442,9 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
               every match against the files, jump to one, Ctrl-O back, refine the query
   --bench     headless: file list, fuzzy match, tree build, project symbol index, and
               file load timings
-Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file).`)
+Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file),
+     ZDIT_FONTS (system: SF Mono everywhere, the default; jetbrains-sf: JetBrains Mono
+     for code, SF Pro for names, paths, and labels in the tree and the lists).`)
 }
 
 run :: proc(opt: Options, t_main: f64) -> int {
@@ -585,7 +587,19 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			size_pt = v
 		}
 	}
-	glyph_cache_init(&st.r.gc, device, size_pt, st.scale)
+	fonts := Font_Set.System
+	if s, ok := os.lookup_env("ZDIT_FONTS", context.temp_allocator); ok && len(s) > 0 {
+		known := false
+		for name, f in FONT_SET_NAMES {
+			if s == name {
+				fonts, known = f, true
+			}
+		}
+		if !known {
+			fmt.eprintfln("zdit: unknown ZDIT_FONTS %q (system, jetbrains-sf); using system", s)
+		}
+	}
+	glyph_cache_init(&st.r.gc, device, size_pt, st.scale, fonts)
 	launch.font = perf.now()
 
 	app->finishLaunching()

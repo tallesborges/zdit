@@ -62,14 +62,14 @@ build_preview_strip :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_rect(r, s[0], s[1], s[2], s[3], C_STATUS)
 		push_rect(r, s[0], s[1], s[2], max(1, gc.cell_w / 8), C_ACCENT)
 		x := s[0] + gc.cell_w
-		cells := (l.pbutton[0] - x) / gc.cell_w - 1
+		room := ((l.pbutton[0] - x) / gc.cell_w - 1) * gc.cell_w
 		if app.preview.shown && app.doc != nil {
 			d := app.doc
 			place := fmt.tprintf("%s:%d", d.path, nav.line_of(d, app.view.cursor) + 1)
-			n := push_str(r, "Preview  ", x, s[1], SYM_MUTED)
-			push_clipped(r, place, x + n * gc.cell_w, s[1], C_FG, cells - n)
+			w := push_ui_str(r, "Preview  ", x, s[1], SYM_MUTED)
+			push_ui_clipped(r, place, x + w, s[1], C_FG, room - w)
 		} else {
-			push_clipped(r, "Preview: move the selection to show it in the code", x, s[1], SYM_MUTED, cells)
+			push_ui_clipped(r, "Preview: move the selection to show it in the code", x, s[1], SYM_MUTED, room)
 		}
 	}
 	b := l.pbutton
@@ -77,5 +77,5 @@ build_preview_strip :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if !on {
 		push_rect(r, b[0], b[1], b[2], max(1, gc.cell_w / 8), C_BORDER)
 	}
-	push_str(r, preview_button_label(on), b[0] + gc.cell_w, b[1], C_FG if on else SYM_MUTED)
+	push_ui_str(r, preview_button_label(on), b[0] + gc.cell_w, b[1], C_FG if on else SYM_MUTED)
 }
