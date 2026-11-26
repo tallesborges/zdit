@@ -27,12 +27,15 @@ Mouse :: struct {
 	scroll_acc_x:  f64, // scrolled columns not applied yet
 	swallow:       bool, // a panel row was accepted: ignore the rest of that double click
 	middle_tab:    ^nav.Document, // tab under the middle button when it went down (compared only)
+	on_tab_part:   Tab_Part, // part of the tab strip under the pointer (tabs.odin)
+	on_tab:        int, // with .Tab: the tab plus one
 	scroll_acc:    f64, // scrolled lines not applied yet (trackpads scroll by pixels)
 	scroll_target: int, // 1: tree, 2: code
 	cursor:        int, // 0: arrow, 1: I-beam, 2: resize, 3: hand; the one last set
 	events:        int, // mouse events handled, except drags (for --selftest-mouse)
 }
 
+@(thread_local) // main thread only; tests drive it from several threads
 mouse: Mouse
 
 @(objc_class = "NSTrackingArea")
@@ -236,10 +239,22 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 			st.dirty = true
 		}
 	case y < l.text_y && x >= l.code_x:
-		if i := tab_at(st, x, y); i >= 0 {
+		// A tab shows it; a cue shows the nearest hidden tab on its side.
+		s := tab_strip(app, gc, l^)
+		part, i := tab_part_at(s, x, y)
+		#partial switch part {
+		case .Tab:
 			nav.tab_click(app, i)
-			st.dirty = true
+		case .Left:
+			if s.first > 0 {
+				nav.tab_click(app, s.first - 1)
+			}
+		case .Right:
+			if s.end < len(app.tabs) {
+				nav.tab_click(app, s.end)
+			}
 		}
+		st.dirty = true
 	case app.doc != nil && x >= l.code_x && y >= l.text_y && y < l.text_h:
 		pos := code_pos(st, x, y)
 		if shift && app.mode == .Normal {
@@ -374,6 +389,15 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		mouse.on_bar = bar
 		st.dirty = true
 	}
+	tpart, ttab := Tab_Part.None, -1
+	if inside && !in_panel && mouse.drag == .None && !divider && y >= 0 && y < l.text_y && x >= l.code_x {
+		tpart, ttab = tab_part_at(tab_strip(app, gc, l^), x, y)
+	}
+	if tpart != mouse.on_tab_part || ttab + 1 != mouse.on_tab {
+		mouse.on_tab_part = tpart
+		mouse.on_tab = ttab + 1
+		st.dirty = true
+	}
 	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar {
 		mouse.tree_row = row + 1
 		mouse.on_button = button
@@ -448,20 +472,15 @@ panel_row_at :: proc(st: ^State, x, y: int) -> int {
 	return (y - top) / lh
 }
 
-// The tab under a point, or -1 (outside the strip, between tabs, on ‹ or ›).
-@(private = "file")
+// The tab under a point, or -1 (outside the strip, the cues, or the count).
+@(private)
 tab_at :: proc(st: ^State, x, y: int) -> int {
 	l := &st.layout
 	if y < 0 || y >= l.text_y || x < l.code_x {
 		return -1
 	}
-	s := tab_strip(&st.app, &st.r.gc, l^)
-	for i in s.first ..< s.end {
-		if x >= s.x[i] && x < s.x[i] + s.w[i] {
-			return i
-		}
-	}
-	return -1
+	part, i := tab_part_at(tab_strip(&st.app, &st.r.gc, l^), x, y)
+	return i if part == .Tab else -1
 }
 
 // The middle button (the wheel pressed): closes the tab it was pressed and released on.

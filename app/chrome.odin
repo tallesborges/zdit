@@ -22,6 +22,9 @@ Chrome :: struct {
 	ax_shown:   bool, // the tree state its label was set for
 	ax_rect:    [4]int, // the button rect its frame was set for (device pixels)
 	ax_pressed: bool, // pressed through accessibility; handled by the main loop
+	ax_tabs:    ^NS.Object, // accessibility element for the tab count (tabs.odin)
+	tabs_text:  string, // its label as last set (owned); "" while it is not listed
+	tabs_rect:  [4]int,
 }
 
 chrome: Chrome
@@ -187,6 +190,12 @@ chrome_ax_init :: proc(st: ^State) {
 	msgSend(nil, el, "setAccessibilityHelp:", help)
 	arr := msgSend(^NS.Object, NSArray, "arrayWithObject:", el)
 	msgSend(nil, st.view, "setAccessibilityChildren:", arr)
+	// The tab count: static text that reads "Tab 7 of 14 open files (...)". Listed only
+	// while the count is drawn.
+	tabs := msgSend(^NS.Object, (^NS.Object)(NS.class_createInstance(NS.objc_lookUpClass("NSAccessibilityElement"), 0)), "init")
+	msgSend(nil, tabs, "setAccessibilityRole:", NS.AT("AXStaticText"))
+	msgSend(nil, tabs, "setAccessibilityParent:", st.view)
+	chrome.ax_tabs = tabs
 	chrome.ax_button = el
 	chrome.ax_rect = {-1, -1, -1, -1}
 	chrome.ax_shown = !st.app.tree_shown
@@ -220,10 +229,45 @@ chrome_sync :: proc(st: ^State) {
 	rect := [4]int{x, y, w, h}
 	if rect != chrome.ax_rect {
 		chrome.ax_rect = rect
-		// The content view is not flipped: y grows upward, in points.
-		b := st.view->bounds()
-		s := st.scale
-		frame := NS.Rect{{NS.Float(f64(x) / s), NS.Float(f64(b.size.height) - f64(y + h) / s)}, {NS.Float(f64(w) / s), NS.Float(f64(h) / s)}}
-		msgSend(nil, el, "setAccessibilityFrameInParentSpace:", frame)
+		msgSend(nil, el, "setAccessibilityFrameInParentSpace:", ax_frame(st, rect))
+	}
+	chrome_tabs_sync(st)
+}
+
+// Device-pixel rect (top-left origin) -> the content view's frame space (points,
+// y upward: the view is not flipped).
+@(private = "file")
+ax_frame :: proc(st: ^State, r: [4]int) -> NS.Rect {
+	b := st.view->bounds()
+	s := st.scale
+	return {{NS.Float(f64(r[0]) / s), NS.Float(f64(b.size.height) - f64(r[1] + r[3]) / s)}, {NS.Float(f64(r[2]) / s), NS.Float(f64(r[3]) / s)}}
+}
+
+@(private = "file")
+chrome_tabs_sync :: proc(st: ^State) {
+	el := chrome.ax_tabs
+	if el == nil {
+		return
+	}
+	s := tab_strip(&st.app, &st.r.gc, st.layout)
+	text := tab_count_help(s) if s.count[2] > 0 else ""
+	if text != chrome.tabs_text {
+		was_listed := len(chrome.tabs_text) > 0
+		delete(chrome.tabs_text)
+		chrome.tabs_text = strings.clone(text)
+		if len(text) > 0 {
+			ns := NS.String.alloc()->initWithOdinString(text)
+			defer ns->release()
+			msgSend(nil, el, "setAccessibilityLabel:", ns)
+		}
+		if was_listed != (len(text) > 0) {
+			objs := [2]^NS.Object{chrome.ax_button, el}
+			arr := msgSend(^NS.Object, NSArray, "arrayWithObjects:count:", &objs[0], NS.UInteger(2 if len(text) > 0 else 1))
+			msgSend(nil, st.view, "setAccessibilityChildren:", arr)
+		}
+	}
+	if len(text) > 0 && s.count != chrome.tabs_rect {
+		chrome.tabs_rect = s.count
+		msgSend(nil, el, "setAccessibilityFrameInParentSpace:", ax_frame(st, s.count))
 	}
 }

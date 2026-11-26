@@ -225,7 +225,9 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        Ctrl-O / Ctrl-I history is separate). Closing a tab shows the one used before
        it; closing the last one keeps the window and focuses the tree. A middle click
        (the wheel pressed) on a tab closes that tab; another tab closes without being
-       shown, and the reader and the jump history stay.
+       shown, and the reader and the jump history stay. At the right, "7/14" counts
+       the open files (hover for how many are hidden); when the tabs do not fit, "‹3"
+       and "2›" show how many are hidden on each side, and a click shows the next one.
 Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
        Space e show the current file in the tree, Cmd-B show/hide the tree, Cmd-Q quit.
 
