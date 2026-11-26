@@ -189,7 +189,8 @@ kind_for_capture :: proc(name: string) -> (kind: Kind, ok: bool) {
 		return .Strong, true
 	}
 	switch first {
-	case "keyword", "conditional", "repeat", "include", "storageclass", "exception":
+	case "keyword", "conditional", "repeat", "include", "storageclass", "exception",
+	     "media", "keyframes", "supports", "import", "charset": // CSS at-rules
 		return .Keyword, true
 	case "type", "constructor":
 		return .Type, true
@@ -205,7 +206,7 @@ kind_for_capture :: proc(name: string) -> (kind: Kind, ok: bool) {
 		return .Comment, true
 	case "attribute":
 		return .Attribute, true
-	case "namespace", "module":
+	case "namespace", "module", "tag": // HTML and JSX tags share the red of namespaces
 		return .Namespace, true
 	case "operator":
 		return .Operator, true
@@ -618,6 +619,46 @@ run_layer :: proc(ctx: ^Context, text: []u8, lang: Language, ranges: []TS_Range,
 	paint_query(ctx, ls, LANGS[lang].precedence, root, text, lo, hi, kinds)
 	if lang == .Markdown {
 		markdown_layers(ctx, text, root, kinds, depth)
+	} else if lang == .Html && depth < MAX_INJECTION_DEPTH {
+		html_layers(ctx, text, root, kinds, depth)
+	}
+}
+
+// The text of HTML <script> and <style> elements, as JavaScript and CSS (what upstream
+// tree-sitter-html queries/injections.scm sets). Every <script> is read as JavaScript,
+// whatever its type attribute; attribute values (style="...", onclick="...") stay
+// strings.
+@(private)
+html_layers :: proc(ctx: ^Context, text: []u8, root: TS_Node, kinds: []Kind, depth: int) {
+	stack := make([dynamic]TS_Node, context.temp_allocator)
+	append(&stack, root)
+	for len(stack) > 0 {
+		n := pop(&stack)
+		lang := Language.None
+		switch string(ts_node_type(n)) {
+		case "script_element":
+			lang = .Javascript
+		case "style_element":
+			lang = .Css
+		}
+		if lang != .None {
+			for i in 0 ..< ts_node_named_child_count(n) {
+				ch := ts_node_named_child(n, i)
+				if string(ts_node_type(ch)) != "raw_text" {
+					continue
+				}
+				s, e := ts_node_start_byte(ch), ts_node_end_byte(ch)
+				if s < e {
+					r := []TS_Range{{ts_node_start_point(ch), ts_node_end_point(ch), s, e}}
+					run_layer(ctx, text, lang, r, kinds, depth + 1)
+				}
+			}
+			continue
+		}
+		count := ts_node_named_child_count(n)
+		for i := count; i > 0; i -= 1 {
+			append(&stack, ts_node_named_child(n, i - 1))
+		}
 	}
 }
 

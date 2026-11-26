@@ -173,7 +173,7 @@ test_config_detection :: proc(t: ^testing.T) {
 	testing.expect_value(t, language_for_path(".cargo/config.toml"), Language.Toml)
 	testing.expect_value(t, language_for_path("Cargo.lock"), Language.Toml)
 	testing.expect_value(t, language_for_path("yarn.lock"), Language.None) // not every .lock
-	testing.expect_value(t, language_for_path("uv.lock"), Language.None)
+	testing.expect_value(t, language_for_path("uv.lock"), Language.Toml) // TOML too (see test_lockfiles)
 	testing.expect_value(t, language_for_path("justfile"), Language.Just)
 	testing.expect_value(t, language_for_path("tools/Justfile"), Language.Just)
 	testing.expect_value(t, language_for_path(".justfile"), Language.Just)
@@ -184,7 +184,7 @@ test_config_detection :: proc(t: ^testing.T) {
 	for l in ([]struct {
 		fence: string,
 		lang:  Language,
-	}{{"json", .Json}, {"toml", .Toml}, {"just", .Just}, {"justfile", .Just}, {"gomod", .Go_Mod}, {"go.mod", .Go_Mod}, {"jsonc", .None}}) {
+	}{{"json", .Json}, {"toml", .Toml}, {"just", .Just}, {"justfile", .Just}, {"gomod", .Go_Mod}, {"go.mod", .Go_Mod}, {"jsonc", .Json}}) {
 		testing.expectf(t, language_for_fence(l.fence) == l.lang, "fence %q: got %v", l.fence, language_for_fence(l.fence))
 	}
 }

@@ -26,7 +26,7 @@ Lang :: struct {
 	grammar:    string, // folder in the repo with src/
 	includes:   [dynamic]string,
 	symbol:     string,
-	highlights: string,
+	highlights: [dynamic]string, // in order; "<language>:<path>" is in that language's repo
 	extra:      string, // local patterns appended to `highlights`
 	precedence: string,
 	symbols:    string,
@@ -122,7 +122,10 @@ main :: proc() {
 		case "symbol":
 			cur.symbol = one(n, key, vals)
 		case "highlights":
-			cur.highlights = one(n, key, vals)
+			if len(vals) == 0 {
+				fail(n, "highlights: want one or more paths")
+			}
+			append(&cur.highlights, ..vals)
 		case "extra_highlights":
 			cur.extra = one(n, key, vals)
 		case "precedence":
@@ -227,6 +230,18 @@ check_langs :: proc(langs: []Lang) {
 		if len(l.navigation) > 0 && len(l.symbols) == 0 {
 			fail(l.line, "language %s: `navigation` needs `symbols` (gd uses the Cmd-R declarations)", l.name)
 		}
+		for h in l.highlights {
+			if i := strings.index_byte(h, ':'); i >= 0 {
+				other := h[:i]
+				found := false
+				for o in langs {
+					found |= o.name == other
+				}
+				if !found {
+					fail(l.line, "highlights %q: no language %s in this manifest", h, other)
+				}
+			}
+		}
 		if len(l.extra) > 0 {
 			if !os.exists(l.extra) {
 				fail(l.line, "extra_highlights query %s does not exist", l.extra)
@@ -273,6 +288,19 @@ checkout :: proc(url: string) -> string {
 	return s[strings.last_index_byte(s, '/') + 1:]
 }
 
+// A `highlights` entry: a path in the language's own repo, or "<language>:<path>" in
+// another language's repo (TypeScript reuses the JavaScript query).
+highlight_path :: proc(langs: []Lang, l: Lang, h: string) -> string {
+	if i := strings.index_byte(h, ':'); i >= 0 {
+		for o in langs {
+			if o.name == h[:i] {
+				return repo_path(o, h[i + 1:])
+			}
+		}
+	}
+	return repo_path(l, h)
+}
+
 repo_path :: proc(l: Lang, rel: string) -> string {
 	return fmt.aprintf("../third_party/%s/%s", checkout(l.repo.url), rel)
 }
@@ -296,11 +324,17 @@ write_odin :: proc(langs: []Lang) {
 	w(&b, "@(private)\nLANGS := [Language]Lang_Info {{\n\t.None = {{}},\n")
 	for l in langs {
 		w(&b, "\t.%s = {{\n\t\tlanguage = %s,\n", enum_name(l.name), l.symbol)
-		if len(l.highlights) > 0 && len(l.extra) > 0 {
-			// Appended, so the local patterns come last: with `precedence last` they win.
-			w(&b, "\t\tquery = #load(%q, string) + \"\\n\" + #load(%q, string),\n", repo_path(l, l.highlights), fmt.aprintf("../%s", l.extra))
-		} else if len(l.highlights) > 0 {
-			w(&b, "\t\tquery = #load(%q, string),\n", repo_path(l, l.highlights))
+		if len(l.highlights) > 0 {
+			// The queries in manifest order, then the local extra patterns, joined into
+			// one query (as tree-sitter.json `highlights` lists do upstream).
+			parts: [dynamic]string
+			for h in l.highlights {
+				append(&parts, fmt.aprintf("#load(%q, string)", highlight_path(langs, l, h)))
+			}
+			if len(l.extra) > 0 {
+				append(&parts, fmt.aprintf("#load(%q, string)", fmt.aprintf("../%s", l.extra)))
+			}
+			w(&b, "\t\tquery = %s,\n", strings.join(parts[:], " + \"\\n\" + "))
 		}
 		if l.precedence == "first" {
 			w(&b, "\t\tprecedence = .First_Wins,\n")

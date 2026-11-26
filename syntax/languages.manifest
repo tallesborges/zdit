@@ -25,7 +25,9 @@
 #   grammar     <folder in the repo with src/>          default: the repo root
 #   include     <folder in the repo>... extra include folders for scanner.c
 #   symbol      <C function>                default: tree_sitter_<name>
-#   highlights  <path in the repo>          required unless `internal`
+#   highlights  <path in the repo>...       required unless `internal`; several are
+#               joined in order; <language>:<path> takes a file from that language's
+#               repo (TypeScript reuses JavaScript's query, as its tree-sitter.json does)
 #   extra_highlights <path from the project root>      optional
 #   precedence  first | last                required unless `internal`
 #   extensions, files, fences, shebangs: lowercase names, optional
@@ -96,14 +98,19 @@ language bash
 	symbols     syntax/queries/bash-symbols.scm
 	navigation  syntax/queries/bash-navigation.scm
 
-# JSON. The grammar accepts // comments, but JSON with comments or trailing commas
-# (.jsonc, JSON5) is not mapped. Keys use @string.special.key, colored as properties.
+# JSON, and the lock files that are JSON. bun.lock and .jsonc files are JSONC (comments
+# and trailing commas): the grammar accepts the comments and recovers from the commas
+# without losing key and value colors (syntax/web_langs_test.odin checks this). JSON5
+# (unquoted keys, single quotes) is not mapped. Keys use @string.special.key, colored
+# as properties. package-lock.json and npm-shrinkwrap.json are plain .json files;
+# bun.lockb is binary and stays plain.
 language json
 	repo        https://github.com/tree-sitter/tree-sitter-json.git ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24 v0.24.8
 	highlights  queries/highlights.scm
 	precedence  first
-	extensions  json
-	fences      json
+	extensions  json jsonc
+	files       composer.lock flake.lock pipfile.lock deno.lock package.resolved bun.lock
+	fences      json jsonc
 
 # go.mod only: other .mod files are not Go modules. The upstream query colors keywords,
 # versions, and comments; module paths stay plain.
@@ -115,15 +122,18 @@ language go_mod
 	files       go.mod
 	fences      gomod go.mod
 
-# TOML, and Cargo.lock (TOML too). Other .lock files are not TOML by rule, so they are
-# not mapped. The extra patterns tell table headers (types) from keys (properties).
+# TOML, and the lock files that are TOML: Cargo.lock, uv.lock, poetry.lock. A .lock name
+# says nothing about the format, so only exact names are mapped, here and under JSON.
+# Not mapped (plain): yarn.lock (Yarn 1 has its own format, Yarn 2+ writes YAML under
+# the same name), pnpm-lock.yaml and Podfile.lock (YAML: no grammar here), Gemfile.lock
+# (its own format), mix.lock (Elixir terms). The extra patterns tell table headers (types) from keys (properties).
 language toml
 	repo        https://github.com/tree-sitter-grammars/tree-sitter-toml.git 64b56832c2cffe41758f28e05c756a3a98d16f41 v0.7.0
 	highlights  queries/highlights.scm
 	extra_highlights syntax/queries/toml-highlights.scm
 	precedence  last
 	extensions  toml
-	files       cargo.lock
+	files       cargo.lock uv.lock poetry.lock
 	fences      toml
 
 # Just (justfile). Recipe bodies are shell (or another language set by `set shell` or a
@@ -139,3 +149,54 @@ language just
 	files       justfile .justfile
 	fences      just justfile
 	symbols     syntax/queries/just-symbols.scm
+
+# JavaScript, including JSX (the grammar parses both). Upstream tree-sitter.json joins
+# these three queries for JavaScript. They start with a general `(identifier) @variable`
+# and get more specific further down, so later patterns win (`last`).
+language javascript
+	repo        https://github.com/tree-sitter/tree-sitter-javascript.git 44c892e0be055ac465d5eeddae6d3e194424e7de v0.25.0
+	highlights  queries/highlights.scm queries/highlights-jsx.scm queries/highlights-params.scm
+	precedence  last
+	extensions  js mjs cjs jsx
+	fences      javascript js jsx mjs cjs
+
+# TypeScript and TSX are two grammars in one repo. Their own queries only add the
+# TypeScript parts, so the JavaScript queries are joined after them, as upstream
+# tree-sitter.json does. For TSX the JSX query goes last (upstream puts it before the
+# JavaScript query): with `last`, JavaScript's general patterns would otherwise turn
+# JSX tags and attributes back into plain identifiers and properties.
+language typescript
+	repo        https://github.com/tree-sitter/tree-sitter-typescript.git f975a621f4e7f532fe322e13c4f79495e0a7b2e7 v0.23.2
+	grammar     typescript
+	highlights  queries/highlights.scm javascript:queries/highlights.scm
+	precedence  last
+	extensions  ts mts cts
+	fences      typescript ts mts cts
+
+language tsx
+	repo        https://github.com/tree-sitter/tree-sitter-typescript.git f975a621f4e7f532fe322e13c4f79495e0a7b2e7 v0.23.2
+	grammar     tsx
+	highlights  queries/highlights.scm javascript:queries/highlights.scm javascript:queries/highlights-jsx.scm
+	precedence  last
+	extensions  tsx
+	fences      tsx
+
+# HTML. The text of <script> and <style> elements is highlighted as JavaScript and CSS
+# (highlight.odin, as upstream queries/injections.scm does); attributes such as
+# style="..." and onclick="..." are not.
+language html
+	repo        https://github.com/tree-sitter/tree-sitter-html.git 5a5ca8551a179998360b4a4ca2c0f366a35acc03 v0.23.2
+	highlights  queries/highlights.scm
+	precedence  first
+	extensions  html htm
+	fences      html htm
+
+# CSS. Upstream colors class and id selectors like property names; the extra patterns
+# make them types, and custom properties (--name) constants.
+language css
+	repo        https://github.com/tree-sitter/tree-sitter-css.git dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f v0.25.0
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/css-highlights.scm
+	precedence  last
+	extensions  css
+	fences      css
