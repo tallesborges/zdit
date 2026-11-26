@@ -203,6 +203,51 @@ test_markdown :: proc(t: ^testing.T) {
 	})
 }
 
+// Pipe tables: the table's pipes and delimiter row are markup, header cells headings,
+// and each cell gets inline highlighting. Other pipes keep their color.
+@(test)
+test_markdown_table :: proc(t: ^testing.T) {
+	run(t, "table.md", .Markdown, {
+		{"|", 0, .Markup},
+		{"File", 0, .Heading},
+		{"Purpose", 0, .Heading},
+		{"|:-----|:-------:|", 0, .Markup}, // alignment colons too
+		{"src/config.rs", 0, .Code},
+		{"Config", 0, .Code},
+		{"`", 0, .Punctuation},
+		{"main", 0, .Emphasis},
+		{"settings", 0, .Plain},
+		{`\|`, 0, .Escape}, // an escaped pipe stays in its cell
+		{"docs", 0, .Link_Text},
+		{"https://example.com", 0, .Link},
+		{"empty first cell", 0, .Plain},
+		{"Prose with a | pipe stays plain.", 0, .Plain},
+		{"Quoted", 0, .Heading},
+		{"---:", 0, .Markup},
+		{"quoted", 0, .Code}, // a table in a block quote
+		{"| fenced | table |", 0, .Code}, // a table in a code fence is code
+		{`a\|b`, 0, .Code}, // a code span keeps its escaped pipe
+		// An unescaped pipe in a code span ends the cell (GFM), so no code span here.
+		{"split `x", 0, .Plain},
+		{"y` here", 0, .Plain},
+	})
+
+	// A table without outer pipes.
+	ctx: Context
+	defer context_destroy(&ctx)
+	text := "Left | Right\n--- | ---\n`bare` | cell\n"
+	spans := highlight(&ctx, transmute([]u8)text, .Markdown)
+	defer delete(spans)
+	want := [?]struct {
+		off:  int,
+		kind: Kind,
+	}{{0, .Heading}, {5, .Markup}, {7, .Heading}, {13, .Markup}, {17, .Markup}, {19, .Markup}, {24, .Code}, {30, .Markup}, {32, .Plain}}
+	for w in want {
+		got := kind_at(spans, w.off)
+		testing.expectf(t, got == w.kind, "byte %d %q: got %v, want %v", w.off, text[w.off:w.off + 1], got, w.kind)
+	}
+}
+
 @(test)
 test_language_for_path :: proc(t: ^testing.T) {
 	testing.expect_value(t, language_for_path("src/a.odin"), Language.Odin)

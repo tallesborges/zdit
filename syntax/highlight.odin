@@ -1,7 +1,8 @@
 // Syntax highlighting with Tree-sitter: one pipeline for every language.
 // highlight() parses a text, runs the language's highlights.scm query, and returns
 // sorted, non-overlapping byte spans tagged with a Kind. Markdown also parses its
-// inline text with the inline grammar and highlights fenced code in known languages.
+// inline text and table cells with the inline grammar and highlights fenced code in
+// known languages.
 package syntax
 
 import "core:slice"
@@ -730,8 +731,10 @@ ranges_without_children :: proc(n: TS_Node, out: ^[dynamic]TS_Range) {
 	}
 }
 
-// Second pass over a Markdown block tree: inline text with the inline grammar, and
-// fenced code with the fence's language (or the Code color when it is not supported).
+// Second pass over a Markdown block tree: inline text and pipe table cells with the
+// inline grammar, and fenced code with the fence's language (or the Code color when it
+// is not supported). Each cell is parsed alone, so a backtick in one cell cannot start
+// a code span that ends in the next.
 @(private)
 markdown_layers :: proc(ctx: ^Context, text: []u8, root: TS_Node, kinds: []Kind, depth: int) {
 	stack := make([dynamic]TS_Node, context.temp_allocator)
@@ -740,7 +743,7 @@ markdown_layers :: proc(ctx: ^Context, text: []u8, root: TS_Node, kinds: []Kind,
 	for len(stack) > 0 {
 		n := pop(&stack)
 		switch string(ts_node_type(n)) {
-		case "inline":
+		case "inline", "pipe_table_cell":
 			clear(&ranges)
 			ranges_without_children(n, &ranges)
 			if len(ranges) > 0 {

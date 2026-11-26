@@ -65,12 +65,14 @@ language go
 	navigation  syntax/queries/go-navigation.scm
 
 # Markdown is two grammars from one repo: blocks, and the inline text inside them.
-# highlight.odin runs the inline grammar and fenced code as extra layers.
+# highlight.odin runs the inline grammar (on inline text and pipe table cells) and
+# fenced code as extra layers. The extra patterns color pipe tables.
 language markdown
 	repo        https://github.com/tree-sitter-grammars/tree-sitter-markdown.git 41ff24a6c775492c543b09228aeb98d1cd2b3a0f
 	grammar     tree-sitter-markdown
 	include     common
 	highlights  tree-sitter-markdown/queries/highlights.scm
+	extra_highlights syntax/queries/markdown-highlights.scm
 	precedence  last
 	extensions  md markdown
 	fences      markdown md
