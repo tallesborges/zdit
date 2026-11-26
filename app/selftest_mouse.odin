@@ -20,6 +20,7 @@ MOUSE_TEST_EVENT :: 12
 MOUSE_MAIN :: "src/main.odin"
 MOUSE_OTHER :: "notes.md"
 MOUSE_MANY :: 60
+MOUSE_WIDE :: 400
 
 Mouse_Step :: enum {
 	Start,
@@ -43,6 +44,15 @@ Mouse_Step :: enum {
 	Sidebar_Leave, // pointer away: no tooltip
 	Sidebar_Hover_Hidden, // back on it: the tooltip says "Show sidebar"
 	Sidebar_Show_Resized, // smaller window, click the button: the tree is back
+	Bars_Shown, // code (both axes) and tree scroll bars, the corner between them
+	V_Thumb_Drag, // drag the code's vertical thumb to the end
+	V_Track_Click, // click the track above the thumb: one page up
+	Trackpad_H, // a sideways trackpad swipe of 10 columns
+	H_Thumb_Drag, // drag the horizontal thumb to the end: line numbers stay
+	Wheel_H, // a sideways mouse wheel (or Shift-wheel, which macOS turns into one) scrolls back
+	Key_Returns, // j: the view goes back to the cursor
+	Tree_Thumb_Drag, // drag the tree's thumb to the end; the code does not move
+	Short_Doc, // a short file: no code bars
 }
 
 Mouse_Test :: struct {
@@ -101,6 +111,14 @@ mouse_setup :: proc(dir: string) -> bool {
 	strings.write_string(&b, "package demo\n")
 	for i in 1 ..< 300 {
 		fmt.sbprintf(&b, "line %03d: value := compute(%d)\n", i, i)
+		if i == 200 {
+			// One long line, with a tab, for the horizontal scroll bar.
+			strings.write_string(&b, "\t// wide:")
+			for k in 0 ..< MOUSE_WIDE {
+				strings.write_byte(&b, 'a' + u8(k % 26))
+			}
+			strings.write_byte(&b, '\n')
+		}
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, MOUSE_MAIN), strings.to_string(b))
 	_ = os.write_entire_file(fmt.tprintf("%s/src/util.odin", dir), "package demo\n")
@@ -176,9 +194,9 @@ click :: proc(st: ^State, x, y: int, clicks: i64 = 1, flags: u64 = 0) {
 
 // Pixel-unit, continuous (trackpad) when `precise`; otherwise wheel lines.
 @(private = "file")
-post_scroll :: proc(st: ^State, x, y: int, amount: i32, precise: bool) {
+post_scroll :: proc(st: ^State, x, y: int, amount: i32, precise: bool, sideways: i32 = 0) {
 	t := st.mstest
-	ev := CGEventCreateScrollWheelEvent2(nil, 0 if precise else 1, 1, amount, 0, 0)
+	ev := CGEventCreateScrollWheelEvent2(nil, 0 if precise else 1, 2, amount, sideways, 0)
 	CGEventSetLocation(ev, to_global(st, x, y))
 	if precise {
 		CGEventSetIntegerValueField(ev, CG_FIELD_SCROLL_CONTINUOUS, 1)
@@ -332,8 +350,62 @@ act :: proc(st: ^State, step: Mouse_Step) -> bool {
 		st.layout = layout(app, gc, st.px_w, st.px_h)
 		bx, by, bw, bh := sidebar_button(app, gc, st.layout)
 		click(st, bx + bw / 2, by + bh / 2)
+	case .Bars_Shown:
+		post_mouse(st, CG_MOVED, l.w / 2, l.text_h / 2)
+	case .V_Thumb_Drag:
+		drag_thumb(st, code_vbar(app, l^), l.vbar[3] + gc.line_h)
+	case .V_Track_Click:
+		b := code_vbar(app, l^)
+		start, _ := bar_thumb(b)
+		t.before = app.view.top
+		click(st, b.track[0] + b.track[2] / 2, b.track[1] + start / 2)
+	case .Trackpad_H:
+		t.before = app.view.left
+		t.want = fmt.tprint(app.view.top)
+		x, y := l.gutter_w + 10 * gc.cell_w, l.text_y + 3 * gc.line_h
+		post_scroll(st, x, y, 0, true, -i32(10 * f64(gc.cell_w) / st.scale + 0.5))
+	case .H_Thumb_Drag:
+		drag_thumb(st, code_hbar(app, l^), l.hbar[2] + gc.cell_w)
+	case .Wheel_H:
+		// A sideways wheel; Shift with a vertical wheel arrives the same way (macOS
+		// converts it).
+		t.before = app.view.left
+		post_scroll(st, l.gutter_w + 10 * gc.cell_w, l.text_y + 3 * gc.line_h, 0, false, 2)
+	case .Key_Returns:
+		perf.post_key_event("j", "j", 38, {}, true, perf.now(), perf.window_number(st.window))
+		perf.post_key_event("j", "j", 38, {}, false, perf.now(), perf.window_number(st.window))
+	case .Tree_Thumb_Drag:
+		t.want = fmt.tprintf("%d/%d", app.view.top, app.view.left)
+		b := tree_vbar(app, l^)
+		start, length := bar_thumb(b)
+		post_mouse(st, CG_MOVED, b.track[0] + b.track[2] / 2, b.track[1] + start + length / 2)
+		drag_thumb(st, b, b.track[3] + gc.line_h)
+	case .Short_Doc:
+		s := tab_strip(app, gc, l^)
+		for d, k in app.tabs {
+			if d.path == MOUSE_OTHER && k >= s.first && k < s.end {
+				click(st, s.x[k] + s.w[k] / 2, gc.line_h / 2)
+				return true
+			}
+		}
+		return false
 	}
 	return true
+}
+
+// Drags a thumb from its middle by `by` pixels along its bar.
+@(private = "file")
+drag_thumb :: proc(st: ^State, b: Bar, by: int) {
+	start, length := bar_thumb(b)
+	x0, y0 := b.track[0] + start + length / 2, b.track[1] + b.track[3] / 2
+	if b.vertical {
+		x0, y0 = b.track[0] + b.track[2] / 2, b.track[1] + start + length / 2
+	}
+	x1, y1 := x0 + (0 if b.vertical else by), y0 + (by if b.vertical else 0)
+	post_mouse(st, CG_LEFT_DOWN, x0, y0)
+	post_mouse(st, CG_LEFT_DRAGGED, (x0 + x1) / 2, (y0 + y1) / 2)
+	post_mouse(st, CG_LEFT_DRAGGED, x1, y1)
+	post_mouse(st, CG_LEFT_UP, x1, y1)
 }
 
 // The tooltip's background left of its text, or the status bar color when it is not drawn.
@@ -461,6 +533,41 @@ mstest_check :: proc(st: ^State, i: int) {
 		ok = arrived && app.tree_shown && l.side_w > 0 && app.mode == .Normal && st.px_w == int(900 * st.scale) && st.px_w != t.before
 		why = fmt.tprintf("tree shown %v, width %d -> %d px", app.tree_shown, t.before, st.px_w)
 		what = fmt.tprintf("window resized to 900x600 points (%dx%d px): click shows the tree, the code keeps focus", st.px_w, st.px_h)
+	case .Bars_Shown:
+		ok = arrived && l.vbar[2] > 0 && l.hbar[2] > 0 && l.tbar[2] > 0 && l.hbar[0] == l.gutter_w && l.vbar[1] + l.vbar[3] == l.hbar[1]
+		why = fmt.tprintf("vbar %v hbar %v tbar %v", l.vbar, l.hbar, l.tbar)
+		what = "long file, long line, long tree: three scroll bars; the code bars stop at the corner"
+	case .V_Thumb_Drag:
+		ok = arrived && app.view.top == nav.line_count(app.doc) - app.rows && mouse.drag == .None
+		why = fmt.tprintf("top %d, want %d", app.view.top, nav.line_count(app.doc) - app.rows)
+		what = "dragging the vertical thumb to the end shows the last line"
+	case .V_Track_Click:
+		ok = arrived && app.view.top == t.before - (app.rows - 1)
+		why = fmt.tprintf("top %d -> %d", t.before, app.view.top)
+		what = "a click on the track above the thumb goes one page up"
+	case .Trackpad_H:
+		ok = arrived && abs(app.view.left - (t.before + 10)) <= 1 && fmt.tprint(app.view.top) == t.want
+		why = fmt.tprintf("left %d -> %d, top %s -> %d", t.before, app.view.left, t.want, app.view.top)
+		what = "a sideways trackpad swipe of 10 columns (in points) scrolls 10 columns, not lines"
+	case .H_Thumb_Drag:
+		ok = arrived && app.view.left == nav.doc_max_cols(app.doc) - app.cols
+		why = fmt.tprintf("left %d, want %d", app.view.left, nav.doc_max_cols(app.doc) - app.cols)
+		what = "dragging the horizontal thumb to the end shows the end of the long line"
+	case .Wheel_H:
+		ok = arrived && app.view.left < t.before
+		why = fmt.tprintf("left %d -> %d", t.before, app.view.left)
+		what = "a sideways wheel (line units) scrolls back left"
+	case .Key_Returns:
+		ok = app.view.left == 0
+		why = fmt.tprintf("left %d", app.view.left)
+		what = "j moves the cursor and the view goes back to it"
+	case .Tree_Thumb_Drag:
+		ok = arrived && app.tree.scroll == len(app.tree.rows) - app.tree_rows && fmt.tprintf("%d/%d", app.view.top, app.view.left) == t.want
+		why = fmt.tprintf("tree scroll %d, want %d", app.tree.scroll, len(app.tree.rows) - app.tree_rows)
+		what = "dragging the tree's thumb to the end scrolls the tree only"
+	case .Short_Doc:
+		ok = arrived && app.doc != nil && app.doc.path == MOUSE_OTHER && l.vbar[2] == 0 && l.hbar[2] == 0
+		what = "a short file has no code scroll bars"
 	}
 	if !ok && t.deadline > 0 && perf.now() < t.deadline {
 		time.sleep(2 * time.Millisecond)
@@ -488,6 +595,33 @@ mstest_check :: proc(st: ^State, i: int) {
 		ok = c == C_TOOLTIP
 		why = fmt.tprintf("tooltip pixel %v, want %v", c, C_TOOLTIP)
 	}
+	if ok && step == .Bars_Shown {
+		// The thumbs and the corner, in the frame.
+		vb, hb := code_vbar(app, l), code_hbar(app, l)
+		vs, _ := bar_thumb(vb)
+		hs, _ := bar_thumb(hb)
+		cv := pixel(&capture, vb.track[0] + vb.track[2] / 2, vb.track[1] + vs + 2)
+		ch := pixel(&capture, hb.track[0] + hs + 2, hb.track[1] + hb.track[3] / 2)
+		cc := pixel(&capture, l.vbar[0] + 1, l.hbar[1] + 1)
+		ok = cv == C_BAR_THUMB && ch == C_BAR_THUMB && cc == C_BAR_TRACK
+		why = fmt.tprintf("thumbs %v %v, corner %v", cv, ch, cc)
+	}
+	if ok && step == .H_Thumb_Drag {
+		// The line numbers do not move sideways: "201" is still drawn in the gutter.
+		row := 201 - 1 - app.view.top
+		if row >= 0 && row < app.rows {
+			y := l.text_y + row * gc.line_h + gc.line_h / 2
+			lit := false
+			for x in l.code_x ..< l.gutter_w {
+				if c := pixel(&capture, x, y); c != C_BG && c != C_CURLINE {
+					lit = true
+					break
+				}
+			}
+			ok = lit
+			why = "no line number drawn"
+		}
+	}
 	if ok && step == .Drag_Select {
 		x, y := cell_point(st, app.view.top + 6, 2)
 		c := pixel(&capture, x, y - gc.line_h / 3)
@@ -512,6 +646,12 @@ mstest_check :: proc(st: ^State, i: int) {
 		shot = "36-sidebar-hidden-hover.png"
 	case .Sidebar_Show_Resized:
 		shot = "37-sidebar-shown-resized.png"
+	case .Bars_Shown:
+		shot = "40-scrollbars.png"
+	case .H_Thumb_Drag:
+		shot = "41-scrolled-right.png"
+	case .Tree_Thumb_Drag:
+		shot = "42-tree-scrolled.png"
 	}
 	if ok && len(shot) > 0 && len(t.shots) > 0 {
 		save_capture(&capture, fmt.tprintf("%s/%s", t.shots, shot))

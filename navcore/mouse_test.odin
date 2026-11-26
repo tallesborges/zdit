@@ -227,3 +227,70 @@ test_mouse_actions :: proc(t: ^testing.T) {
 	delete(clip)
 	clip = nil
 }
+
+@(test)
+test_horizontal_scroll :: proc(t: ^testing.T) {
+	// Tabs expand to the next stop; a code point is one cell; CRLF adds nothing.
+	d := doc_from_bytes(strings.clone("t.txt"), transmute([]u8)strings.clone("ab\tc\r\nhéllo wörld\r\n\t\tx\n"))
+	defer doc_destroy(d)
+	testing.expect_value(t, doc_max_cols(d), 11) // "héllo wörld"; "\t\tx" is 9
+	testing.expect_value(t, doc_max_cols(d), 11) // cached
+	short := doc_from_bytes(strings.clone("s.txt"), transmute([]u8)strings.clone("abc"))
+	defer doc_destroy(short)
+	testing.expect_value(t, doc_max_cols(short), 3)
+
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, _ := os.make_directory_temp(tmp, "zdit-hscroll-*", context.allocator)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 30 {
+		if i == 10 {
+			strings.write_string(&b, "\tlong:")
+			for _ in 0 ..< 200 {
+				strings.write_byte(&b, 'x')
+			}
+			strings.write_byte(&b, '\n')
+		} else {
+			strings.write_string(&b, "short line\n")
+		}
+	}
+	put(dir, "wide.txt", strings.to_string(b))
+	app: App
+	app_init(&app, dir)
+	defer app_destroy(&app)
+	set_viewport(&app, 10, 40, 10)
+	testing.expect(t, tick_until(&app, proc(a: ^App) -> bool {return a.files_done}))
+	testing.expect(t, open_path(&app, "wide.txt"))
+	app.mode = .Normal
+	testing.expect_value(t, doc_max_cols(app.doc), 4 + 5 + 200)
+	cursor := app.view.cursor
+	scroll_columns(&app, 25)
+	testing.expect_value(t, app.view.left, 25)
+	testing.expect_value(t, app.view.cursor, cursor) // the cursor stays
+	scroll_columns(&app, 10_000)
+	testing.expect_value(t, app.view.left, 209 - 40)
+	scroll_columns(&app, -10_000)
+	testing.expect_value(t, app.view.left, 0)
+	// Keyboard motions bring the view back to the cursor.
+	scroll_columns(&app, 50)
+	handle_event(&app, 'j')
+	testing.expect_value(t, app.view.left, 0)
+	// $ on the long line scrolls right; scrolling may not go back past that point.
+	for _ in 0 ..< 9 {
+		handle_event(&app, 'j')
+	}
+	handle_event(&app, '$')
+	far := app.view.left
+	testing.expect(t, far >= 209 - 40, "$ scrolls to the end")
+	scroll_columns(&app, 5)
+	testing.expect_value(t, app.view.left, far)
+	scroll_columns(&app, -3)
+	testing.expect_value(t, app.view.left, far - 3)
+	// Panels block it.
+	app.mode = .Picker
+	scroll_columns(&app, -3)
+	testing.expect_value(t, app.view.left, far - 3)
+}

@@ -1,0 +1,177 @@
+package main
+
+import nav "../navcore"
+
+// Scroll bars: vertical and horizontal for the code, vertical for the tree. Each is
+// shown only when its content does not fit. The track rects are set by layout (device
+// pixels); the thumb is computed from the live scroll position, so a bar is right even
+// before the next layout. Bars are drawn over the content, on an opaque track.
+
+Bar_Kind :: enum u8 {
+	None,
+	Code_V,
+	Code_H,
+	Tree_V,
+}
+
+Bar :: struct {
+	track:    [4]int, // x, y, w, h; w == 0: hidden
+	vertical: bool,
+	total:    int, // lines, columns, or rows of content
+	visible:  int, // how many fit
+	pos:      int, // first visible one
+}
+
+C_BAR_TRACK :: Color{35, 37, 41, 255}
+C_BAR_THUMB :: Color{68, 72, 81, 255}
+C_BAR_HOVER :: Color{92, 97, 108, 255}
+C_BAR_DRAG :: Color{118, 124, 137, 255}
+
+// Thickness of the code bars, and how far the tree's divider grab area reaches.
+bar_size :: proc(gc: ^Glyph_Cache) -> int {
+	return max(gc.cell_w * 3 / 4, int(7 * gc.scale))
+}
+
+divider_slop :: proc(gc: ^Glyph_Cache) -> int {
+	return max(int(4 * gc.scale), gc.cell_w / 3)
+}
+
+bar_max_pos :: proc(b: Bar) -> int {
+	return max(b.total - b.visible, 0)
+}
+
+// Thumb start (offset in the track) and length, in pixels.
+bar_thumb :: proc(b: Bar) -> (start, length: int) {
+	track := b.track[3] if b.vertical else b.track[2]
+	min_len := min(max(track / 10, 2 * (b.track[2] if b.vertical else b.track[3])), track)
+	length = clamp(track * b.visible / max(b.total, 1), min_len, track)
+	start = (track - length) * clamp(b.pos, 0, bar_max_pos(b)) / max(bar_max_pos(b), 1)
+	return
+}
+
+// The position that puts the thumb's start at `offset` pixels into the track.
+bar_pos_at :: proc(b: Bar, offset: int) -> int {
+	track := b.track[3] if b.vertical else b.track[2]
+	_, length := bar_thumb(b)
+	room := track - length
+	if room <= 0 {
+		return 0
+	}
+	return clamp((offset * bar_max_pos(b) + room / 2) / room, 0, bar_max_pos(b))
+}
+
+// Offset of the point along the bar's axis, from the track start.
+bar_offset :: proc(b: Bar, x, y: int) -> int {
+	return y - b.track[1] if b.vertical else x - b.track[0]
+}
+
+bar_hit :: proc(b: Bar, x, y: int) -> bool {
+	t := b.track
+	return t[2] > 0 && x >= t[0] && y >= t[1] && x < t[0] + t[2] && y < t[1] + t[3]
+}
+
+code_vbar :: proc(app: ^nav.App, l: Layout) -> Bar {
+	if app.doc == nil {
+		return {}
+	}
+	return {track = l.vbar, vertical = true, total = nav.line_count(app.doc), visible = app.rows, pos = app.view.top}
+}
+
+code_hbar :: proc(app: ^nav.App, l: Layout) -> Bar {
+	if app.doc == nil {
+		return {}
+	}
+	return {track = l.hbar, total = nav.doc_max_cols(app.doc), visible = app.cols, pos = app.view.left}
+}
+
+tree_vbar :: proc(app: ^nav.App, l: Layout) -> Bar {
+	return {track = l.tbar, vertical = true, total = len(app.tree.rows), visible = app.tree_rows, pos = app.tree.scroll}
+}
+
+// Sets the scroll position of a bar's content.
+bar_scroll_to :: proc(app: ^nav.App, kind: Bar_Kind, pos: int) {
+	switch kind {
+	case .None:
+	case .Code_V:
+		nav.scroll_view(app, pos - app.view.top)
+	case .Code_H:
+		nav.scroll_columns(app, pos - app.view.left)
+	case .Tree_V:
+		nav.tree_scroll(app, pos - app.tree.scroll)
+	}
+}
+
+// Track rects for the code and tree bars. Called by layout once the text area is known.
+// Returns the code rows that fit above the horizontal bar.
+layout_bars :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, cols: int) -> (rows: int) {
+	bs := bar_size(gc)
+	rows = (l.text_h - l.text_y) / gc.line_h
+	if app.has_files && app.tree_shown && l.side_w > 0 && len(app.tree.rows) > app.tree_rows {
+		w := gc.cell_w * 3 / 4
+		l.tbar = {l.side_w - divider_slop(gc) - w, gc.line_h, w, l.text_h - gc.line_h}
+	}
+	d := app.doc
+	if d == nil || d.binary {
+		return
+	}
+	if nav.doc_max_cols(d) > cols {
+		l.hbar = {l.gutter_w, l.text_h - bs, l.w - l.gutter_w, bs}
+		rows = (l.text_h - l.text_y - bs) / gc.line_h
+	}
+	if nav.line_count(d) > rows {
+		l.vbar = {l.w - bs, l.text_y, bs, l.text_h - l.text_y}
+		if l.hbar[2] > 0 {
+			l.vbar[3] -= bs
+			l.hbar[2] -= bs // the corner belongs to neither bar
+		}
+	}
+	return
+}
+
+@(private = "file")
+push_bar :: proc(r: ^Renderer, b: Bar, kind: Bar_Kind, inset: int) {
+	if b.track[2] == 0 {
+		return
+	}
+	t := b.track
+	push_rect(r, t[0], t[1], t[2], t[3], C_BAR_TRACK)
+	start, length := bar_thumb(b)
+	color := C_BAR_THUMB
+	if mouse.drag_bar == kind {
+		color = C_BAR_DRAG
+	} else if mouse.on_bar == kind {
+		color = C_BAR_HOVER
+	}
+	if b.vertical {
+		push_rect(r, t[0] + inset, t[1] + start, t[2] - 2 * inset, length, color)
+	} else {
+		push_rect(r, t[0] + start, t[1] + inset, length, t[3] - 2 * inset, color)
+	}
+}
+
+build_code_bars :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	inset := max(2, bar_size(&r.gc) / 5)
+	if l.hbar[2] > 0 {
+		// Hide the part of the next line that shows under the bar, line number too.
+		push_rect(r, l.code_x, l.hbar[1], l.gutter_w - l.code_x, l.text_h - l.hbar[1], C_BG)
+	}
+	push_bar(r, code_vbar(app, l), .Code_V, inset)
+	push_bar(r, code_hbar(app, l), .Code_H, inset)
+	if l.vbar[2] > 0 && l.hbar[2] > 0 {
+		push_rect(r, l.vbar[0], l.hbar[1], l.vbar[2], l.hbar[3], C_BAR_TRACK)
+	}
+}
+
+build_tree_bar :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	if l.tbar[2] == 0 {
+		return
+	}
+	// No track in the tree: a thin thumb that widens under the pointer.
+	b := tree_vbar(app, l)
+	start, length := bar_thumb(b)
+	t := b.track
+	active := mouse.drag_bar == .Tree_V || mouse.on_bar == .Tree_V
+	w := t[2] if active else t[2] / 2
+	color := C_BAR_DRAG if mouse.drag_bar == .Tree_V else (C_BAR_HOVER if active else C_BAR_THUMB)
+	push_rect(r, t[0] + t[2] - w, t[1] + start, w, length, color)
+}

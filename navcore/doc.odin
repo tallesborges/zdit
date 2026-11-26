@@ -26,6 +26,7 @@ Document :: struct {
 	// Live refresh (main thread only).
 	stale:       bool, // changed on disk; reload before it is shown again
 	missing:     bool, // deleted on disk; the last version stays on screen
+	max_cols:    int, // widest line in cells plus one; 0 until doc_max_cols (main thread)
 }
 
 View_State :: struct {

@@ -169,6 +169,9 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        resize it. In the code, click moves the cursor, drag selects (as v), double-click
        selects a word, triple-click a line, Shift-click extends; y or Cmd-C copies.
        The button at the left of the status bar shows or hides the tree (as Cmd-B).
+       Scroll bars (code: both axes; tree) show when the content does not fit: drag
+       the thumb, or click the track to move one page. A sideways swipe, sideways
+       wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        Esc hides the search matches; n/N or a new search shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
@@ -237,7 +240,8 @@ Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
               Core Graphics events posted to this process at screen points: tree
               clicks, tabs, scrolling, hover, code click / drag / double-click /
               Shift-click, Cmd-C, sidebar resize, the ignored toggle, and the
-              status bar's sidebar button (tooltip, hide, show after a resize)
+              status bar's sidebar button (tooltip, hide, show after a resize), and
+              the scroll bars (thumb drags, a track click, sideways scrolling)
   --selftest-grep  open the file, search the project for <text> with Ctrl-Shift-F, check
               every match against the files, jump to one, Ctrl-O back, refine the query
   --bench     headless: file list, fuzzy match, tree build, and file load timings

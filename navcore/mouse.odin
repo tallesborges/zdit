@@ -130,3 +130,41 @@ click_word :: proc(d: ^Document, pos: int) -> (lo, hi: int) {
 	}
 	return lo, hi
 }
+
+// Width of the widest line in cells (tabs expanded, one cell per code point, as
+// visual_col counts). Computed once per document version; a reload makes a new document.
+doc_max_cols :: proc(d: ^Document) -> int {
+	if d.max_cols > 0 {
+		return d.max_cols - 1
+	}
+	widest := 0
+	col := 0
+	if !d.binary {
+		for i := 0; i < len(d.text); i += 1 {
+			c := d.text[i]
+			switch {
+			case c == '\n':
+				widest = max(widest, col)
+				col = 0
+			case c == '\t':
+				col += TAB_WIDTH - col % TAB_WIDTH
+			case c == '\r' && i + 1 < len(d.text) && d.text[i + 1] == '\n':
+			case c & 0xC0 != 0x80:
+				col += 1 // the first byte of a code point
+			}
+		}
+	}
+	d.max_cols = max(widest, col) + 1
+	return d.max_cols - 1
+}
+
+// Scrolls the code view by `delta` columns (trackpad, Shift-wheel, scroll bar). The
+// cursor stays where it is; the next key that moves it scrolls it back into view.
+scroll_columns :: proc(app: ^App, delta: int) {
+	if app.doc == nil || app.doc.binary || (app.mode != .Normal && app.mode != .Tree) || delta == 0 {
+		return
+	}
+	v := &app.view
+	limit := max(doc_max_cols(app.doc) - app.cols, v.left, 0) // keyboard scrolling may go further
+	v.left = clamp(v.left + delta, 0, limit)
+}

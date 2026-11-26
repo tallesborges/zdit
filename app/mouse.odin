@@ -12,6 +12,7 @@ Drag :: enum u8 {
 	None,
 	Divider, // resizing the sidebar
 	Code, // selecting text
+	Bar, // moving a scroll bar thumb (drag_bar)
 }
 
 Mouse :: struct {
@@ -20,6 +21,10 @@ Mouse :: struct {
 	on_button:     bool, // over the "ignored" button in the sidebar header
 	on_divider:    bool,
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
+	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
+	drag_bar:      Bar_Kind, // scroll bar being dragged
+	grab:          int, // pointer offset inside the dragged thumb, in pixels
+	scroll_acc_x:  f64, // scrolled columns not applied yet
 	scroll_acc:    f64, // scrolled lines not applied yet (trackpads scroll by pixels)
 	scroll_target: int, // 1: tree, 2: code
 	cursor:        int, // 0: arrow, 1: I-beam, 2: resize; the one last set
@@ -78,7 +83,11 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 		x, y, _ := mouse_pos(st, ev)
 		mouse_dragged(st, x, y)
 	case .LeftMouseUp:
+		if mouse.drag == .Bar {
+			st.dirty = true
+		}
 		mouse.drag = .None
+		mouse.drag_bar = .None
 		x, y, inside := mouse_pos(st, ev)
 		mouse_hover(st, x, y, inside)
 	case .MouseMoved:
@@ -90,12 +99,24 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 		x, y, inside := mouse_pos(st, ev)
 		if inside {
 			dy := f64(ev->scrollingDeltaY())
+			dx := f64(ev->scrollingDeltaX())
 			if !ev->hasPreciseScrollingDeltas() {
-				dy *= 3 // a mouse wheel notch: about one line
+				dy *= 3 // a mouse wheel notch: about one line, or three columns
+				dx *= 3
+				if .Shift in ev->modifierFlags() && dx == 0 {
+					dx, dy = dy, 0 // Shift-wheel scrolls sideways
+				}
 			} else {
 				dy = dy * st.scale / f64(st.r.gc.line_h) // points to lines
+				dx = dx * st.scale / f64(st.r.gc.cell_w) // points to columns
 			}
-			mouse_scroll(st, x, y, -dy)
+			// One axis per event, so a vertical swipe does not drift sideways.
+			if abs(dx) > abs(dy) {
+				dy = 0
+			} else {
+				dx = 0
+			}
+			mouse_scroll(st, x, y, -dy, -dx)
 			mouse_hover(st, x, y, inside)
 		}
 	}
@@ -109,7 +130,7 @@ in_rect :: proc(x, y: int, r: [4]int) -> bool {
 @(private = "file")
 on_divider :: proc(st: ^State, x, y: int) -> bool {
 	l := &st.layout
-	slop := max(int(4 * st.scale), st.r.gc.cell_w / 3)
+	slop := divider_slop(&st.r.gc)
 	return l.side_w > 0 && y < l.text_h && x >= l.side_w - slop && x <= l.side_w + slop / 2
 }
 
@@ -170,6 +191,22 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		nav.close_panel(app)
 		st.dirty = true
 	}
+	if kind, b := bar_at(st, x, y); kind != .None {
+		// On the thumb: drag it. On the track: one page toward the pointer.
+		start, length := bar_thumb(b)
+		off := bar_offset(b, x, y)
+		if off >= start && off < start + length {
+			mouse.grab = off - start
+		} else {
+			page := max(b.visible - 1, 1)
+			bar_scroll_to(app, kind, b.pos + (page if off >= start + length else -page))
+			mouse.grab = -1 // track click: no drag
+		}
+		mouse.drag = .Bar
+		mouse.drag_bar = kind
+		st.dirty = true
+		return
+	}
 	switch {
 	case on_divider(st, x, y):
 		mouse.drag = .Divider
@@ -213,6 +250,13 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 	gc := &st.r.gc
 	switch mouse.drag {
 	case .None:
+	case .Bar:
+		if mouse.grab < 0 {
+			return
+		}
+		b := bar_of(st, mouse.drag_bar)
+		bar_scroll_to(app, mouse.drag_bar, bar_pos_at(b, bar_offset(b, x, y) - mouse.grab))
+		st.dirty = true
 	case .Divider:
 		// Keep room for the code: at least 30 cells.
 		cols := clamp((x - gc.cell_w / 4) / gc.cell_w, 12, max(12, st.px_w / gc.cell_w - 30))
@@ -230,6 +274,11 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 		} else if y >= l.text_y + app.rows * gc.line_h {
 			nav.scroll_view(app, 1)
 		}
+		if x < l.gutter_w && app.view.left > 0 {
+			nav.scroll_columns(app, -1)
+		} else if x >= l.gutter_w + app.cols * gc.cell_w {
+			nav.scroll_columns(app, 1)
+		}
 		yy := clamp(y, l.text_y, l.text_y + max(app.rows - 1, 0) * gc.line_h)
 		nav.code_drag(app, code_pos(st, x, yy))
 		st.dirty = true
@@ -237,7 +286,7 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 }
 
 @(private = "file")
-mouse_scroll :: proc(st: ^State, x, y: int, lines: f64) {
+mouse_scroll :: proc(st: ^State, x, y: int, lines, columns: f64) {
 	app := &st.app
 	l := &st.layout
 	if panel_open(app) {
@@ -250,6 +299,15 @@ mouse_scroll :: proc(st: ^State, x, y: int, lines: f64) {
 	if target != mouse.scroll_target {
 		mouse.scroll_target = target
 		mouse.scroll_acc = 0
+		mouse.scroll_acc_x = 0
+	}
+	if target == 2 && columns != 0 && y >= l.text_y {
+		mouse.scroll_acc_x += columns
+		if n := int(mouse.scroll_acc_x); n != 0 {
+			mouse.scroll_acc_x -= f64(n)
+			nav.scroll_columns(app, n)
+			st.dirty = true
+		}
 	}
 	mouse.scroll_acc += lines
 	n := int(mouse.scroll_acc) // toward zero
@@ -281,6 +339,17 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	if bx, by, bw, bh := sidebar_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
 		sidebar = in_rect(x, y, {bx, by, bw, bh})
 	}
+	bar := Bar_Kind.None
+	if inside && mouse.drag == .None {
+		bar, _ = bar_at(st, x, y)
+	}
+	if bar != .None {
+		row = -1
+	}
+	if bar != mouse.on_bar {
+		mouse.on_bar = bar
+		st.dirty = true
+	}
 	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar {
 		mouse.tree_row = row + 1
 		mouse.on_button = button
@@ -294,6 +363,8 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		cursor = 2
 	case mouse.drag == .Code:
 		cursor = 1
+	case bar != .None || mouse.drag == .Bar:
+		cursor = 0
 	case inside && app.doc != nil && !panel_open(app) && x >= l.gutter_w && y >= l.text_y && y < l.text_h:
 		cursor = 1
 	}
@@ -308,4 +379,29 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 			NS.Cursor.arrowCursor()->set()
 		}
 	}
+}
+
+// The scroll bar under a point (code bars first, then the tree's).
+@(private = "file")
+bar_at :: proc(st: ^State, x, y: int) -> (Bar_Kind, Bar) {
+	for kind in ([]Bar_Kind{.Code_V, .Code_H, .Tree_V}) {
+		if b := bar_of(st, kind); bar_hit(b, x, y) {
+			return kind, b
+		}
+	}
+	return .None, {}
+}
+
+@(private = "file")
+bar_of :: proc(st: ^State, kind: Bar_Kind) -> Bar {
+	switch kind {
+	case .Code_V:
+		return code_vbar(&st.app, st.layout)
+	case .Code_H:
+		return code_hbar(&st.app, st.layout)
+	case .Tree_V:
+		return tree_vbar(&st.app, st.layout)
+	case .None:
+	}
+	return {}
 }

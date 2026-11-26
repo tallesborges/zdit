@@ -221,6 +221,9 @@ Layout :: struct {
 	text_h:    int,
 	text_y:    int, // y where code lines start: below the tab strip, when it is shown
 	panel:     [4]int, // picker panel x, y, w, h
+	vbar:      [4]int, // scroll bar tracks (scrollbar.odin); width 0 when hidden
+	hbar:      [4]int,
+	tbar:      [4]int, // the tree's
 }
 
 layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
@@ -252,7 +255,7 @@ layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
 	pw := min(w - 2 * gc.cell_w, 110 * gc.cell_w)
 	prows := clamp(int(f64(h) * 0.7) / gc.line_h - 2, 1, 20)
 	l.panel = {(w - pw) / 2, gc.line_h * 2, pw, (prows + 2) * gc.line_h}
-	nav.set_viewport(app, (l.text_h - l.text_y) / gc.line_h, cols, prows)
+	nav.set_viewport(app, layout_bars(app, gc, &l, cols), cols, prows)
 	return l
 }
 
@@ -263,6 +266,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	if app.doc != nil {
 		build_document(r, app, l)
+		build_code_bars(r, app, l)
 	} else if app.has_files {
 		x := l.code_x + 2 * gc.cell_w
 		if app.snap != nil && len(app.snap.paths) == 0 {
@@ -752,14 +756,7 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		push_clipped(r, n.name, x + g.name_x, y, color, cells)
 	}
-	// Scroll position, when the rows do not fit.
-	if len(t.rows) > app.tree_rows && app.tree_rows > 0 {
-		track := l.text_h - lh
-		th := max(lh / 2, track * app.tree_rows / len(t.rows))
-		ty := lh + (track - th) * t.scroll / max(len(t.rows) - app.tree_rows, 1)
-		tw := max(3, cw / 5)
-		push_rect(r, inner - tw - bw, ty, tw, th, Color{72, 76, 86, 255})
-	}
+	build_tree_bar(r, app, l)
 }
 
 // Project-wide search panel: query line, then one row per match:
