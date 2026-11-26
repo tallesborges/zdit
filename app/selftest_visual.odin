@@ -13,7 +13,7 @@ import "../perf"
 
 // --selftest-visual: writes a sample file into an empty folder, opens it, and drives
 // v / V selection, y and Cmd-C with key events posted to the app's own queue (they go
-// through handle_key like typed keys). Copies go to a private named pasteboard
+// through handle_key like typed keys), then / search, Esc to hide its matches, and n. Copies go to a private named pasteboard
 // (ZDIT_PASTEBOARD), and the test checks that the system clipboard did not change.
 // Each step checks the state, the copied text, and the selection pixels in a frame.
 
@@ -34,6 +34,10 @@ V_Check :: enum {
 	Refresh_Kept, // V j, then an external write adds two lines above
 	Refresh_Copied, // y
 	Esc_Cancel, // v l Esc, then Cmd-C copies nothing
+	Search_Shown, // / added Enter: every match drawn
+	Search_Hidden, // Esc: no match drawn; cursor, scroll, and search kept
+	Search_Resumed, // n: the next match, all drawn again
+	Search_Visual_Esc, // v l Esc: Esc ends the selection first, the matches stay
 	Switch_Cancel, // v, Ctrl-P notes Enter: another file ends the selection
 }
 
@@ -58,6 +62,7 @@ Visual_Test :: struct {
 	worker:        ^thread.Thread,
 	general_count: int, // system clipboard changeCount at start
 	pb_count:      int, // private pasteboard changeCount before the current step
+	search_view:   nav.View_State, // the view when the search matches were shown
 	t0:            f64,
 }
 
@@ -150,6 +155,12 @@ vtest_start :: proc(st: ^State) {
 	s.retry = true
 	add(t, .Refresh_Copied, "", y)
 	add(t, .Esc_Cancel, "", v, l, esc, cmd_c)
+	s = add(t, .Search_Shown, "23-search-shown.png", g, g, vkey("/", 44))
+	add_chars(s, "added")
+	append(&s.keys, enter)
+	add(t, .Search_Hidden, "24-search-hidden.png", esc)
+	add(t, .Search_Resumed, "", vkey("n", 45))
+	add(t, .Search_Visual_Esc, "", v, l, esc)
 	s = add(t, .Switch_Cancel, "", v, ctrl_p)
 	add_chars(s, "notes")
 	append(&s.keys, enter)
@@ -239,6 +250,49 @@ rect_has :: proc(px: []u8, w, h, x, y, rw, rh: int, want: Color) -> bool {
 	return false
 }
 
+// Checks the search match pixels in the code area: with `want`, every visible cell of
+// every match of the last search (but the cursor's) has the match color; without, no
+// cell in the code area has it.
+@(private = "file")
+matches_drawn :: proc(st: ^State, c: ^Capture, l: Layout, want: bool) -> (ok: bool, why: string) {
+	app := &st.app
+	d := app.doc
+	px := c.buffer->contentsAsSlice([]u8)[:c.w * c.h * 4]
+	gc := &st.r.gc
+	if !want {
+		if rect_has(px, c.w, c.h, l.gutter_w, l.text_y, l.w - l.gutter_w, l.text_h - l.text_y, C_MATCH) {
+			return false, "a match is drawn in the code"
+		}
+		return true, "no match drawn"
+	}
+	pat := app.last_search
+	text := string(d.text)
+	cells := 0
+	for off := 0; len(pat) > 0; {
+		i := strings.index(text[off:], pat)
+		if i < 0 {
+			break
+		}
+		for b := off + i; b < off + i + len(pat); b = nav.next_cp(d.text, b) {
+			line := nav.line_of(d, b)
+			if line < app.view.top || line >= app.view.top + app.rows || b == app.view.cursor {
+				continue
+			}
+			x := l.gutter_w + (nav.visual_col(d, b) - app.view.left) * gc.cell_w
+			y := l.text_y + (line - app.view.top) * gc.line_h
+			if !rect_has(px, c.w, c.h, x, y, gc.cell_w, gc.line_h, C_MATCH) {
+				return false, fmt.tprintf("byte %d (line %d) of a match is not drawn", b, line + 1)
+			}
+			cells += 1
+		}
+		off += i + len(pat)
+	}
+	if cells == 0 {
+		return false, "no match cell on screen"
+	}
+	return true, fmt.tprintf("%d match cells drawn", cells)
+}
+
 @(private = "file")
 any_selection_pixels :: proc(c: ^Capture) -> bool {
 	px := c.buffer->contentsAsSlice([]u8)[:c.w * c.h * 4]
@@ -316,6 +370,23 @@ vtest_check :: proc(st: ^State, i: int) {
 		unchanged := clipboard_change_count(false) == t.pb_count
 		ok = unchanged && vk == .None && !any_selection_pixels(&capture) && strings.has_prefix(app.message, "nothing selected")
 		what = "v l Esc cancels; Cmd-C then copies nothing (pasteboard unchanged)"
+	case .Search_Shown:
+		ok, why = matches_drawn(st, &capture, l, true)
+		ok = ok && app.mode == .Normal && app.last_search == "added" && !app.search_word && strings.has_prefix(doc_text[app.view.cursor:], "added 1")
+		t.search_view = app.view
+		what = fmt.tprintf("gg / added Enter: the cursor on the first match, all matches drawn (%s)", why)
+	case .Search_Hidden:
+		ok, why = matches_drawn(st, &capture, l, false)
+		ok = ok && app.mode == .Normal && app.view == t.search_view && app.last_search == "added" && !app.search_word
+		what = "Esc hides the matches; cursor, scroll, and the search stay"
+	case .Search_Resumed:
+		ok, why = matches_drawn(st, &capture, l, true)
+		ok = ok && strings.has_prefix(doc_text[app.view.cursor:], "added 2") && app.message == "/added"
+		what = fmt.tprintf("n goes to the next match and draws the matches again (%s)", why)
+	case .Search_Visual_Esc:
+		ok, why = matches_drawn(st, &capture, l, true)
+		ok = ok && vk == .None && !any_selection_pixels(&capture)
+		what = fmt.tprintf("v l Esc: Esc ends the selection, the matches stay drawn (%s)", why)
 	case .Switch_Cancel:
 		ok = app.doc != nil && app.doc.path == VISUAL_OTHER && vk == .None && !any_selection_pixels(&capture)
 		what = "v, then Ctrl-P to another file: the selection ends"

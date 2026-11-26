@@ -167,6 +167,7 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        resize it. In the code, click moves the cursor, drag selects (as v), double-click
        selects a word, triple-click a line, Shift-click extends; y or Cmd-C copies.
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
+       Esc hides the search matches; n/N or a new search shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
        copies it to the clipboard; Esc cancels.
 Search: Ctrl-Shift-F finds literal, case-sensitive text in all files (ripgrep, honors
@@ -220,7 +221,8 @@ Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
               and check that the view refreshes
   --selftest-visual  write a sample file into an empty folder, then select with v / V,
               copy with y and Cmd-C to a private pasteboard, change the file from a
-              shell while selecting, and check text, pixels, and the system clipboard
+              shell while selecting, search with / and hide the matches with Esc, and
+              check text, pixels, and the system clipboard
   --selftest-keys  write sample files into an empty folder and drive Ctrl-O / Ctrl-I /
               Tab, * and #, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and Cmd-W on each
               panel through the key handler; the last Cmd-W must quit

@@ -82,6 +82,7 @@ App :: struct {
 	search_input: [dynamic]u8,
 	last_search:  string,
 	search_word:  bool, // last_search came from * or #: match whole words only
+	search_hidden: bool, // Esc hid the match highlights; n, N, and a new search show them
 	msg_buf:      [256]u8,
 	message:      string,
 	rows:         int, // visible text rows, set by the UI
@@ -299,7 +300,11 @@ normal_event :: proc(app: ^App, ev: Event) {
 			normal_event(app, 'k')
 		case .Down:
 			normal_event(app, 'j')
-		case .Ctrl_N, .Escape, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Next_Tab, .Prev_Tab:
+		case .Escape:
+			// Visual mode and panels handled Esc before this; here it only hides the
+			// highlights. The search, its whole-word mode, and the cursor stay.
+			app.search_hidden = len(app.last_search) > 0
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Next_Tab, .Prev_Tab:
 		}
 	case rune:
 		if e == '/' && pending_g {
@@ -600,6 +605,7 @@ search_next :: proc(app: ^App, forward: bool) {
 		set_message(app, "no previous search")
 		return
 	}
+	app.search_hidden = false
 	if app.doc == nil || app.doc.binary {
 		return
 	}
@@ -615,6 +621,15 @@ search_next :: proc(app: ^App, forward: bool) {
 	} else {
 		set_message(app, "/%s%s", app.last_search, " (whole word)" if app.search_word else "")
 	}
+}
+
+// The text whose matches the reader marks, and whether only whole words count; "" when
+// there is no search or Esc hid it.
+search_highlight :: proc(app: ^App) -> (pat: string, whole_word: bool) {
+	if app.search_hidden {
+		return "", false
+	}
+	return app.last_search, app.search_word
 }
 
 // Finds `pat` after (or before) `from`, wrapping around the end of the text.

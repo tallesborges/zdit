@@ -344,6 +344,7 @@ grep_open_hit :: proc(app: ^App) {
 	delete(app.last_search)
 	app.last_search = strings.clone(string(g.query[:]))
 	app.search_word = false
+	app.search_hidden = false
 	set_message(app, "%s:%d", h.path, h.line)
 }
 

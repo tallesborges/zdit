@@ -340,7 +340,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	cur_line := nav.line_of(d, v.cursor)
 	last := min(v.top + app.rows + 1, nav.line_count(d))
 	text := d.text
-	pat := app.last_search
+	pat, whole_word := nav.search_highlight(app) // "" after Esc hid the matches
 	spans := nav.doc_spans(d) // nil until the background highlighter is done: plain text
 	mark_first, mark_last, mark_removed, marked := nav.change_mark_for(app, d)
 	sel_lo, sel_hi, has_sel := nav.visual_range(app) // v / V selection, byte range
@@ -368,7 +368,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				if i < 0 {
 					break
 				}
-				if app.search_word && !nav.is_word_match(text, off + i, len(pat)) {
+				if whole_word && !nav.is_word_match(text, off + i, len(pat)) {
 					off += i + 1 // * / #: whole words only
 					continue
 				}
