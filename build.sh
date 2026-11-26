@@ -3,13 +3,18 @@
 #   (none)    optimized build at build/zdit
 #   debug     debug build at build/zdit
 #   test      run the syntax, navcore, and headless app tests
-#   install   optimized build, then copy to ~/.local/bin/zdit
+#   install   optimized build, then copy it to ~/.local/bin/zdit and the terminal's
+#             resources to ~/.local/share/zdit
 #   observer  ScreenCaptureKit frame observer for tools/measure.py
-#   deps      fetch pinned Tree-sitter sources and build build/libzdit_ts.a
+#   deps      fetch pinned Tree-sitter sources and build build/libzdit_ts.a, and build
+#             the pinned libghostty
 #
 # Needs: odin, clang (Xcode command line tools), git. The first build fetches the pinned
 # Tree-sitter runtime and grammars into third_party/ (see tools/deps.sh). Languages and
 # their pins are listed in syntax/languages.manifest, which also says how to add one.
+# The terminal pane (Cmd-J) links libghostty, built once from a pinned Ghostty commit by
+# tools/ghostty.sh; that also needs mise (for Zig 0.15.2) and Xcode, and says how to
+# fetch the source from a local Ghostty repository instead of GitHub.
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
@@ -82,6 +87,7 @@ LIST
 
 build() {
 	ts_lib
+	tools/ghostty.sh
 	odin build app -out:build/zdit -vet -strict-style "$@"
 }
 
@@ -91,21 +97,28 @@ case "${1:-}" in
 		;;
 	test)
 		ts_lib
+		tools/ghostty.sh
 		odin test syntax -vet -strict-style
 		odin test navcore -vet -strict-style
 		odin test app -vet -strict-style -out:build/app-test
 		;;
 	install)
 		build -o:speed
-		mkdir -p "$HOME/.local/bin"
+		mkdir -p "$HOME/.local/bin" "$HOME/.local/share"
 		cp build/zdit "$HOME/.local/bin/zdit"
-		echo "installed $HOME/.local/bin/zdit"
+		# The terminal finds its resources from the program file: <bin>/../share/zdit.
+		rm -rf "$HOME/.local/share/zdit.new"
+		cp -R build/share/zdit "$HOME/.local/share/zdit.new"
+		rm -rf "$HOME/.local/share/zdit"
+		mv "$HOME/.local/share/zdit.new" "$HOME/.local/share/zdit"
+		echo "installed $HOME/.local/bin/zdit and $HOME/.local/share/zdit"
 		;;
 	observer)
 		swiftc -O tools/frame_observer.swift -o build/frame-observer
 		;;
 	deps)
 		ts_lib
+		tools/ghostty.sh
 		;;
 	"")
 		build -o:speed

@@ -109,7 +109,8 @@ Key_Action :: enum u8 {
 	Changed_File_Next,
 	Changed_File_Prev,
 	Inline_Diff,
-	// Global shortcuts (Cmd and Ctrl-Shift): global_event, or the app for the last four.
+	// Global shortcuts (Cmd, Ctrl-Shift, and Ctrl-`): global_event, or the app for the
+	// last six.
 	Files_Toggle,
 	Tree_Toggle,
 	Changes_Open,
@@ -122,6 +123,8 @@ Key_Action :: enum u8 {
 	Quit,
 	Copy,
 	New_Window,
+	Terminal_Toggle,
+	Terminal_Focus,
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -144,37 +147,40 @@ Key_Group :: enum u8 {
 	Git,
 	Files,
 	Tabs,
+	Terminal,
 	Lists,
 	Help,
 }
 
 KEY_GROUP_NAMES := [Key_Group]string {
-	.Unset   = "",
-	.Move    = "Move",
-	.Jump    = "Jump",
-	.Search  = "Search",
-	.Select  = "Select & copy",
-	.Symbols = "Symbols & references",
-	.Git     = "Git review",
-	.Files   = "Files & tree",
-	.Tabs    = "Tabs & windows",
-	.Lists   = "Lists & input",
-	.Help    = "Help",
+	.Unset    = "",
+	.Move     = "Move",
+	.Jump     = "Jump",
+	.Search   = "Search",
+	.Select   = "Select & copy",
+	.Symbols  = "Symbols & references",
+	.Git      = "Git review",
+	.Files    = "Files & tree",
+	.Tabs     = "Tabs & windows",
+	.Terminal = "Terminal",
+	.Lists    = "Lists & input",
+	.Help     = "Help",
 }
 
 // More words Cmd-/ finds a group by.
 KEY_GROUP_ALSO := [Key_Group]string {
-	.Unset   = "",
-	.Move    = "motion cursor scroll page rows navigate",
-	.Jump    = "go to places history line function section",
-	.Search  = "find filter match",
-	.Select  = "selection visual yank clipboard",
-	.Symbols = "declaration definition outline uses names",
-	.Git     = "changes diff hunk",
-	.Files   = "folder sidebar explorer open",
-	.Tabs    = "buffer window close quit",
-	.Lists   = "list input open close type filter preview",
-	.Help    = "keys keybindings shortcuts which-key",
+	.Unset    = "",
+	.Move     = "motion cursor scroll page rows navigate",
+	.Jump     = "go to places history line function section",
+	.Search   = "find filter match",
+	.Select   = "selection visual yank clipboard",
+	.Symbols  = "declaration definition outline uses names",
+	.Git      = "changes diff hunk",
+	.Files    = "folder sidebar explorer open",
+	.Tabs     = "buffer window close quit",
+	.Terminal = "shell console panel dock",
+	.Lists    = "list input open close type filter preview",
+	.Help     = "keys keybindings shortcuts which-key",
 }
 
 Binding :: struct {
@@ -357,6 +363,8 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
 	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit, group = .Tabs},
+	{keys = {"Cmd-J"}, does = "show or hide the terminal (the shell stays)", ctx = EVERYWHERE, act = .Terminal_Toggle, also = "bottom dock Zed", group = .Terminal},
+	{keys = {"Ctrl-`"}, does = "keyboard to the terminal, or back to the code", ctx = EVERYWHERE, act = .Terminal_Focus, also = "focus toggle Zed", group = .Terminal},
 }
 
 // A key typed before another: g, z, d, [, ], Space.
@@ -468,9 +476,9 @@ chord_action :: proc(ctx: Key_Context, p: Key_Prefix, r: rune) -> Key_Action {
 	return .None
 }
 
-// Whether `spec` is a global shortcut: Cmd, or Ctrl with Shift.
+// Whether `spec` is a global shortcut: Cmd, Ctrl with Shift, or Ctrl-` (the terminal).
 is_global_spec :: proc(spec: string) -> bool {
-	return strings.has_prefix(spec, "Cmd-") || strings.has_prefix(spec, "Ctrl-Shift-")
+	return strings.has_prefix(spec, "Cmd-") || strings.has_prefix(spec, "Ctrl-Shift-") || spec == "Ctrl-`"
 }
 
 // The global shortcut `spec` ("Cmd-Shift-R"), or .None. Global shortcuts work in every
@@ -493,7 +501,7 @@ global_action :: proc(spec: string) -> Key_Action {
 }
 
 // The event a global action sends to handle_event; ok is false for the actions the app
-// runs itself (Close, Quit, Copy, New_Window).
+// runs itself (Close, Quit, Copy, New_Window, Terminal_Toggle, Terminal_Focus).
 global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 	#partial switch act {
 	case .Files_Toggle:

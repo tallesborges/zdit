@@ -1,0 +1,7 @@
+# zdit's settings for its terminal pane. They are read after the user's Ghostty config
+# (~/.config/ghostty/config) and before ~/Library/Application Support/zdit/ghostty, which
+# can change any of them. Format: https://ghostty.org/docs/config
+background-opacity = 1
+background-blur = false
+window-vsync = false
+macos-option-as-alt = true

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Put first in PATH for the Ghostty build only (tools/ghostty.sh). Zig 0.15.2 asks xcrun
+# for the SDK path; this answers with the newest installed macOS 15 Command Line Tools SDK,
+# which that Zig links against. Any other request goes to the real xcrun.
+if [ "$*" = "--sdk macosx --show-sdk-path" ] || [ "$*" = "--show-sdk-path" ]; then
+	sdk=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX15.*.sdk 2>/dev/null | sort -t. -k2 -n | tail -n 1)
+	if [ -n "$sdk" ]; then
+		printf '%s\n' "$sdk"
+		exit 0
+	fi
+fi
+exec /usr/bin/xcrun "$@"

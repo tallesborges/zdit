@@ -47,6 +47,8 @@ State :: struct {
 	// Starts another process with this argv (argv[0]: the program file); "" on
 	// success, else the reason. nil: spawn_window. Tests record the argv instead.
 	spawn:     proc(argv: []string) -> string,
+	term:      Terminal, // the terminal pane (terminal.odin)
+	unfocused: bool, // the window was shown without taking focus (timings, self-tests)
 }
 
 Options :: struct {
@@ -363,6 +365,18 @@ Window: Cmd-Shift-N opens a new window on the same folder with the file shown he
        zdit process started from this program file; this window, its tabs, and its
        history stay as they are. While a list previews a place, the new window opens
        that place and the list here stays open. A held-down key opens one window.
+Terminal: Cmd-J shows a shell in a panel under the code, as wide as the window, and
+       gives it the keyboard; Cmd-J again hides the panel. The shell (the login shell,
+       in the folder) starts the first time and keeps running, with its jobs, while the
+       panel is hidden. Ctrl-` + "`" + ` moves the keyboard to the terminal and back to the code
+       (with the panel hidden: shows it). A click picks the pane; drag the line above
+       the panel to resize it. In the terminal, keys go to the shell (Cmd-C copies its
+       selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
+       panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P, Cmd-R,
+       Cmd-T, Cmd-Shift-F, Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the
+       code and open their view there. When the shell exits, the panel closes and the
+       next Cmd-J starts a new shell. Settings: the Ghostty config, then
+       ~/Library/Application Support/zdit/ghostty (or $ZDIT_GHOSTTY_CONFIG).
 
   --line N[:COL]  with a file: put the cursor on line N (screen column COL), centered
               unless --top is given
@@ -404,7 +418,7 @@ Window: Cmd-Shift-N opens a new window on the same folder with the file shown he
               every match against the files, jump to one, Ctrl-O back, refine the query
   --bench     headless: file list, fuzzy match, tree build, project symbol index, and
               file load timings
-Env: ZDIT_FONT_SIZE (points).`)
+Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file).`)
 }
 
 run :: proc(opt: Options, t_main: f64) -> int {
@@ -513,7 +527,19 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	st.window->center()
 	st.window->setReleasedWhenClosed(false)
 	msgSend(nil, st.window, "setAnimationBehavior:", NS.Integer(2)) // NSWindowAnimationBehaviorNone
-	st.view = st.window->contentView()
+	// The content view frames the navigator's view and, after Cmd-J, the terminal's.
+	the_state = st
+	st.term.dir = root
+	st.term.notify = proc() {
+		perf.post_app_event(TERMINAL_WAKE_EVENT)
+	}
+	defer terminal_destroy(&st.term)
+	content := container_view_new(msgSend(NS.Rect, st.window->contentView(), "frame"))
+	content->setWantsLayer(true)
+	st.window->setContentView(content)
+	set_layer_color(content, C_BG)
+	st.view = NS.View.alloc()->initWithFrame(content->bounds())
+	content->addSubview(st.view)
 	mouse_init(st)
 	chrome_init(st)
 
@@ -541,6 +567,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	app->finishLaunching()
 	if measure || len(shot) > 0 || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse {
 		perf.show_without_focus(st.window)
+		st.unfocused = true
 	} else {
 		st.window->makeKeyAndOrderFront(nil)
 		app->activateIgnoringOtherApps(true)
@@ -619,6 +646,14 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		for ev != nil {
 			if ev->type() == .KeyDown {
 				handle_key(st, ev)
+			} else if ev->type() == .KeyUp {
+				terminal_key_up(&st.term, ev)
+				app->sendEvent(ev)
+			} else if ev->type() == .FlagsChanged {
+				terminal_flags(&st.term, ev, st.term.keys)
+				app->sendEvent(ev)
+			} else if ev->type() == .ApplicationDefined && ev->subtype() == TERMINAL_WAKE_EVENT {
+				terminal_tick(&st.term)
 			} else if ev->type() == .ApplicationDefined && ev->subtype() == SELFTEST_EVENT && st.test != nil {
 				selftest_check(st, int(ev->data1()))
 			} else if ev->type() == .ApplicationDefined && ev->subtype() == VISUAL_TEST_EVENT && st.vtest != nil {
@@ -630,12 +665,15 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			} else if ev->type() == .ApplicationDefined && ev->subtype() == MOUSE_TEST_EVENT && st.mstest != nil {
 				mstest_check(st, int(ev->data1()))
 			} else {
-				mouse_event(st, ev)
+				if !terminal_mouse_event(st, ev) {
+					mouse_event(st, ev)
+				}
 				app->sendEvent(ev)
 			}
 			ev = app->nextEventMatchingMask(NS.EventMaskAny, NS.Date.distantPast(), NS.DefaultRunLoopMode, true)
 		}
 		chrome_tick(st)
+		terminal_loop(st)
 		app->updateWindows()
 		if !msgSend(NS.BOOL, st.window, "isVisible") {
 			break
@@ -715,16 +753,18 @@ update_size :: proc(st: ^State) -> bool {
 	return changed
 }
 
-// The table's name for a Cmd or Ctrl-Shift key ("Cmd-Shift-R", "Cmd-/"), or "" for
-// other keys. With Shift or Option the key is named by its key code (US positions):
-// they change the character. Without them the character is used, as the user's layout
-// types it (charactersIgnoringModifiers).
+// The table's name for a Cmd or Ctrl-Shift key ("Cmd-Shift-R", "Cmd-/") or Ctrl-`, or
+// "" for other keys. With Shift or Option the key is named by its key code (US
+// positions): they change the character. Without them the character is used, as the
+// user's layout types it (charactersIgnoringModifiers). Ctrl-` is the key left of 1,
+// named by its key code too (` is a dead key on some layouts).
 global_spec :: proc(cmd, ctrl, option, shift: bool, code: u16, chars: string, buf: []u8) -> string {
-	if !cmd && !(ctrl && shift) {
+	grave := ctrl && !cmd && !option && !shift && code == KEY_GRAVE
+	if !cmd && !(ctrl && shift) && !grave {
 		return ""
 	}
 	name := chars
-	if shift || option {
+	if shift || option || grave {
 		name = us_key_name(code)
 	}
 	if len(name) == 0 {
@@ -776,10 +816,29 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		if !repeat {
 			new_window(st)
 		}
+	case .Terminal_Toggle:
+		if !repeat {
+			terminal_show(st, !st.term.shown)
+		}
+	case .Terminal_Focus:
+		if !repeat {
+			if !st.term.shown {
+				terminal_show(st, true)
+			} else {
+				terminal_keys(st, !st.term.keys)
+			}
+		}
 	}
 }
 
 handle_key :: proc(st: ^State, ev: ^NS.Event) {
+	if !key_owner_take(&st.term, ev->keyCode(), ev->isARepeat()) {
+		return
+	}
+	if st.term.keys {
+		terminal_key_down(st, ev)
+		return
+	}
 	flags := ev->modifierFlags()
 	if .Command in flags {
 		st.dirty = true
@@ -827,7 +886,12 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				run_global(st, act, ev->isARepeat())
 			}
 		} else if .Control in flags {
-			switch ev->charactersIgnoringModifiers()->odinString() {
+			buf: [48]u8
+			chars := ev->charactersIgnoringModifiers()->odinString()
+			if act := nav.global_action(global_spec(false, true, .Option in flags, false, ev->keyCode(), chars, buf[:])); act != .None {
+				run_global(st, act, ev->isARepeat()) // Ctrl-`
+			}
+			switch chars {
 			case "o":
 				nav.handle_event(app, nav.Key.Ctrl_O)
 			case "d":

@@ -384,6 +384,11 @@ mouse_scroll :: proc(st: ^State, x, y: int, lines, columns: f64) {
 	st.dirty = true
 }
 
+// The pointer left the navigator's view for the terminal (terminal.odin): no hover.
+mouse_leave :: proc(st: ^State) {
+	mouse_hover(st, -1, -1, false)
+}
+
 @(private = "file")
 mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	app := &st.app
