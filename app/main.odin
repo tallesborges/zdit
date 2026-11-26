@@ -232,6 +232,8 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        ends (top-level declarations; Markdown headings), from the Cmd-R symbols.
        Hunk, function, and section moves are jumps (Ctrl-O). ]b [b next / previous
        tab, ]B [B last / first tab (tab order, not jumps).
+       Outline aliases: gs, gO, Space s, Cmd-Shift-O as Cmd-R; gS, Space S, Cmd-T as
+       Cmd-Shift-R.
 Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E show the
        file in the tree (from the tree: back to the code), Cmd-W closes the open panel
        (picker, search, changes, / input), else the active tab. g / also opens project
@@ -593,6 +595,8 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				nav.handle_event(&st.app, nav.Key.Reveal)
 			case 15: // R
 				nav.handle_event(&st.app, nav.Key.Project_Symbols)
+			case 31: // O: the outline (Zed: outline::Toggle)
+				nav.handle_event(&st.app, nav.Key.Symbols)
 			case 33: // [ (Cmd-{)
 				nav.handle_event(&st.app, nav.Key.Prev_Tab)
 			case 30: // ] (Cmd-})
@@ -615,6 +619,8 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 			nav.handle_event(&st.app, nav.Key.Files)
 		case "r":
 			nav.handle_event(&st.app, nav.Key.Symbols)
+		case "t":
+			nav.handle_event(&st.app, nav.Key.Project_Symbols) // Zed: project symbols
 		case "b":
 			nav.handle_event(&st.app, nav.Key.Toggle_Tree)
 			st.dirty = true

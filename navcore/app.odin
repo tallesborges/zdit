@@ -373,6 +373,14 @@ normal_event :: proc(app: ^App, ev: Event) {
 			reveal_in_tree(app)
 			return
 		}
+		if pending_space && e == 's' {
+			open_symbols(app) // Space s: the outline (Helix)
+			return
+		}
+		if pending_space && e == 'S' {
+			open_project_symbols(app) // Space S: project symbols (Helix)
+			return
+		}
 		if app.doc == nil {
 			return
 		}
@@ -432,9 +440,9 @@ normal_event :: proc(app: ^App, ev: Event) {
 				nav_request(app, .Project_Uses) // gR
 			}
 			return
-		case 's':
+		case 's', 'O':
 			if pending_g {
-				open_symbols(app) // gs: as Cmd-R (Zed Vim mode: outline)
+				open_symbols(app) // gs, gO: as Cmd-R (Zed Vim mode: outline)
 			}
 			return
 		case 'S':
@@ -1028,7 +1036,14 @@ tree_event :: proc(app: ^App, ev: Event) {
 			if pending_space {
 				reveal_in_tree(app)
 			}
-
+		case 's':
+			if pending_space {
+				open_symbols(app) // Space s
+			}
+		case 'S':
+			if pending_space {
+				open_project_symbols(app) // Space S
+			}
 		}
 	}
 }

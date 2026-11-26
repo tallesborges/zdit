@@ -336,7 +336,8 @@ fn main() {
 }
 
 // The [ ] prefix: cancelled by Esc and other keys; not read in pickers or the / input;
-// ]b [b ]B [B follow the tab order; gg and g / still work.
+// ]b [b ]B [B follow the tab order; gO, Space s, Space S open the symbol lists; gg, g /
+// and the other g keys still work.
 @(test)
 test_review_keys :: proc(t: ^testing.T) {
 	e: Env
@@ -388,9 +389,18 @@ test_review_keys :: proc(t: ^testing.T) {
 	handle_event(app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Normal)
 
-	// gg still goes to the top; g / still opens project search.
+	// gO, Space s, Space S: the symbol lists; gg still goes to the top.
 	testing.expect(t, open_path(app, "a.rs"))
 	keys(app, "j")
+	keys(app, "gO")
+	testing.expect_value(t, app.mode, Mode.Symbols)
+	handle_event(app, Key.Escape)
+	keys(app, " s")
+	testing.expect_value(t, app.mode, Mode.Symbols)
+	handle_event(app, Key.Escape)
+	keys(app, " S")
+	testing.expect_value(t, app.mode, Mode.Project_Symbols)
+	handle_event(app, Key.Escape)
 	keys(app, "gg")
 	testing.expect_value(t, line_of(app.doc, app.view.cursor), 0)
 	keys(app, "g/")
