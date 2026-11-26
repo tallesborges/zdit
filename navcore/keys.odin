@@ -5,8 +5,9 @@ import "core:strings"
 import "core:unicode/utf8"
 
 // The Cmd-/ list (also Space ? where Space is a prefix): every key in BINDINGS, the
-// view's own keys first. Typing filters by the keys, what they do, other names, and view
-// names; Space is a letter here. It is drawn over the view and takes the keyboard while
+// view's own keys first, each part under its group headings (Move, Search, ...) in the
+// order of the Space overview. Typing filters by the keys, what they do, other names,
+// group names, and view names; Space is a letter here. It is drawn over the view and takes the keyboard while
 // open; the view keeps its state, so Esc returns to it as it was (its input, selection,
 // and preview). Showing the keys only: Enter does not run them.
 
@@ -15,14 +16,17 @@ Keys_Screen :: struct {
 	ctx:    Key_Context, // the view it was opened from
 	query:  [dynamic]u8,
 	rows:   [dynamic]Key_Row,
-	here:   int, // rows of `ctx`: they come first
-	sel:    int,
+	here:   int, // keys of `ctx` (heading rows not counted)
+	others: int, // keys of other views
+	split:  int, // the first row of the other views' part (len(rows) when none)
+	sel:    int, // never a heading row while there are keys
 	scroll: int,
 }
 
 Key_Row :: struct {
-	binding: i32, // index into BINDINGS
-	here:    bool, // a key of the view the list was opened from
+	binding: i32, // index into BINDINGS; -1 for a group heading
+	group:   Key_Group,
+	here:    bool, // a key (or heading) of the view the list was opened from
 }
 
 keys_open :: proc(app: ^App) {
@@ -64,14 +68,15 @@ key_haystacks: [len(BINDINGS)]string
 keys_haystack :: proc(i: int) -> string {
 	if len(key_haystacks[i]) == 0 {
 		b := &BINDINGS[i]
-		joined := strings.join({binding_keys(b), strings.join(b.keys, " ", context.temp_allocator), b.does, b.also, binding_where(b)}, " ", context.temp_allocator)
+		joined := strings.join({binding_keys(b), strings.join(b.keys, " ", context.temp_allocator), b.does, b.also, KEY_GROUP_NAMES[b.group], KEY_GROUP_ALSO[b.group], binding_where(b)}, " ", context.temp_allocator)
 		key_haystacks[i] = strings.to_lower(joined, runtime.heap_allocator())
 	}
 	return key_haystacks[i]
 }
 
 // Rebuilds the rows for the query: each word of it must appear (any case) in the keys,
-// what they do, their other names, or their views.
+// what they do, their other names, their group, or their views. A heading row starts
+// each group of each part.
 @(private)
 keys_refilter :: proc(app: ^App) {
 	ks := &app.keys
@@ -86,32 +91,73 @@ keys_refilter :: proc(app: ^App) {
 		}
 		return true
 	}
+	ks.here, ks.others = 0, 0
+	part := make([dynamic]int, context.temp_allocator)
 	for pass in 0 ..< 2 {
-		for &b, i in BINDINGS {
-			if (ks.ctx in b.ctx) != (pass == 0) || !matches(i, words) {
-				continue
-			}
-			append(&ks.rows, Key_Row{binding = i32(i), here = pass == 0})
+		here := pass == 0
+		if !here {
+			ks.split = len(ks.rows)
 		}
-		if pass == 0 {
-			ks.here = len(ks.rows)
+		clear(&part)
+		for &b, i in BINDINGS {
+			if (ks.ctx in b.ctx) == here && matches(i, words) {
+				append(&part, i)
+			}
+		}
+		key_sheet_sort(part[:])
+		group := Key_Group.Unset
+		for i in part {
+			if g := BINDINGS[i].group; g != group {
+				group = g
+				append(&ks.rows, Key_Row{binding = -1, group = g, here = here})
+			}
+			append(&ks.rows, Key_Row{binding = i32(i), group = group, here = here})
+		}
+		if here {
+			ks.here = len(part)
+		} else {
+			ks.others = len(part)
 		}
 	}
 	ks.sel = 0
 	ks.scroll = 0
+	keys_move(app, 0)
 }
 
+// Moves the selection by `delta` rows, stepping over heading rows (in the direction of
+// the move; 0 means down). The heading above the selection stays in view when it fits.
 @(private)
 keys_move :: proc(app: ^App, delta: int) {
 	ks := &app.keys
 	if len(ks.rows) == 0 {
 		return
 	}
-	ks.sel = clamp(ks.sel + delta, 0, len(ks.rows) - 1)
-	if ks.sel < ks.scroll {
-		ks.scroll = ks.sel
-	} else if ks.sel >= ks.scroll + app.picker_rows {
-		ks.scroll = ks.sel - app.picker_rows + 1
+	target := clamp(ks.sel + delta, 0, len(ks.rows) - 1)
+	step := -1 if delta < 0 else 1
+	sel := target
+	for sel >= 0 && sel < len(ks.rows) && ks.rows[sel].binding < 0 {
+		sel += step
+	}
+	if sel < 0 || sel >= len(ks.rows) {
+		// Past the first or last key: the nearest key the other way (PgUp near the
+		// top goes to the first key).
+		sel = target
+		for sel >= 0 && sel < len(ks.rows) && ks.rows[sel].binding < 0 {
+			sel -= step
+		}
+		if sel < 0 || sel >= len(ks.rows) {
+			return // only headings: nothing matches
+		}
+	}
+	ks.sel = sel
+	top := sel
+	if top > 0 && ks.rows[top - 1].binding < 0 {
+		top -= 1 // its heading
+	}
+	if top < ks.scroll {
+		ks.scroll = top
+	} else if sel >= ks.scroll + app.picker_rows {
+		ks.scroll = sel - app.picker_rows + 1
 	}
 }
 

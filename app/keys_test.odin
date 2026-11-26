@@ -157,12 +157,24 @@ test_keys_render :: proc(t: ^testing.T) {
 		lo := st.layout.text_h / 3
 		keys := count_color(px, w, gc.cell_w, lo, w - gc.cell_w, st.layout.text_h, C_ACCENT)
 		text := count_color(px, w, gc.cell_w, lo, w - gc.cell_w, st.layout.text_h, C_FG)
+		heads := count_color(px, w, gc.cell_w, lo, w - gc.cell_w, st.layout.text_h, C_GROUP)
 		testing.expectf(t, keys > 500, "hint: %d accent pixels (keys)", keys)
 		testing.expectf(t, text > 500, "hint: %d text pixels", text)
+		testing.expectf(t, heads > 300, "hint: %d heading pixels (groups)", heads)
 		_ = h
 		if len(out) > 0 {
 			testing.expect_value(t, save_capture(&capture, fmt.tprintf("%s/keys-hint-space.png", out)), 0)
 		}
+	}
+	// A narrow window: more rows per column, the same groups.
+	if len(out) > 0 {
+		st.px_w = 1100
+		_, _, _, capture, ok := frame(t, st, device, "hint-narrow", out)
+		if ok {
+			testing.expect_value(t, save_capture(&capture, fmt.tprintf("%s/keys-hint-space-narrow.png", out)), 0)
+			capture.buffer->release()
+		}
+		st.px_w = 2400
 	}
 	// g, then the pause: the keys that follow g.
 	nav.handle_event(app, nav.Key.Escape)
@@ -195,8 +207,51 @@ test_keys_render :: proc(t: ^testing.T) {
 		keys := count_color(px, w, p[0], p[1] + gc.line_h, p[0] + KEYS_KEY_CELLS * gc.cell_w, p[1] + (rows + 1) * gc.line_h, C_ACCENT)
 		keys_sel := count_color(px, w, p[0], p[1] + gc.line_h, p[0] + KEYS_KEY_CELLS * gc.cell_w, p[1] + (rows + 1) * gc.line_h, on_select(C_ACCENT))
 		testing.expectf(t, keys + keys_sel > 200, "keys list: %d accent pixels in the keys column", keys + keys_sel)
+		heads := count_color(px, w, p[0], p[1] + gc.line_h, p[0] + p[2], p[1] + (rows + 1) * gc.line_h, C_GROUP)
+		testing.expectf(t, heads > 100, "keys list: %d heading pixels (groups)", heads)
 		if len(out) > 0 {
 			testing.expect_value(t, save_capture(&capture, fmt.tprintf("%s/keys-list.png", out)), 0)
 		}
+	}
+}
+
+// The hint's columns: a heading never ends a column, a group that goes on repeats its
+// heading at the top of the next one, and too few columns is reported.
+@(test)
+test_sheet_place :: proc(t: ^testing.T) {
+	cells := make([dynamic]Sheet_Cell, context.temp_allocator)
+	G :: []nav.Key_Group{.Move, .Jump, .Search}
+	testing.expect(t, !sheet_place({3, 1, 5}, G, 3, 4, &cells)) // 13 lines in 12 rows
+	testing.expect(t, sheet_place({3, 1, 5}, G, 3, 5, &cells))
+	b := strings.builder_make(context.temp_allocator)
+	for c in cells {
+		if c.heading {
+			fmt.sbprintf(&b, "%d:%d %s%v ", c.col, c.row, "+" if c.cont else "", c.group)
+		} else {
+			fmt.sbprintf(&b, "%d:%d k%d ", c.col, c.row, c.item)
+		}
+	}
+	// Jump moves to column 1 (no room for it and its key at the end of column 0);
+	// Search goes on in column 2 under a repeated heading.
+	testing.expect_value(t, strings.to_string(b), "0:0 Move 0:1 k0 0:2 k1 0:3 k2 1:0 Jump 1:1 k3 1:2 Search 1:3 k4 1:4 k5 2:0 +Search 2:1 k6 2:2 k7 2:3 k8 ")
+	// Any sizes and heights: every heading has its key under it in the same column.
+	sizes := []int{1, 7, 2, 3, 11, 1, 4}
+	groups := []nav.Key_Group{.Move, .Jump, .Search, .Select, .Symbols, .Git, .Files}
+	for per_col in 2 ..= 12 {
+		if !sheet_place(sizes, groups, 99, per_col, &cells) {
+			testing.expectf(t, false, "%d rows: did not fit in 99 columns", per_col)
+			continue
+		}
+		items := 0
+		for c, i in cells {
+			testing.expect(t, c.row < per_col)
+			if c.heading {
+				testing.expectf(t, i + 1 < len(cells) && cells[i + 1].col == c.col && !cells[i + 1].heading, "%d rows: heading %v alone at %d:%d", per_col, c.group, c.col, c.row)
+			} else {
+				testing.expect_value(t, c.item, items)
+				items += 1
+			}
+		}
+		testing.expect_value(t, items, 29)
 	}
 }

@@ -318,9 +318,12 @@ Keys: after g, z, d, [, ], or Space, a pause of half a second shows the keys tha
        follow (a chord typed faster runs at once, with no hint). Space then a pause
        shows every key of the view, global shortcuts too, in the code, the tree, the
        Git sidebar, and the gd / gr / gR lists; the next key works as usual. Esc
-       cancels. Cmd-/ (or Space ? in those views) lists all keys with their views and
-       filters them as you type (Space is a letter there); Esc or Enter goes back to
-       the view as it was. Keys cannot be remapped.
+       cancels. Keys are shown in groups (Move, Jump, Search, Select & copy, Symbols &
+       references, Git review, Files & tree, Tabs & windows, Lists & input, Help).
+       Cmd-/ (or Space ? in those views) lists all keys the same way, this view's
+       first, and filters them as you type: a key, what it does, a group, or a view
+       (Space is a letter there); Esc or Enter goes back to the view as it was. Keys
+       cannot be remapped.
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
 Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).

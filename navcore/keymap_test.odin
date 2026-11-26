@@ -458,7 +458,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		}
 		set_text(&app.keys.query, "e")
 		keys_refilter(app)
-		app.keys.sel = 1
+		keys_move(app, 2) // a key in the middle: Up and Down both move
 	}
 	app.message = ""
 	got := key_context(app)
@@ -746,7 +746,8 @@ test_key_hint :: proc(t: ^testing.T) {
 	for i in rows {
 		append(&got, binding_after(&BINDINGS[i], .G))
 	}
-	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "g d r R s, O S /")
+	// By group: Move (g g), Search (g /), Symbols & references.
+	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "g / d r R s, O S")
 	// The next key is used as usual: g then j moves down, and the hint goes.
 	line := line_of(app.doc, app.view.cursor)
 	keys(&app, 'j')
@@ -802,14 +803,15 @@ test_keys_screen :: proc(t: ^testing.T) {
 	testing.expect(t, app.keys.open)
 	testing.expect_value(t, app.keys.ctx, Key_Context.Files)
 	testing.expect_value(t, key_context(app), Key_Context.Keys)
-	testing.expect(t, app.keys.here > 0 && app.keys.here < len(app.keys.rows))
-	first := &BINDINGS[app.keys.rows[0].binding]
+	testing.expect(t, app.keys.here > 0 && app.keys.others > 0)
+	testing.expect_value(t, app.keys.rows[0].binding, -1) // a group heading
+	first := &BINDINGS[app.keys.rows[app.keys.sel].binding]
 	testing.expect(t, .Files in first.ctx)
 	keys(app, 's', 'p', 'a', 'c', 'e', ' ', 'e')
 	testing.expect_value(t, string(app.keys.query[:]), "space e")
 	found := false
 	for row in app.keys.rows {
-		found |= slice.contains(BINDINGS[row.binding].keys, "Space e")
+		found |= row.binding >= 0 && slice.contains(BINDINGS[row.binding].keys, "Space e")
 	}
 	testing.expect(t, found)
 	handle_event(app, Key.Backspace)
@@ -852,4 +854,192 @@ test_keys_screen :: proc(t: ^testing.T) {
 	keys(app, 'a', ' ', 'b')
 	testing.expect_value(t, string(app.grep.query[:]), "a b")
 	testing.expect_value(t, key_pending(app), Key_Prefix.None)
+}
+
+// ---------------------------------------------------------------- groups
+
+// The bindings of `ctx`, as the Space overview and the Cmd-/ list order them.
+@(private = "file")
+sheet_of :: proc(ctx: Key_Context) -> []int {
+	rows := make([dynamic]int, context.temp_allocator)
+	for &b, i in BINDINGS {
+		if ctx in b.ctx {
+			append(&rows, i)
+		}
+	}
+	key_sheet_sort(rows[:])
+	return rows[:]
+}
+
+// Every key has a group, every group has keys; in each view's sheet the groups come in
+// Key_Group order, each in one run, and keys that do the same thing are side by side.
+@(test)
+test_keymap_groups :: proc(t: ^testing.T) {
+	used: bit_set[Key_Group]
+	for &b, i in BINDINGS {
+		testing.expectf(t, b.group != .Unset, "binding %d (%s): no group", i, b.does)
+		used += {b.group}
+	}
+	for g in Key_Group {
+		if g == .Unset {
+			continue
+		}
+		testing.expectf(t, g in used, "group %v has no keys", g)
+		testing.expectf(t, len(KEY_GROUP_NAMES[g]) > 0 && len(KEY_GROUP_ALSO[g]) > 0, "group %v: no name or words", g)
+	}
+	for ctx in Key_Context {
+		rows := sheet_of(ctx)
+		for k in 1 ..< len(rows) {
+			testing.expectf(t, BINDINGS[rows[k - 1]].group <= BINDINGS[rows[k]].group, "%v: groups out of order", ctx)
+		}
+		for a in 0 ..< len(rows) {
+			for b in a + 1 ..< len(rows) {
+				x, y := &BINDINGS[rows[a]], &BINDINGS[rows[b]]
+				if x.group != y.group || x.does != y.does {
+					continue
+				}
+				for m in a + 1 ..< b {
+					testing.expectf(t, BINDINGS[rows[m]].does == x.does, "%v: %q and its alias are apart", ctx, x.does)
+				}
+			}
+		}
+	}
+	// The reader: what the Space overview shows.
+	b := strings.builder_make(context.temp_allocator)
+	g, n := Key_Group.Unset, 0
+	for i in sheet_of(.Reader) {
+		if BINDINGS[i].group != g {
+			if n > 0 {
+				fmt.sbprintf(&b, "%s %d, ", KEY_GROUP_NAMES[g], n)
+			}
+			g, n = BINDINGS[i].group, 0
+		}
+		n += 1
+	}
+	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 5, Tabs & windows 9, Help 3")
+	// Aliases: g s next to Cmd-R, ] b next to Cmd-Shift-].
+	order := make([dynamic]string, context.temp_allocator)
+	for i in sheet_of(.Reader) {
+		append(&order, binding_keys(&BINDINGS[i]))
+	}
+	at :: proc(order: []string, k: string) -> int {
+		i, _ := slice.linear_search(order, k)
+		return i
+	}
+	testing.expect_value(t, at(order[:], "Cmd-R, Cmd-Shift-O"), at(order[:], "g s, g O, Space s") + 1)
+	testing.expect_value(t, at(order[:], "Cmd-Shift-]"), at(order[:], "] b") + 1)
+	// The tree: its rows first, as in its event code.
+	tree := make([dynamic]string, context.temp_allocator)
+	for i in sheet_of(.Tree)[:6] {
+		append(&tree, BINDINGS[i].does)
+	}
+	testing.expect_value(t, strings.join(tree[:], ", ", context.temp_allocator), "next row, previous row, last row, first row, page down, page up")
+}
+
+// The Cmd-/ list from each view: that view's keys first and then the others, each part
+// in the order of the Space overview, a heading before each group; every key once.
+// From the reader it is the very list Space shows. A group's name finds its keys;
+// headings are never selected.
+@(test)
+test_keys_screen_groups :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, _ := os.make_directory_temp(tmp, "zdit-keys-*", context.allocator)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	app: App
+	viewer(t, &app, dir)
+	defer app_destroy(&app)
+	ks := &app.keys
+	for ctx in Key_Context {
+		ks.ctx = ctx
+		clear(&ks.query)
+		keys_refilter(&app)
+		testing.expectf(t, ks.here + ks.others == len(BINDINGS), "%v: %d + %d keys", ctx, ks.here, ks.others)
+		here := make([dynamic]int, context.temp_allocator)
+		others := make([dynamic]int, context.temp_allocator)
+		heads := make(map[Key_Group]int, 16, context.temp_allocator)
+		group := Key_Group.Unset
+		for row, i in ks.rows {
+			testing.expectf(t, row.here == (i < ks.split), "%v row %d: in the wrong part", ctx, i)
+			if row.binding < 0 {
+				group = row.group
+				heads[row.group] += 1
+				testing.expectf(t, i + 1 < len(ks.rows) && ks.rows[i + 1].binding >= 0, "%v: heading %v without keys", ctx, row.group)
+				continue
+			}
+			testing.expectf(t, BINDINGS[row.binding].group == group, "%v: %s under %v", ctx, BINDINGS[row.binding].does, group)
+			append(&here if row.here else &others, int(row.binding))
+		}
+		for g, n in heads {
+			testing.expectf(t, n <= 2, "%v: %v heading %d times", ctx, g, n) // once per part
+		}
+		testing.expectf(t, slice.equal(here[:], sheet_of(ctx)), "%v: the view's keys differ from its sheet", ctx)
+		rest := make([dynamic]int, context.temp_allocator)
+		for &b, i in BINDINGS {
+			if ctx not_in b.ctx {
+				append(&rest, i)
+			}
+		}
+		key_sheet_sort(rest[:])
+		testing.expectf(t, slice.equal(others[:], rest[:]), "%v: the other views' keys", ctx)
+		testing.expectf(t, ks.rows[ks.sel].binding >= 0, "%v: a heading is selected", ctx)
+	}
+
+	// The Space overview of the reader is the reader part of Cmd-/, in the same order.
+	keys(&app, ' ')
+	hint := make([dynamic]int, context.temp_allocator)
+	key_hint_rows(&app, &hint)
+	testing.expect(t, slice.equal(hint[:], sheet_of(.Reader)))
+	keys(&app, Key.Escape)
+
+	// A group's name and words find its keys, in both parts.
+	keys_open(&app)
+	testing.expect_value(t, ks.ctx, Key_Context.Reader)
+	Group_Query :: struct {
+		q: string,
+		g: Key_Group,
+	}
+	for gq in ([]Group_Query{{"git review", .Git}, {"tabs windows", .Tabs}, {"select & copy", .Select}, {"which-key", .Help}}) {
+		q, g := gq.q, gq.g
+		set_text(&ks.query, q)
+		keys_refilter(&app)
+		n := 0
+		for row in ks.rows {
+			if row.binding >= 0 {
+				testing.expectf(t, row.group == g, "%q found %s (%v)", q, BINDINGS[row.binding].does, row.group)
+				n += 1
+			}
+		}
+		want := 0
+		for &b in BINDINGS {
+			want += 1 if b.group == g else 0
+		}
+		testing.expectf(t, n == want, "%q: %d keys, the group has %d", q, n, want)
+	}
+
+	// Moving steps over headings; Up on the first key stays.
+	clear(&ks.query)
+	keys_refilter(&app)
+	testing.expect_value(t, ks.sel, 1)
+	handle_event(&app, Key.Up)
+	testing.expect_value(t, ks.sel, 1)
+	move_end := 0
+	for row, i in ks.rows {
+		if i > 0 && row.binding < 0 {
+			move_end = i // the second heading
+			break
+		}
+	}
+	for ks.sel < move_end - 1 {
+		handle_event(&app, Key.Down)
+	}
+	handle_event(&app, Key.Down)
+	testing.expect_value(t, ks.sel, move_end + 1) // over the "Jump" heading
+	handle_event(&app, Key.Up)
+	testing.expect_value(t, ks.sel, move_end - 1)
+	testing.expect(t, ks.scroll <= ks.sel)
+	keys_close(&app)
 }

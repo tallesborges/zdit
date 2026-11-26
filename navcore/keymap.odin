@@ -1,6 +1,7 @@
 package navcore
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
@@ -130,6 +131,52 @@ Key_Text :: enum u8 {
 	Letters_And_Space,
 }
 
+// What a key is for. The Space overview, the prefix hints, and the Cmd-/ list show the
+// keys under these headings, in this order; Cmd-/ also finds a key by its group's name
+// and words. A key's group says what it does; its `ctx` says where it works.
+Key_Group :: enum u8 {
+	Unset, // never in the table (a test checks)
+	Move,
+	Jump,
+	Search,
+	Select,
+	Symbols,
+	Git,
+	Files,
+	Tabs,
+	Lists,
+	Help,
+}
+
+KEY_GROUP_NAMES := [Key_Group]string {
+	.Unset   = "",
+	.Move    = "Move",
+	.Jump    = "Jump",
+	.Search  = "Search",
+	.Select  = "Select & copy",
+	.Symbols = "Symbols & references",
+	.Git     = "Git review",
+	.Files   = "Files & tree",
+	.Tabs    = "Tabs & windows",
+	.Lists   = "Lists & input",
+	.Help    = "Help",
+}
+
+// More words Cmd-/ finds a group by.
+KEY_GROUP_ALSO := [Key_Group]string {
+	.Unset   = "",
+	.Move    = "motion cursor scroll page rows navigate",
+	.Jump    = "go to places history line function section",
+	.Search  = "find filter match",
+	.Select  = "selection visual yank clipboard",
+	.Symbols = "declaration definition outline uses names",
+	.Git     = "changes diff hunk",
+	.Files   = "folder sidebar explorer open",
+	.Tabs    = "buffer window close quit",
+	.Lists   = "list input open close type filter preview",
+	.Help    = "keys keybindings shortcuts which-key",
+}
+
 Binding :: struct {
 	keys:  []string, // each as typed: "j", "Down", "g d", "Space e", "Ctrl-O", "Cmd-Shift-R"
 	label: string, // shown instead of the keys when set ("1-9", "type")
@@ -138,174 +185,178 @@ Binding :: struct {
 	act:   Key_Action, // .None: a single key handled by the view
 	text:  Key_Text, // typing into the view's input; `keys` is empty
 	also:  string, // more words to search for (other names, the editor it comes from)
+	group: Key_Group,
 }
 
-// In display order: the Space overview and the Cmd-/ list keep it.
+// In table order within a group (key_sheet): what the Space overview and the Cmd-/
+// list show.
 BINDINGS := [?]Binding {
 	// The code: moving.
-	{keys = {"h", "Left"}, does = "left", ctx = READ},
-	{keys = {"j", "Down"}, does = "down", ctx = READ},
-	{keys = {"k", "Up"}, does = "up", ctx = READ},
-	{keys = {"l", "Right"}, does = "right", ctx = READ},
-	{keys = {"w"}, does = "next word", ctx = READ},
-	{keys = {"b"}, does = "previous word", ctx = READ},
-	{keys = {"0"}, does = "start of the line", ctx = READ},
-	{keys = {"$"}, does = "end of the line", ctx = READ},
-	{keys = {"g g"}, does = "first line (12gg: line 12)", ctx = READ, act = .First_Line},
-	{keys = {"G"}, does = "last line (12G: line 12)", ctx = READ},
-	{keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9"}, label = "1-9", does = "count for the next key (12j)", ctx = READ, also = "repeat number"},
-	{keys = {"Ctrl-D"}, does = "half a page down", ctx = READ},
-	{keys = {"Ctrl-U"}, does = "half a page up", ctx = READ},
-	{keys = {"PgDn"}, does = "page down", ctx = READ},
-	{keys = {"PgUp"}, does = "page up", ctx = READ},
-	{keys = {"z z"}, does = "cursor line to the middle", ctx = READ, act = .Scroll_Middle, also = "center scroll"},
-	{keys = {"z t"}, does = "cursor line to the top", ctx = READ, act = .Scroll_Top, also = "scroll"},
-	{keys = {"z b"}, does = "cursor line to the bottom", ctx = READ, act = .Scroll_Bottom, also = "scroll"},
+	{keys = {"h", "Left"}, does = "left", ctx = READ, group = .Move},
+	{keys = {"j", "Down"}, does = "down", ctx = READ, group = .Move},
+	{keys = {"k", "Up"}, does = "up", ctx = READ, group = .Move},
+	{keys = {"l", "Right"}, does = "right", ctx = READ, group = .Move},
+	{keys = {"w"}, does = "next word", ctx = READ, group = .Move},
+	{keys = {"b"}, does = "previous word", ctx = READ, group = .Move},
+	{keys = {"0"}, does = "start of the line", ctx = READ, group = .Move},
+	{keys = {"$"}, does = "end of the line", ctx = READ, group = .Move},
+	{keys = {"g g"}, does = "first line (12gg: line 12)", ctx = READ, act = .First_Line, group = .Move},
+	{keys = {"G"}, does = "last line (12G: line 12)", ctx = READ, group = .Move},
+	{keys = {"1", "2", "3", "4", "5", "6", "7", "8", "9"}, label = "1-9", does = "count for the next key (12j)", ctx = READ, also = "repeat number", group = .Move},
+	{keys = {"Ctrl-D"}, does = "half a page down", ctx = READ, group = .Move},
+	{keys = {"Ctrl-U"}, does = "half a page up", ctx = READ, group = .Move},
+	{keys = {"PgDn"}, does = "page down", ctx = READ, group = .Move},
+	{keys = {"PgUp"}, does = "page up", ctx = READ, group = .Move},
+	{keys = {"z z"}, does = "cursor line to the middle", ctx = READ, act = .Scroll_Middle, also = "center scroll", group = .Move},
+	{keys = {"z t"}, does = "cursor line to the top", ctx = READ, act = .Scroll_Top, also = "scroll", group = .Move},
+	{keys = {"z b"}, does = "cursor line to the bottom", ctx = READ, act = .Scroll_Bottom, also = "scroll", group = .Move},
 	// The code: searching.
-	{keys = {"/"}, does = "search in this file", ctx = READ, also = "find"},
-	{keys = {":"}, does = "go to a line number", ctx = READ, also = "jump"},
-	{keys = {"n"}, does = "next match", ctx = READ, also = "search"},
-	{keys = {"N"}, does = "previous match", ctx = READ, also = "search"},
-	{keys = {"*"}, does = "search the word under the cursor, forward", ctx = READ},
-	{keys = {"#"}, does = "search the word under the cursor, backward", ctx = READ},
-	{keys = {"Esc"}, does = "hide the inline diff, else the match highlights", ctx = {.Reader}, also = "search"},
+	{keys = {"/"}, does = "search in this file", ctx = READ, also = "find", group = .Search},
+	{keys = {":"}, does = "go to a line number", ctx = READ, also = "jump", group = .Jump},
+	{keys = {"n"}, does = "next match", ctx = READ, also = "search", group = .Search},
+	{keys = {"N"}, does = "previous match", ctx = READ, also = "search", group = .Search},
+	{keys = {"*"}, does = "search the word under the cursor, forward", ctx = READ, group = .Search},
+	{keys = {"#"}, does = "search the word under the cursor, backward", ctx = READ, group = .Search},
+	{keys = {"Esc"}, does = "hide the inline diff, else the match highlights", ctx = {.Reader}, also = "search", group = .Search},
 	// The code: selecting.
-	{keys = {"v"}, does = "select characters (again: stop)", ctx = READ, also = "visual"},
-	{keys = {"V"}, does = "select lines (again: stop)", ctx = READ, also = "visual line"},
-	{keys = {"y"}, does = "copy the selection", ctx = {.Visual}, also = "yank clipboard"},
-	{keys = {"Cmd-C"}, does = "copy the selection", ctx = {.Visual}, act = .Copy, also = "clipboard"},
-	{keys = {"Esc"}, does = "stop selecting", ctx = {.Visual}, also = "visual"},
+	{keys = {"v"}, does = "select characters (again: stop)", ctx = READ, also = "visual", group = .Select},
+	{keys = {"V"}, does = "select lines (again: stop)", ctx = READ, also = "visual line", group = .Select},
+	{keys = {"y"}, does = "copy the selection", ctx = {.Visual}, also = "yank clipboard", group = .Select},
+	{keys = {"Cmd-C"}, does = "copy the selection", ctx = {.Visual}, act = .Copy, also = "clipboard", group = .Select},
+	{keys = {"Esc"}, does = "stop selecting", ctx = {.Visual}, also = "visual", group = .Select},
 	// Names in the code.
-	{keys = {"g d"}, does = "go to the declaration", ctx = READ, act = .Declaration, also = "definition"},
-	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references"},
-	{keys = {"g R"}, does = "uses in all files", ctx = READ, act = .Project_Uses, also = "references project"},
-	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + TREE, act = .Symbols, also = "outline Zed Helix"},
-	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + TREE, act = .Project_Symbols, also = "project symbols Zed Helix"},
-	{keys = {"g /"}, does = "find text in files", ctx = READ + TREE, act = .Grep_Open, also = "grep search Zed"},
+	{keys = {"g d"}, does = "go to the declaration", ctx = READ, act = .Declaration, also = "definition", group = .Symbols},
+	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references", group = .Symbols},
+	{keys = {"g R"}, does = "uses in all files", ctx = READ, act = .Project_Uses, also = "references project", group = .Symbols},
+	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + TREE, act = .Symbols, also = "outline Zed Helix", group = .Symbols},
+	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + TREE, act = .Project_Symbols, also = "project symbols Zed Helix", group = .Symbols},
+	{keys = {"g /"}, does = "find text in files", ctx = READ + TREE, act = .Grep_Open, also = "grep search Zed", group = .Search},
 	// Review motions.
-	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff"},
-	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff"},
-	{keys = {"d o"}, does = "show the change here, removed and added lines (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff hunk expand Git Zed"},
-	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git"},
-	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git"},
-	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method"},
-	{keys = {"[ m"}, does = "previous function start", ctx = READ, act = .Func_Start_Prev, also = "method"},
-	{keys = {"] M"}, does = "next function end", ctx = READ, act = .Func_End_Next, also = "method"},
-	{keys = {"[ M"}, does = "previous function end", ctx = READ, act = .Func_End_Prev, also = "method"},
-	{keys = {"] ]"}, does = "next section start", ctx = READ, act = .Section_Start_Next},
-	{keys = {"[ ["}, does = "previous section start", ctx = READ, act = .Section_Start_Prev},
-	{keys = {"] ["}, does = "next section end", ctx = READ, act = .Section_End_Next},
-	{keys = {"[ ]"}, does = "previous section end", ctx = READ, act = .Section_End_Prev},
-	{keys = {"] b"}, does = "next tab", ctx = READ + TREE, act = .Tab_Next, also = "buffer"},
-	{keys = {"[ b"}, does = "previous tab", ctx = READ + TREE, act = .Tab_Prev, also = "buffer"},
-	{keys = {"] B"}, does = "last tab", ctx = READ + TREE, act = .Tab_Last, also = "buffer"},
-	{keys = {"[ B"}, does = "first tab", ctx = READ + TREE, act = .Tab_First, also = "buffer"},
+	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
+	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff", group = .Git},
+	{keys = {"d o"}, does = "show the change here, removed and added lines (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff hunk expand Git Zed", group = .Git},
+	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git", group = .Git},
+	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git", group = .Git},
+	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method", group = .Jump},
+	{keys = {"[ m"}, does = "previous function start", ctx = READ, act = .Func_Start_Prev, also = "method", group = .Jump},
+	{keys = {"] M"}, does = "next function end", ctx = READ, act = .Func_End_Next, also = "method", group = .Jump},
+	{keys = {"[ M"}, does = "previous function end", ctx = READ, act = .Func_End_Prev, also = "method", group = .Jump},
+	{keys = {"] ]"}, does = "next section start", ctx = READ, act = .Section_Start_Next, group = .Jump},
+	{keys = {"[ ["}, does = "previous section start", ctx = READ, act = .Section_Start_Prev, group = .Jump},
+	{keys = {"] ["}, does = "next section end", ctx = READ, act = .Section_End_Next, group = .Jump},
+	{keys = {"[ ]"}, does = "previous section end", ctx = READ, act = .Section_End_Prev, group = .Jump},
+	{keys = {"] b"}, does = "next tab", ctx = READ + TREE, act = .Tab_Next, also = "buffer", group = .Tabs},
+	{keys = {"[ b"}, does = "previous tab", ctx = READ + TREE, act = .Tab_Prev, also = "buffer", group = .Tabs},
+	{keys = {"] B"}, does = "last tab", ctx = READ + TREE, act = .Tab_Last, also = "buffer", group = .Tabs},
+	{keys = {"[ B"}, does = "first tab", ctx = READ + TREE, act = .Tab_First, also = "buffer", group = .Tabs},
 	// Places.
-	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + TREE + {.Changes}, also = "jump history"},
-	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history"},
-	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + {.Changes}, also = "jump history"},
-	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + {.Changes}, also = "picker open"},
-	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix"},
+	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + TREE + {.Changes}, also = "jump history", group = .Jump},
+	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history", group = .Jump},
+	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + {.Changes}, also = "jump history", group = .Jump},
+	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + {.Changes}, also = "picker open", group = .Files},
+	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix", group = .Files},
 	// The folder tree.
-	{keys = {"j", "Down"}, does = "next row", ctx = TREE + {.Tree_Filter}},
-	{keys = {"k", "Up"}, does = "previous row", ctx = TREE + {.Tree_Filter}},
-	{keys = {"l", "Right"}, does = "open the folder or the file", ctx = TREE, also = "expand"},
-	{keys = {"h", "Left"}, does = "close the folder, or go to its parent", ctx = TREE, also = "collapse"},
-	{keys = {"Enter"}, does = "open the file, or open or close the folder", ctx = TREE},
-	{keys = {"G"}, does = "last row", ctx = TREE + {.Tree_Filter}},
-	{keys = {"g g"}, does = "first row", ctx = TREE + {.Tree_Filter}, act = .Tree_Top},
-	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = TREE + {.Tree_Filter}},
-	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = TREE + {.Tree_Filter}},
-	{keys = {"I"}, does = "show or hide ignored files", ctx = TREE, also = "gitignore"},
-	{keys = {"/"}, does = "filter: only names that contain the text (all files)", ctx = TREE, also = "search narrow tree filter"},
-	{keys = {"f"}, does = "find: select a shown name that contains the text", ctx = TREE, also = "search jump tree find"},
-	{keys = {"Esc"}, does = "back to the code", ctx = {.Tree}},
+	{keys = {"j", "Down"}, does = "next row", ctx = TREE + {.Tree_Filter}, group = .Move},
+	{keys = {"k", "Up"}, does = "previous row", ctx = TREE + {.Tree_Filter}, group = .Move},
+	{keys = {"l", "Right"}, does = "open the folder or the file", ctx = TREE, also = "expand", group = .Files},
+	{keys = {"h", "Left"}, does = "close the folder, or go to its parent", ctx = TREE, also = "collapse", group = .Files},
+	{keys = {"Enter"}, does = "open the file, or open or close the folder", ctx = TREE, group = .Files},
+	{keys = {"G"}, does = "last row", ctx = TREE + {.Tree_Filter}, group = .Move},
+	{keys = {"g g"}, does = "first row", ctx = TREE + {.Tree_Filter}, act = .Tree_Top, group = .Move},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = TREE + {.Tree_Filter}, group = .Move},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = TREE + {.Tree_Filter}, group = .Move},
+	{keys = {"I"}, does = "show or hide ignored files", ctx = TREE, also = "gitignore", group = .Files},
+	{keys = {"/"}, does = "filter: only names that contain the text (all files)", ctx = TREE, also = "search narrow tree filter", group = .Search},
+	{keys = {"f"}, does = "find: select a shown name that contains the text", ctx = TREE, also = "search jump tree find", group = .Search},
+	{keys = {"Esc"}, does = "back to the code", ctx = {.Tree}, group = .Files},
 	// The tree: f, then typing.
-	{label = "type", does = "the name to find (every letter, n and Space too)", ctx = {.Tree_Find_Input}, text = .Letters_And_Space},
-	{keys = {"Down", "Ctrl-N"}, does = "next name found", ctx = {.Tree_Find_Input}},
-	{keys = {"Up", "Ctrl-P"}, does = "previous name found", ctx = {.Tree_Find_Input}},
-	{keys = {"Enter"}, does = "end the typing: then n / N go on", ctx = {.Tree_Find_Input}},
-	{keys = {"Backspace"}, does = "delete the last letter (empty: stop)", ctx = {.Tree_Find_Input, .Tree_Filter_Input}},
-	{keys = {"Esc"}, does = "stop: the selection goes back", ctx = {.Tree_Find_Input}},
+	{label = "type", does = "the name to find (every letter, n and Space too)", ctx = {.Tree_Find_Input}, text = .Letters_And_Space, group = .Search},
+	{keys = {"Down", "Ctrl-N"}, does = "next name found", ctx = {.Tree_Find_Input}, group = .Search},
+	{keys = {"Up", "Ctrl-P"}, does = "previous name found", ctx = {.Tree_Find_Input}, group = .Search},
+	{keys = {"Enter"}, does = "end the typing: then n / N go on", ctx = {.Tree_Find_Input}, group = .Search},
+	{keys = {"Backspace"}, does = "delete the last letter (empty: stop)", ctx = {.Tree_Find_Input, .Tree_Filter_Input}, group = .Search},
+	{keys = {"Esc"}, does = "stop: the selection goes back", ctx = {.Tree_Find_Input}, group = .Search},
 	// The tree after f and Enter: tree keys, and these.
-	{keys = {"n"}, does = "next name found (wraps)", ctx = {.Tree_Find}, also = "find again"},
-	{keys = {"N"}, does = "previous name found (wraps)", ctx = {.Tree_Find}, also = "find again"},
-	{keys = {"Esc"}, does = "stop finding: the selection goes back", ctx = {.Tree_Find}},
+	{keys = {"n"}, does = "next name found (wraps)", ctx = {.Tree_Find}, also = "find again", group = .Search},
+	{keys = {"N"}, does = "previous name found (wraps)", ctx = {.Tree_Find}, also = "find again", group = .Search},
+	{keys = {"Esc"}, does = "stop finding: the selection goes back", ctx = {.Tree_Find}, group = .Search},
 	// The tree: /, then typing.
-	{label = "type", does = "the name to keep (every letter, Space too)", ctx = {.Tree_Filter_Input}, text = .Letters_And_Space},
-	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Tree_Filter_Input}},
-	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Tree_Filter_Input}},
-	{keys = {"Enter"}, does = "end the typing: then j / k move", ctx = {.Tree_Filter_Input}},
-	{keys = {"Esc"}, does = "stop filtering: the tree as it was", ctx = {.Tree_Filter_Input, .Tree_Filter}},
+	{label = "type", does = "the name to keep (every letter, Space too)", ctx = {.Tree_Filter_Input}, text = .Letters_And_Space, group = .Search},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Tree_Filter_Input}, group = .Move},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Tree_Filter_Input}, group = .Move},
+	{keys = {"Enter"}, does = "end the typing: then j / k move", ctx = {.Tree_Filter_Input}, group = .Search},
+	{keys = {"Esc"}, does = "stop filtering: the tree as it was", ctx = {.Tree_Filter_Input, .Tree_Filter}, group = .Search},
 	// The tree after / and Enter.
-	{keys = {"l", "Right", "Enter"}, does = "open the file, or show the folder in the whole tree", ctx = {.Tree_Filter}, also = "open"},
-	{keys = {"h", "Left"}, does = "go to the folder above", ctx = {.Tree_Filter}, also = "parent"},
-	{keys = {"/"}, does = "edit the filter text", ctx = {.Tree_Filter}},
+	{keys = {"l", "Right", "Enter"}, does = "open the file, or show the folder in the whole tree", ctx = {.Tree_Filter}, also = "open", group = .Files},
+	{keys = {"h", "Left"}, does = "go to the folder above", ctx = {.Tree_Filter}, also = "parent", group = .Files},
+	{keys = {"/"}, does = "edit the filter text", ctx = {.Tree_Filter}, group = .Search},
 	// The Git changes sidebar.
-	{keys = {"j", "Down"}, does = "next row", ctx = {.Changes}},
-	{keys = {"k", "Up"}, does = "previous row", ctx = {.Changes}},
-	{keys = {"G"}, does = "last row", ctx = {.Changes}},
-	{keys = {"g g"}, does = "first row", ctx = {.Changes}, act = .List_Top},
-	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = {.Changes}, also = "expand"},
-	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = {.Changes}, also = "collapse"},
-	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = {.Changes}, also = "open hunk"},
-	{keys = {"r"}, does = "read Git again", ctx = {.Changes}, also = "refresh reload"},
-	{keys = {"q"}, does = "hide the sidebar", ctx = {.Changes}, also = "close"},
-	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes}},
-	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = {.Changes}},
-	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = {.Changes}},
+	{keys = {"j", "Down"}, does = "next row", ctx = {.Changes}, group = .Move},
+	{keys = {"k", "Up"}, does = "previous row", ctx = {.Changes}, group = .Move},
+	{keys = {"G"}, does = "last row", ctx = {.Changes}, group = .Move},
+	{keys = {"g g"}, does = "first row", ctx = {.Changes}, act = .List_Top, group = .Move},
+	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = {.Changes}, also = "expand", group = .Git},
+	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = {.Changes}, also = "collapse", group = .Git},
+	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = {.Changes}, also = "open hunk", group = .Git},
+	{keys = {"r"}, does = "read Git again", ctx = {.Changes}, also = "refresh reload", group = .Git},
+	{keys = {"q"}, does = "hide the sidebar", ctx = {.Changes}, also = "close", group = .Git},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes}, group = .Git},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = {.Changes}, group = .Move},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = {.Changes}, group = .Move},
 	// The gd / gr and gR lists.
-	{keys = {"j", "Down", "Ctrl-N"}, does = "next row", ctx = CMD_LISTS},
-	{keys = {"k", "Up", "Ctrl-P"}, does = "previous row", ctx = CMD_LISTS},
-	{keys = {"G"}, does = "last row", ctx = CMD_LISTS},
-	{keys = {"g g"}, does = "first row", ctx = CMD_LISTS, act = .List_Top},
-	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = CMD_LISTS},
-	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = CMD_LISTS},
-	{keys = {"l", "Right", "Enter"}, does = "go to the place", ctx = CMD_LISTS, also = "open"},
-	{keys = {"q", "Esc"}, does = "close the list", ctx = CMD_LISTS},
+	{keys = {"j", "Down", "Ctrl-N"}, does = "next row", ctx = CMD_LISTS, group = .Move},
+	{keys = {"k", "Up", "Ctrl-P"}, does = "previous row", ctx = CMD_LISTS, group = .Move},
+	{keys = {"G"}, does = "last row", ctx = CMD_LISTS, group = .Move},
+	{keys = {"g g"}, does = "first row", ctx = CMD_LISTS, act = .List_Top, group = .Move},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = CMD_LISTS, group = .Move},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = CMD_LISTS, group = .Move},
+	{keys = {"l", "Right", "Enter"}, does = "go to the place", ctx = CMD_LISTS, also = "open", group = .Lists},
+	{keys = {"q", "Esc"}, does = "close the list", ctx = CMD_LISTS, group = .Lists},
 	// Lists with a filter: files, symbols, text in files.
-	{label = "type", does = "filter the list", ctx = FILTER_LISTS - {.Grep}, text = .Letters, also = "query search letters"},
-	{label = "type", does = "the text to find (Space too)", ctx = {.Grep}, text = .Letters_And_Space, also = "query search letters"},
-	{keys = {"Backspace"}, does = "delete the last letter", ctx = FILTER_LISTS},
-	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = FILTER_LISTS},
-	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = FILTER_LISTS},
-	{keys = {"PgDn"}, does = "page down", ctx = FILTER_LISTS},
-	{keys = {"PgUp"}, does = "page up", ctx = FILTER_LISTS},
-	{keys = {"Enter"}, does = "open the selected row", ctx = FILTER_LISTS},
-	{keys = {"Esc"}, does = "close the list", ctx = FILTER_LISTS},
-	{keys = {"Cmd-Option-P"}, does = "preview on or off", ctx = RESULT_LISTS, act = .Preview_Toggle},
+	{label = "type", does = "filter the list", ctx = FILTER_LISTS - {.Grep}, text = .Letters, also = "query search letters", group = .Lists},
+	{label = "type", does = "the text to find (Space too)", ctx = {.Grep}, text = .Letters_And_Space, also = "query search letters", group = .Lists},
+	{keys = {"Backspace"}, does = "delete the last letter", ctx = FILTER_LISTS, group = .Lists},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = FILTER_LISTS, group = .Move},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = FILTER_LISTS, group = .Move},
+	{keys = {"PgDn"}, does = "page down", ctx = FILTER_LISTS, group = .Move},
+	{keys = {"PgUp"}, does = "page up", ctx = FILTER_LISTS, group = .Move},
+	{keys = {"Enter"}, does = "open the selected row", ctx = FILTER_LISTS, group = .Lists},
+	{keys = {"Esc"}, does = "close the list", ctx = FILTER_LISTS, group = .Lists},
+	{keys = {"Cmd-Option-P"}, does = "preview on or off", ctx = RESULT_LISTS, act = .Preview_Toggle, group = .Lists},
 	// The / and : inputs.
-	{label = "type", does = "the text to find", ctx = {.Search}, text = .Letters_And_Space},
-	{label = "type", does = "the line number", ctx = {.Line_Jump}, text = .Letters_And_Space},
-	{keys = {"Enter"}, does = "find it, then n and N repeat", ctx = {.Search}},
-	{keys = {"Enter"}, does = "go to the line", ctx = {.Line_Jump}},
-	{keys = {"Backspace"}, does = "delete the last letter (empty: close)", ctx = {.Search, .Line_Jump}},
-	{keys = {"Esc"}, does = "close", ctx = {.Search, .Line_Jump}},
+	{label = "type", does = "the text to find", ctx = {.Search}, text = .Letters_And_Space, group = .Search},
+	{label = "type", does = "the line number", ctx = {.Line_Jump}, text = .Letters_And_Space, group = .Jump},
+	{keys = {"Enter"}, does = "find it, then n and N repeat", ctx = {.Search}, group = .Search},
+	{keys = {"Enter"}, does = "go to the line", ctx = {.Line_Jump}, group = .Jump},
+	{keys = {"Backspace"}, does = "delete the last letter (empty: close)", ctx = {.Search}, group = .Search},
+	{keys = {"Esc"}, does = "close", ctx = {.Search}, group = .Search},
+	{keys = {"Backspace"}, does = "delete the last letter (empty: close)", ctx = {.Line_Jump}, group = .Jump},
+	{keys = {"Esc"}, does = "close", ctx = {.Line_Jump}, group = .Jump},
 	// The Cmd-/ list.
-	{label = "type", does = "filter: keys, what they do, view names (Space too)", ctx = {.Keys}, text = .Letters_And_Space},
-	{keys = {"Backspace"}, does = "delete the last letter", ctx = {.Keys}},
-	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Keys}},
-	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Keys}},
-	{keys = {"PgDn"}, does = "page down", ctx = {.Keys}},
-	{keys = {"PgUp"}, does = "page up", ctx = {.Keys}},
-	{keys = {"Enter", "Esc"}, does = "close; the view is as it was", ctx = {.Keys}},
+	{label = "type", does = "filter: keys, what they do, view names (Space too)", ctx = {.Keys}, text = .Letters_And_Space, group = .Lists},
+	{keys = {"Backspace"}, does = "delete the last letter", ctx = {.Keys}, group = .Lists},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Keys}, group = .Move},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Keys}, group = .Move},
+	{keys = {"PgDn"}, does = "page down", ctx = {.Keys}, group = .Move},
+	{keys = {"PgUp"}, does = "page up", ctx = {.Keys}, group = .Move},
+	{keys = {"Enter", "Esc"}, does = "close; the view is as it was", ctx = {.Keys}, group = .Lists},
 	// Space, where it is a prefix.
-	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts"},
-	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key"},
+	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts", group = .Help},
+	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
 	// Everywhere.
-	{keys = {"Cmd-P"}, does = "find files by name (again: close)", ctx = EVERYWHERE, act = .Files_Toggle, also = "picker"},
-	{keys = {"Cmd-R", "Cmd-Shift-O"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed"},
-	{keys = {"Cmd-T", "Cmd-Shift-R"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed"},
-	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search"},
-	{keys = {"Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff"},
-	{keys = {"Cmd-B"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar"},
-	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed"},
-	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global},
-	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global},
-	{keys = {"Cmd-W"}, does = "close the panel, else the tab", ctx = EVERYWHERE, act = .Close},
-	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window},
-	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts"},
-	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit},
+	{keys = {"Cmd-P"}, does = "find files by name (again: close)", ctx = EVERYWHERE, act = .Files_Toggle, also = "picker", group = .Files},
+	{keys = {"Cmd-R", "Cmd-Shift-O"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed", group = .Symbols},
+	{keys = {"Cmd-T", "Cmd-Shift-R"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed", group = .Symbols},
+	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
+	{keys = {"Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
+	{keys = {"Cmd-B"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar", group = .Files},
+	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
+	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
+	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global, group = .Tabs},
+	{keys = {"Cmd-W"}, does = "close the panel, else the tab", ctx = EVERYWHERE, act = .Close, group = .Tabs},
+	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
+	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},
+	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit, group = .Tabs},
 }
 
 // A key typed before another: g, z, d, [, ], Space.
@@ -630,8 +681,41 @@ key_hint_visible :: proc(app: ^App) -> bool {
 	return app.hint.shown && app.hint.prefix != .None && key_pending(app) == app.hint.prefix
 }
 
-// The rows of the hint, as indices into BINDINGS in table order: after Space, every key
-// of the view; after another prefix, its chords in the view.
+// Sorts binding indices for showing: by group (Key_Group order), then keys that do the
+// same thing side by side (g s next to Cmd-R: both "symbols in this file"), then table
+// order. The Space overview, the prefix hints, and the Cmd-/ list all use it.
+key_sheet_sort :: proc(rows: []int) {
+	// For each row, the first table index among `rows` that does the same thing.
+	Keyed :: struct {
+		group:      Key_Group,
+		first, idx: int,
+	}
+	keyed := make([]Keyed, len(rows), context.temp_allocator)
+	for i, k in rows {
+		first := i
+		for j in rows {
+			if j < first && BINDINGS[j].group == BINDINGS[i].group && BINDINGS[j].does == BINDINGS[i].does {
+				first = j
+			}
+		}
+		keyed[k] = {BINDINGS[i].group, first, i}
+	}
+	slice.sort_by(keyed, proc(a, b: Keyed) -> bool {
+		if a.group != b.group {
+			return a.group < b.group
+		}
+		if a.first != b.first {
+			return a.first < b.first
+		}
+		return a.idx < b.idx
+	})
+	for kd, k in keyed {
+		rows[k] = kd.idx
+	}
+}
+
+// The keys of the hint, as indices into BINDINGS in key_sheet_sort order: after Space,
+// every key of the view; after another prefix, its chords in the view.
 key_hint_rows :: proc(app: ^App, out: ^[dynamic]int) {
 	clear(out)
 	p := key_pending(app)
@@ -643,14 +727,11 @@ key_hint_rows :: proc(app: ^App, out: ^[dynamic]int) {
 		if ctx not_in b.ctx {
 			continue
 		}
-		if p == .Space {
-			append(out, i)
-			continue
-		}
-		if len(binding_after(&b, p, context.temp_allocator)) > 0 {
+		if p == .Space || len(binding_after(&b, p, context.temp_allocator)) > 0 {
 			append(out, i)
 		}
 	}
+	key_sheet_sort(out[:])
 }
 
 // The keys of `b` that follow prefix `p` ("d" of "g d"), joined by ", "; "" when none.
