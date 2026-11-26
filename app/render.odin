@@ -76,15 +76,15 @@ C_ERROR :: Color{224, 108, 117, 255}
 Inst :: struct {
 	pos, size, uv, uv_size: [2]f32,
 	color:                  Color,
-	_:                      u32,
+	image:                  u32, // 0: glyph atlas coverage in `color`; 1: color icon (material_icons.odin)
 }
 
 SHADER :: `
 #include <metal_stdlib>
 using namespace metal;
 
-struct Inst { float2 pos; float2 size; float2 uv; float2 uv_size; uchar4 color; uint pad; };
-struct VOut { float4 pos [[position]]; float2 uv; float4 color; };
+struct Inst { float2 pos; float2 size; float2 uv; float2 uv_size; uchar4 color; uint image; };
+struct VOut { float4 pos [[position]]; float2 uv; float4 color; uint image [[flat]]; };
 
 vertex VOut vs_main(uint vid [[vertex_id]], uint iid [[instance_id]],
                     const device Inst* insts [[buffer(0)]],
@@ -96,10 +96,16 @@ vertex VOut vs_main(uint vid [[vertex_id]], uint iid [[instance_id]],
     o.pos = float4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
     o.uv = i.uv + corner * i.uv_size;
     o.color = float4(i.color) / 255.0;
+    o.image = i.image;
     return o;
 }
 
-fragment float4 fs_main(VOut in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
+fragment float4 fs_main(VOut in [[stage_in]], texture2d<float> atlas [[texture(0)]],
+                        texture2d<float> icons [[texture(1)]]) {
+    if (in.image == 1) {
+        float4 c = icons.read(uint2(in.uv));
+        return float4(c.rgb, c.a * in.color.a);
+    }
     float a = atlas.read(uint2(in.uv)).r;
     return float4(in.color.rgb, in.color.a * a);
 }
@@ -135,6 +141,7 @@ Renderer :: struct {
 	present_block: [PRESENT_SLOTS]^NS.Block,
 	insts:         [dynamic]Inst,
 	gc:            Glyph_Cache,
+	icons:         Icon_Atlas, // material_icons.odin
 	frames:        []Frame_Record,
 	frame_count:   int,
 }
@@ -481,10 +488,6 @@ C_TREE_HOVER :: Color{44, 47, 53, 255}
 C_TREE_GUIDE :: Color{55, 58, 65, 255}
 C_CHEVRON :: Color{140, 146, 158, 255}
 C_IGNORED :: Color{122, 128, 140, 255} // ignored paths: dimmed but readable
-C_FOLDER :: Color{108, 150, 201, 255}
-C_FOLDER_BACK :: Color{74, 104, 142, 255}
-C_FOLDER_IGN :: Color{80, 92, 110, 255}
-C_FILE_ICON :: Color{134, 140, 152, 255}
 
 // Sidebar row geometry in device pixels: per-depth indent, the disclosure cell, the
 // icon box, and where the name starts (relative to the depth's left edge).
@@ -497,8 +500,9 @@ tree_geom :: proc(gc: ^Glyph_Cache) -> (g: Tree_Geom) {
 	g.pad = cw / 2
 	g.indent = cw + cw / 2
 	g.icon_x = cw + cw / 8
-	g.icon_w = cw + cw / 4
-	g.icon_h = min(cw + cw / 8, gc.line_h - 2)
+	// Material icons are square: about the cap height plus the descender.
+	g.icon_w = max(min(cw * 3 / 2, gc.line_h * 3 / 4), 1)
+	g.icon_h = g.icon_w
 	g.name_x = g.icon_x + g.icon_w + cw / 2
 	return
 }
@@ -527,58 +531,11 @@ push_frame :: proc(r: ^Renderer, x, y, w, h, t: int, color: Color) {
 	push_rect(r, x + w - t, y + t, t, h - 2 * t, color)
 }
 
-// Folder (closed or open) and file icons, drawn with rectangles.
+// The Material icon of a tree node (folder closed or open, or file), in a w x h box;
+// ignored paths are dimmed. One icon size per frame: every caller uses tree_geom.
 push_tree_icon :: proc(r: ^Renderer, n: ^nav.Tree_Node, open: bool, x, y, w, h: int) {
-	if n.is_dir {
-		front := C_FOLDER_IGN if n.ignored else C_FOLDER
-		back := C_FOLDER_BACK if !n.ignored else Color{62, 70, 82, 255}
-		tab_h := max(2, h / 5)
-		push_rect(r, x, y, w * 2 / 5, tab_h + 1, back)
-		if open {
-			push_rect(r, x, y + tab_h, w, h - tab_h, back)
-			push_rect(r, x + w / 6, y + h * 2 / 5, w - w / 6, h - h * 2 / 5, front)
-		} else {
-			push_rect(r, x, y + tab_h, w, h - tab_h, front)
-		}
-		return
-	}
-	// A page with a folded corner and three text lines.
-	t := max(1, w / 11)
-	pw := w * 7 / 10
-	px := x + (w - pw) / 2
-	c := pw / 3 // folded corner size
-	color := Color{96, 101, 112, 255} if n.ignored else C_FILE_ICON
-	push_rect(r, px, y, pw - c, t, color) // top, up to the corner
-	push_rect(r, px, y + h - t, pw, t, color) // bottom
-	push_rect(r, px, y, t, h, color) // left
-	push_rect(r, px + pw - t, y + c, t, h - c, color) // right, below the corner
-	push_rect(r, px + pw - c, y, t, c, color) // the fold
-	push_rect(r, px + pw - c, y + c - t, c, t, color)
-	// Text lines inside, tinted by language for common source files.
-	tint := color
-	ext := n.name[strings.last_index_byte(n.name, '.') + 1:] if strings.last_index_byte(n.name, '.') > 0 else ""
-	switch ext {
-	case "odin", "c", "h", "swift":
-		tint = KIND_COLOR[.Function]
-	case "rs", "toml":
-		tint = KIND_COLOR[.Number]
-	case "go", "py":
-		tint = KIND_COLOR[.Escape]
-	case "md", "txt":
-		tint = KIND_COLOR[.String]
-	case "sh", "bash", "json", "yml", "yaml":
-		tint = KIND_COLOR[.Keyword]
-	}
-	if n.ignored {
-		tint = color
-	}
-	lx := px + 2 * t + 1
-	lw := pw - 4 * t - 2
-	if lw > 1 {
-		push_rect(r, lx, y + h * 2 / 5, lw, t, tint)
-		push_rect(r, lx, y + h * 3 / 5, lw, t, tint)
-		push_rect(r, lx, y + h * 4 / 5 - t / 2, lw * 2 / 3, t, tint)
-	}
+	px := min(w, h)
+	push_icon(r, material_node_icon(n, open), x + (w - px) / 2, y + (h - px) / 2, px, 150 if n.ignored else 255)
 }
 
 // The folder sidebar. Row states, from weakest to strongest: hover (pointer), the
@@ -865,6 +822,7 @@ render :: proc(r: ^Renderer, layer: ^CA.MetalLayer, app: ^nav.App, l: Layout, in
 	vp := [2]f32{f32(l.w), f32(l.h)}
 	enc->setVertexBytes(([^]byte)(&vp)[:size_of(vp)], 1)
 	enc->setFragmentTexture(r.gc.atlas, 0)
+	enc->setFragmentTexture(r.icons.tex if r.icons.tex != nil else icon_atlas_empty(r), 1)
 	if n > 0 {
 		enc->drawPrimitivesWithInstanceCount(.TriangleStrip, 0, 4, NS.UInteger(n))
 	}

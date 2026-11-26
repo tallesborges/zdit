@@ -177,9 +177,9 @@ test_picker_render :: proc(t: ^testing.T) {
 			muted := on_select(C_PICK_DIR) if i == app.picker.sel else C_PICK_DIR
 			dcol := colors_in(px, capture.w, dir_x + gc.cell_w, ry, gc.cell_w * 3, gc.line_h)
 			testing.expect(t, dcol[muted] && !dcol[C_FG], fmt.tprintf("row %d: folder muted", i))
-			// The icon left of the name, in the color of its language (Markdown).
+			// The Material Markdown icon left of the name, in its color (#42a5f5).
 			icon := colors_in(px, capture.w, x, ry, gc.cell_w * 2, gc.line_h)
-			testing.expect(t, icon[C_FILE_ICON] && icon[KIND_COLOR[.String]], fmt.tprintf("row %d: page icon", i))
+			testing.expect(t, icon[{0x42, 0xa5, 0xf5, 255}], fmt.tprintf("row %d: Markdown icon", i))
 			// The selected row's background.
 			bg := colors_in(px, capture.w, p[0] + p[2] - gc.cell_w / 2, ry + 2, 1, 1)
 			testing.expect(t, bg[C_SELECT] == (i == app.picker.sel), fmt.tprintf("row %d: selection background", i))
