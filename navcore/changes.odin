@@ -1,6 +1,7 @@
 package navcore
 
 import "base:runtime"
+import "core:hash"
 import "core:mem/virtual"
 import "core:os"
 import "core:strconv"
@@ -103,11 +104,26 @@ Change_Row :: struct {
 }
 
 // Lines of the last hunk jumped to, marked in the gutter while that document is shown.
+// It keeps which hunk that was (`keys`), so each Git read that is taken checks it
+// (change_mark_reconcile): the mark moves with its hunk, and goes when the hunk is gone
+// (committed, staged, or reverted), also when the file itself did not change.
 Change_Mark :: struct {
 	doc:     ^Document,
 	first:   int, // 0-based lines, inclusive
 	last:    int,
 	removed: bool, // lines were removed before `first`
+	keys:    [2]Change_Key, // the hunks of the stop (a ]c stop: unstaged and staged)
+	n_keys:  int,
+	gen:     int, // Changes.result_gen of the read the mark was made from
+}
+
+// A hunk as Git described it, without its place: the section, its line counts, and a
+// hash of its diff lines. Another hunk that only sits at the same lines is not it.
+Change_Key :: struct {
+	section:   Change_Section,
+	old_count: int,
+	new_count: int,
+	body:      u64,
 }
 
 @(private)
@@ -197,6 +213,7 @@ changes_poll :: proc(app: ^App) -> bool {
 		delete(job.root)
 		free(job)
 		changed = true
+		change_mark_reconcile(app)
 		inline_after_read(app)
 		if c.again && (c.shown || app.review.follow) {
 			changes_refresh(app)
@@ -307,7 +324,9 @@ changes_open_row :: proc(app: ^App) {
 	first := line_of(d, app.view.cursor)
 	if hunk != nil && !d.binary {
 		last := clamp(first + hunk.span - 1, first, line_count(d) - 1)
-		c.mark = {d, first, last, hunk.new_count == 0}
+		c.mark = {doc = d, first = first, last = last, removed = hunk.new_count == 0, gen = c.result_gen}
+		c.mark.keys[0] = change_key(row.section, hunk^)
+		c.mark.n_keys = 1
 	}
 	what := "staged" if row.section == .Staged else "unstaged" if row.section == .Unstaged else "untracked"
 	switch {
@@ -324,6 +343,71 @@ changes_open_row :: proc(app: ^App) {
 	case:
 		set_message(app, "%s:%d: %s hunk, +%d -%d", file.path, first + 1, what, hunk.new_count, hunk.old_count)
 	}
+}
+
+@(private)
+change_key :: proc(section: Change_Section, h: Change_Hunk) -> Change_Key {
+	hs := hash.fnv64a(transmute([]u8)h.body)
+	hs = hash.fnv64a(transmute([]u8)h.text, hs)
+	return {section, h.old_count, h.new_count, hs}
+}
+
+// The key of an untracked file: it is one hunk, the whole file.
+@(private)
+change_key_untracked :: proc() -> Change_Key {
+	return {section = .Untracked}
+}
+
+// A Git read was taken: the mark follows its hunk to its new line, or goes when no hunk
+// of the read is that hunk. Kept as it is when the read cannot tell: it failed, it was
+// cut at a limit, or it is older than the mark.
+@(private)
+change_mark_reconcile :: proc(app: ^App) {
+	c := &app.changes
+	m := &c.mark
+	r := c.result
+	if m.doc == nil || r == nil || c.result_gen < m.gen || len(r.error) > 0 {
+		return
+	}
+	d := m.doc
+	best_line, best_span, best_removed, found := 0, 0, false, false
+	best_exact := true
+	for f in r.files {
+		if f.path != d.path || f.status == .Deleted {
+			continue
+		}
+		for k in m.keys[:m.n_keys] {
+			if k.section != f.section {
+				continue
+			}
+			if f.section == .Untracked {
+				if !found {
+					best_line, best_span, best_removed, best_exact, found = 1, max(f.added, 1), false, true, true
+				}
+				continue
+			}
+			for h in r.hunks[f.first_hunk:][:f.hunks] {
+				if change_key(f.section, h) != k {
+					continue
+				}
+				// Two equal hunks in one file: the one nearest the old mark.
+				if !found || abs(h.line - (m.first + 1)) < abs(best_line - (m.first + 1)) {
+					best_line, best_span, best_removed, best_exact, found = h.line, max(h.span, 1), h.new_count == 0, h.exact, true
+				}
+			}
+		}
+	}
+	if !found {
+		if !r.truncated {
+			c.mark = {}
+		}
+		return
+	}
+	n := line_count(d)
+	first := clamp(best_line - 1, 0, n - 1)
+	last := first if !best_exact else clamp(first + best_span - 1, first, n - 1)
+	m.first, m.last, m.removed = first, last, best_removed
+	m.gen = c.result_gen
 }
 
 // The gutter mark for `d`, if the last changes jump was into it.

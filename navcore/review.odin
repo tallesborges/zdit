@@ -376,6 +376,36 @@ review_hunks :: proc(app: ^App, path: string, allocator := context.temp_allocato
 	return out[:]
 }
 
+// The hunks of `path` at working-tree line `line` (1-based), unstaged first, as keys:
+// what one ]c stop is made of (review_hunks).
+@(private)
+review_hunk_keys :: proc(app: ^App, path: string, line: int) -> []Change_Key {
+	out := make([dynamic]Change_Key, context.temp_allocator)
+	r := app.changes.result
+	if r == nil {
+		return nil
+	}
+	for section in ([]Change_Section{.Unstaged, .Staged, .Untracked}) {
+		for f in r.files {
+			if f.section != section || f.path != path || f.status == .Deleted {
+				continue
+			}
+			if section == .Untracked {
+				if line == 1 {
+					append(&out, change_key_untracked())
+				}
+				continue
+			}
+			for h in r.hunks[f.first_hunk:][:f.hunks] {
+				if h.line == line {
+					append(&out, change_key(section, h))
+				}
+			}
+		}
+	}
+	return out[:]
+}
+
 @(private)
 sections_text :: proc(s: bit_set[Change_Section]) -> string {
 	switch {
@@ -442,7 +472,14 @@ hunk_motion :: proc(app: ^App, fwd: bool) {
 	if !h.exact {
 		last = first
 	}
-	app.changes.mark = {d, first, last, h.removed}
+	mark := Change_Mark{doc = d, first = first, last = last, removed = h.removed, gen = app.changes.result_gen}
+	for k in review_hunk_keys(app, d.path, h.line) {
+		if mark.n_keys < len(mark.keys) {
+			mark.keys[mark.n_keys] = k
+			mark.n_keys += 1
+		}
+	}
+	app.changes.mark = mark
 	what := sections_text(h.sections)
 	wrap := ", wrapped" if wrapped else ""
 	switch {

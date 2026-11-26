@@ -422,3 +422,112 @@ test_review_keys :: proc(t: ^testing.T) {
 	keys(app, "]m")
 	testing.expect_value(t, app.message, "]m: not a motion in the tree")
 }
+
+// Ticks until `pred` holds (at most 10 s, a bound for a hang).
+@(private = "file")
+tick_until :: proc(t: ^testing.T, e: ^Env, pred: proc(app: ^App) -> bool, loc := #caller_location) -> bool {
+	start := time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(&e.app)
+		if e.app.changes.job == nil && pred(&e.app) {
+			return true
+		}
+		time.sleep(2 * time.Millisecond)
+	}
+	return testing.expect(t, false, "condition not reached in 10 s", loc = loc)
+}
+
+// The hunk marker follows Git, not only the file: after an outside commit that leaves the
+// working file as it is, the marker of a hunk that is gone goes away with the next Git
+// read, while a hunk that is still there keeps it. A different hunk at the same lines is
+// not the marked one. A failed read keeps it. With the inline diff on, both go.
+@(test)
+test_hunk_mark_follows_git :: proc(t: ^testing.T) {
+	e: Env
+	script := strings.concatenate({GIT_INIT, `
+i=1; while [ $i -le 40 ]; do echo "line $i"; i=$((i+1)); done > a.txt
+git add -A && git commit -q -m base
+sed -e 's/^line 10$/EDIT 10/' -e 's/^line 30$/EDIT 30/' a.txt > .t && cat .t > a.txt && rm .t
+`}, context.temp_allocator)
+	defer free_env(&e)
+	if !make_env(t, &e, script) {
+		return
+	}
+	app := &e.app
+	testing.expect(t, open_path(app, "a.txt"))
+	app.mode = .Normal
+	keys(app, "]c")
+	settle(t, &e)
+	testing.expect_value(t, line_text(app), "10:EDIT 10")
+	first, last, _, marked := change_mark_for(app, app.doc)
+	testing.expect(t, marked && first == 9 && last == 9)
+	doc := app.doc
+
+	// A failed read says nothing about the hunk: the marker stays.
+	r := app.changes.result
+	r.error = "git failed"
+	change_mark_reconcile(app)
+	r.error = ""
+	_, _, _, marked = change_mark_for(app, app.doc)
+	testing.expect(t, marked)
+
+	// Outside: commit only the change at line 30 (index from a blob, no work-tree write).
+	// The hunk at line 10 is the same hunk: the marker stays on it.
+	commit_30 := `set -e
+git show HEAD:a.txt | sed 's/^line 30$/EDIT 30/' > ../idx.txt
+git update-index --cacheinfo 100644,$(git hash-object -w ../idx.txt),a.txt
+git commit -q -m thirty
+rm ../idx.txt`
+	sh_ok(t, e.dir, commit_30)
+	testing.expect(t, tick_until(t, &e, proc(app: ^App) -> bool {return len(review_hunks(app, "a.txt")) == 1}))
+	first, last, _, marked = change_mark_for(app, app.doc)
+	testing.expect(t, marked && first == 9 && last == 9)
+	testing.expect(t, app.doc == doc && string(app.doc.text[:]) == func_out(e.dir, "cat a.txt"))
+
+	// Outside: the index's line 10 becomes another text. An unstaged hunk is still at
+	// line 10, but it is not the marked one (its diff differs): the marker goes.
+	other_10 := `set -e
+git show HEAD:a.txt | sed 's/^line 10$/OTHER 10/' > ../idx.txt
+git update-index --cacheinfo 100644,$(git hash-object -w ../idx.txt),a.txt
+rm ../idx.txt`
+	sh_ok(t, e.dir, other_10)
+	testing.expect(t, tick_until(t, &e, proc(app: ^App) -> bool {
+		hs := review_hunks(app, "a.txt")
+		return len(hs) == 1 && hs[0].sections == {.Staged, .Unstaged}
+	}))
+	_, _, _, marked = change_mark_for(app, app.doc)
+	testing.expect(t, !marked)
+
+	// ]c again marks the stop (staged and unstaged); d o shows it. Outside: commit all.
+	// The file is the same, the sidebar shows no changes, and no marker or inline diff
+	// stays.
+	keys(app, "]c")
+	settle(t, &e)
+	_, _, _, marked = change_mark_for(app, app.doc)
+	testing.expect(t, marked && app.changes.mark.n_keys == 2)
+	keys(app, "do")
+	settle(t, &e)
+	testing.expect(t, inline_on_here(app))
+	handle_event(app, Key.Changes) // the sidebar, then the code gets the keyboard back
+	testing.expect(t, tick_until(t, &e, proc(app: ^App) -> bool {return app.changes.result != nil}))
+	handle_event(app, Key.Escape)
+	testing.expect(t, app.changes.shown && app.mode == .Normal)
+	sh_ok(t, e.dir, "git add a.txt && git commit -q -m all")
+	testing.expect(t, tick_until(t, &e, proc(app: ^App) -> bool {
+		r := app.changes.result
+		return r != nil && len(r.files) == 0
+	}))
+	testing.expect_value(t, len(app.changes.rows), 0)
+	testing.expect(t, app.doc == doc)
+	_, _, _, marked = change_mark_for(app, app.doc)
+	testing.expect(t, !marked)
+	testing.expect(t, !app.inline.on)
+}
+
+@(private = "file")
+sh_ok :: proc(t: ^testing.T, dir, script: string) -> bool {
+	state, out, errout, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	ok := err == nil && state.exit_code == 0
+	testing.expectf(t, ok, "shell failed: %s\n%s%s", script, string(out), string(errout))
+	return ok
+}
