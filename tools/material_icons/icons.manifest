@@ -1,6 +1,6 @@
 # Material Icon Theme icons bundled with zdit: which file and folder names get which
 # icon. gen.py checks every line against the pinned sources (see LICENSE in
-# app/material_icons/) and builds app/material_icons/atlas.png and
+# app/material_icons/) and builds app/material_icons/icons.bin and
 # app/material_icons_gen.odin from them. Names and extensions are matched without
 # case; a file's exact name wins over its extension, and a longer extension wins over a
 # shorter one ("d.ts" before "ts"). Anything else gets the generic file or folder icon.

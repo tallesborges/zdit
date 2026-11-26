@@ -1,6 +1,7 @@
-Material file and folder icons (app/material_icons/atlas.png)
+Material file and folder icons (app/material_icons/icons.bin)
 
-The icons in atlas.png are from Material Icon Theme for VS Code:
+The icons in icons.bin (64x64 PNG images, one after another) are from Material Icon
+Theme for VS Code:
   https://github.com/material-extensions/vscode-material-icon-theme
   commit 3bf5135d7cb7c41ffcd1c60c5f6afdb6c6e6cc41 (2026-11-22), license: MIT (below)
 
