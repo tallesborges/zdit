@@ -5,7 +5,7 @@ import "core:strings"
 
 import "../syntax"
 
-// Live preview for every result list: files (Ctrl-P / Cmd-P), project text search
+// Live preview for every result list: files (Ctrl-P / Space f), project text search
 // (Cmd-Shift-F), the symbol lists (Cmd-R / gs, Cmd-Shift-R / gS), and the name lists
 // (gd / gr, gR). Each list has its own Preview switch (Cmd-Option-P, or the button over
 // the list), kept in the user preferences (prefs.odin). On, the list is docked under the
@@ -46,7 +46,7 @@ preview_mark :: proc(app: ^App) -> (lo, hi: int, ok: bool) {
 
 // A list with its own Preview switch.
 Preview_List :: enum u8 {
-	Files, // Ctrl-P / Cmd-P
+	Files, // Ctrl-P / Space f
 	Text, // Cmd-Shift-F (rg)
 	Symbols, // Cmd-R / gs
 	Project_Symbols, // Cmd-Shift-R / gS

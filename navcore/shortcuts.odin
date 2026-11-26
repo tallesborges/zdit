@@ -5,7 +5,7 @@ import "core:unicode"
 import "core:unicode/utf8"
 
 // Shortcuts from the Vim / Zed audit: reversible jump history (Ctrl-O / Ctrl-I),
-// `*` / `#` whole-word search, and the Zed panel keys (Cmd-P, Cmd-Shift-E, Cmd-W).
+// `*` / `#` whole-word search, and the Zed panel keys (Cmd-Shift-E, Cmd-W).
 
 // ---------------------------------------------------------------- jump history
 // app.jumps is a list with a position, like browser history. app.jump_pos == len means
@@ -172,7 +172,8 @@ search_word_under_cursor :: proc(app: ^App, forward: bool) {
 
 // ---------------------------------------------------------------- Zed panel keys
 
-// Cmd-P: opens the file picker, or closes it when it is open (Zed's file_finder::Toggle).
+// Key.Files (Space f from the Cmd-P palette): opens the file picker, or closes it when it
+// is open.
 toggle_picker :: proc(app: ^App) {
 	if app.mode == .Picker {
 		picker_event(app, Key.Escape)

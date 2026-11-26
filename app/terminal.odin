@@ -57,6 +57,7 @@ Terminal :: struct {
 	wake_pending:   bool, // atomic: one wake in the queue at a time
 	notify:         proc(), // wakes the main loop; nil in tests (they tick by hand)
 	no_user_config: bool, // tests: zdit's settings only
+	palette_from:   bool, // the Cmd-P palette was opened from the terminal (palette_after)
 }
 
 Key_Owner :: enum u8 {
@@ -737,7 +738,7 @@ terminal_route :: proc(act: nav.Key_Action) -> Terminal_Route {
 	#partial switch act {
 	case .Terminal_Toggle, .Terminal_Focus, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global:
 		return .App
-	case .Files_Toggle, .Symbols, .Project_Symbols, .Grep_Open, .Changes_Open, .Reveal_Toggle, .Keys_Toggle:
+	case .Palette_Toggle, .Symbols, .Project_Symbols, .Grep_Open, .Changes_Open, .Reveal_Toggle, .Keys_Toggle:
 		return .Navigator
 	case .Close:
 		return .Hide
@@ -758,6 +759,7 @@ terminal_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		run_global(st, act, ev->isARepeat())
 	case .Navigator:
 		terminal_keys(st, false)
+		st.term.palette_from = act == .Palette_Toggle
 		run_global(st, act, ev->isARepeat())
 	case .Hide:
 		if !ev->isARepeat() {

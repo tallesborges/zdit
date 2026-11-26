@@ -321,11 +321,19 @@ Keys: after g, z, d, [, ], or Space, a pause of half a second shows the keys tha
        shows every key of the view, global shortcuts too, in the code, the tree, the
        Git sidebar, and the gd / gr / gR lists; the next key works as usual. Esc
        cancels. Keys are shown in groups (Move, Jump, Search, Select & copy, Symbols &
-       references, Git review, Files & tree, Tabs & windows, Lists & input, Help).
+       references, Git review, Files & tree, Tabs & windows, Terminal, Lists & input,
+       Help).
        Cmd-/ (or Space ? in those views) lists all keys the same way, this view's
        first, and filters them as you type: a key, what it does, a group, or a view
        (Space is a letter there); Esc or Enter goes back to the view as it was. Keys
        cannot be remapped.
+Commands: Cmd-P lists the commands of the view (its chords and Cmd / Ctrl-Shift
+       shortcuts, one row each with all its keys, in the same groups) and filters them
+       as you type: what it does, a key, or a group (Space is a letter there). Enter
+       or a click runs the selected one in the view, as its keys would; Esc (or Cmd-P
+       again) closes the list and the view is as it was. Up/Down or Ctrl-P/Ctrl-N
+       move. Opened from the terminal, the commands are the code's; Esc gives the
+       keyboard back to the terminal.
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
 Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
@@ -346,10 +354,9 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        cuts large hunks to fit ("… N more lines"), and needs at least 8 text rows.
        Outline aliases: gs, gO, Space s, Cmd-Shift-O as Cmd-R; gS, Space S, Cmd-T as
        Cmd-Shift-R.
-Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E show the
-       file in the tree (from the tree: back to the code), Cmd-W closes the open panel
-       (picker, search, changes, / input), else the active tab. g / also opens project
-       search.
+Zed:   Cmd-Shift-F project search, Cmd-Shift-E show the file in the tree (from the
+       tree: back to the code), Cmd-W closes the open panel (picker, search, changes,
+       / input), else the active tab. g / also opens project search.
 Tabs:  one tab per open file; opening a file that has a tab shows that tab, with its
        cursor and scroll. Cmd-Shift-] / Cmd-Shift-[ next / previous tab (not jumps:
        Ctrl-O / Ctrl-I history is separate). Closing a tab shows the one used before
@@ -373,9 +380,9 @@ Terminal: Cmd-J shows a shell in a panel under the code, as wide as the window, 
        (with the panel hidden: shows it). A click picks the pane; drag the line above
        the panel to resize it. In the terminal, keys go to the shell (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
-       panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P, Cmd-R,
-       Cmd-T, Cmd-Shift-F, Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the
-       code and open their view there. When the shell exits, the panel closes and the
+       panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P (the
+       command palette), Cmd-R, Cmd-T, Cmd-Shift-F, Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/
+       give the keyboard to the code and open their view there. When the shell exits, the panel closes and the
        next Cmd-J starts a new shell. Settings: the Ghostty config, then
        ~/Library/Application Support/zdit/ghostty (or $ZDIT_GHOSTTY_CONFIG).
 
@@ -403,7 +410,7 @@ Terminal: Cmd-J shows a shell in a panel under the code, as wide as the window, 
               shell while selecting, search with / and hide the matches with Esc, and
               check text, pixels, and the system clipboard
   --selftest-keys  write sample files into an empty folder and drive Ctrl-O / Ctrl-I /
-              Tab, * and #, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and Cmd-W on each
+              Tab, * and #, Ctrl-P, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and Cmd-W on each
               panel through the key handler; the last Cmd-W must quit
   --selftest-memory  write sample files into an empty folder and repeat a round of
               redraws (scrolling, picker, project search, changes, symbols, tabs, tree,
@@ -673,6 +680,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			}
 			ev = app->nextEventMatchingMask(NS.EventMaskAny, NS.Date.distantPast(), NS.DefaultRunLoopMode, true)
 		}
+		palette_after(st)
 		chrome_tick(st)
 		terminal_loop(st)
 		app->updateWindows()
@@ -829,6 +837,35 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 				terminal_keys(st, !st.term.keys)
 			}
 		}
+	}
+}
+
+// After the Cmd-P palette closed: runs the command it left for the app (Cmd-W, Cmd-Q,
+// Cmd-J, ...). Opened from the terminal (the navigator took the keyboard for it), the
+// command runs as the terminal would: Esc, and the commands that keep the terminal's
+// keyboard (terminal_route .App), give it back; Cmd-W hides the panel; the others stay in
+// the code. Never typed into the shell.
+palette_after :: proc(st: ^State) {
+	if st.app.keys.open && st.app.keys.run {
+		return
+	}
+	act, app_only, cancelled := nav.palette_take(&st.app)
+	from_term := st.term.palette_from
+	st.term.palette_from = false
+	if from_term && st.term.shown {
+		if cancelled || (act != .None && terminal_route(act) == .App) {
+			terminal_keys(st, true)
+		}
+		if act == .Close && app_only {
+			terminal_show(st, false)
+			return
+		}
+	}
+	if app_only {
+		run_global(st, act, false)
+	}
+	if act != .None || cancelled {
+		st.dirty = true
 	}
 }
 

@@ -135,9 +135,8 @@ key_event :: proc(chars, ign: string, code: u16, flags: NS.EventModifierFlags) -
 }
 
 // Cmd-Option-P reaches the Preview switch of the open list only: it is not Cmd-P (no
-// file picker opens, and in the file picker it does not close it), it types nothing
-// into the query, and outside a list it does nothing. Cmd-P and Cmd-Shift-Option-P are
-// unchanged.
+// command palette opens), it types nothing into the query, and outside a list it does
+// nothing. Cmd-Shift-Option-P is unchanged; Cmd-P opens the palette, also over a list.
 @(test)
 test_preview_shortcut_route :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -169,17 +168,25 @@ test_preview_shortcut_route :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.mode, nav.Mode.Normal)
 	testing.expect_value(t, app.preview_on, nav.PREVIEW_DEFAULTS)
 
-	handle_key(st, cmd_p) // the file picker
+	handle_key(st, cmd_p) // the command palette
+	testing.expect(t, app.keys.open && app.keys.run && app.mode == .Normal)
+	nav.handle_event(app, nav.Key.Escape)
+	handle_key(st, key_event("\x10", "p", 35, {.Control})) // Ctrl-P: the file picker
 	testing.expect_value(t, app.mode, nav.Mode.Picker)
 	nav.handle_event(app, 'm')
 	handle_key(st, cmd_opt_p)
-	testing.expect_value(t, app.mode, nav.Mode.Picker) // not closed, as Cmd-P would
+	testing.expect_value(t, app.mode, nav.Mode.Picker)
+	testing.expect(t, !app.keys.open)
 	testing.expect(t, app.preview_on[.Files])
 	testing.expect_value(t, string(app.picker.query[:]), "m") // nothing typed
 	handle_key(st, cmd_opt_shift_p)
 	testing.expect(t, app.preview_on[.Files])
 	handle_key(st, cmd_opt_p)
 	testing.expect(t, !app.preview_on[.Files])
+	handle_key(st, cmd_p) // the palette over the list; Esc: the list as it was
+	testing.expect(t, app.keys.open && app.keys.ctx == .Files)
+	nav.handle_event(app, nav.Key.Escape)
+	testing.expect(t, app.mode == .Picker && string(app.picker.query[:]) == "m")
 	nav.handle_event(app, nav.Key.Escape)
 
 	handle_key(st, key_event("r", "r", 15, {.Command})) // Cmd-R

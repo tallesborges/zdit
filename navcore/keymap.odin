@@ -7,10 +7,11 @@ import "core:time"
 import "core:unicode/utf8"
 
 // Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
-// and in which views. The which-key hint (a pause after g, z, d, [, ], or Space), the Space
-// overview, and the Cmd-/ list (keys.odin) show it. Prefix chords (g d, z z, ] c,
-// Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through it: chord_action and
-// global_action read the table, so what is shown is what runs. Single keys (j, n,
+// and in which views. The which-key hint (a pause after g, z, d, [, ], or Space), the
+// Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show it. Prefix
+// chords (g d, z z, ] c, Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through
+// it: chord_action and global_action read the table, so what is shown is what runs (the
+// palette runs a row's action the same way). Single keys (j, n,
 // Enter, ...) are handled by each view's event procedure; keymap_test.odin checks that
 // those procedures and the table agree, key by key. Keys cannot be remapped.
 
@@ -24,7 +25,7 @@ Key_Context :: enum u8 {
 	Tree_Filter, // the tree filtered by /, after the typing
 	Tree_Filter_Input, // /: typing the name to keep
 	Changes,
-	Files, // Ctrl-P, Cmd-P
+	Files, // Ctrl-P, Space f
 	Search, // the / input
 	Line_Jump, // the : input
 	Grep, // Cmd-Shift-F
@@ -33,6 +34,7 @@ Key_Context :: enum u8 {
 	Locations, // gd / gr with several places
 	Project_Uses, // gR
 	Keys, // the Cmd-/ list
+	Palette, // the Cmd-P command palette
 }
 
 Key_Contexts :: bit_set[Key_Context]
@@ -55,6 +57,7 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Locations       = "gd / gr list",
 	.Project_Uses    = "gR list",
 	.Keys            = "keys",
+	.Palette         = "commands",
 }
 
 @(private)
@@ -112,7 +115,7 @@ Key_Action :: enum u8 {
 	Inline_Diff,
 	// Global shortcuts (Cmd, Ctrl-Shift, and Ctrl-`): global_event, or the app for the
 	// last six.
-	Files_Toggle,
+	Palette_Toggle,
 	Tree_Toggle,
 	Changes_Open,
 	Reveal_Toggle,
@@ -348,11 +351,20 @@ BINDINGS := [?]Binding {
 	{keys = {"PgDn"}, does = "page down", ctx = {.Keys}, group = .Move},
 	{keys = {"PgUp"}, does = "page up", ctx = {.Keys}, group = .Move},
 	{keys = {"Enter", "Esc"}, does = "close; the view is as it was", ctx = {.Keys}, group = .Lists},
+	// The Cmd-P palette.
+	{label = "type", does = "filter: what a command does, its keys, a group (Space too)", ctx = {.Palette}, text = .Letters_And_Space, group = .Lists},
+	{keys = {"Backspace"}, does = "delete the last letter", ctx = {.Palette}, group = .Lists},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Palette}, group = .Move},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Palette}, group = .Move},
+	{keys = {"PgDn"}, does = "page down", ctx = {.Palette}, group = .Move},
+	{keys = {"PgUp"}, does = "page up", ctx = {.Palette}, group = .Move},
+	{keys = {"Enter"}, does = "run the command in the view", ctx = {.Palette}, group = .Lists},
+	{keys = {"Esc"}, does = "close; the view is as it was", ctx = {.Palette}, group = .Lists},
 	// Space, where it is a prefix.
 	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
 	// Everywhere.
-	{keys = {"Cmd-P"}, does = "find files by name (again: close)", ctx = EVERYWHERE, act = .Files_Toggle, also = "picker", group = .Files},
+	{keys = {"Cmd-P"}, does = "run a command by name (again: close)", ctx = EVERYWHERE, act = .Palette_Toggle, also = "command palette actions Zed", group = .Help},
 	{keys = {"Cmd-R", "Cmd-Shift-O"}, does = "symbols in this file", ctx = EVERYWHERE, act = .Symbols, also = "outline Zed", group = .Symbols},
 	{keys = {"Cmd-T", "Cmd-Shift-R"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
@@ -412,7 +424,7 @@ key_pending :: proc(app: ^App) -> Key_Prefix {
 // The view that has the keyboard.
 key_context :: proc(app: ^App) -> Key_Context {
 	if app.keys.open {
-		return .Keys
+		return .Palette if app.keys.run else .Keys
 	}
 	switch app.mode {
 	case .Normal:
@@ -506,8 +518,10 @@ global_action :: proc(spec: string) -> Key_Action {
 // runs itself (Close, Quit, Copy, New_Window, Terminal_Toggle, Terminal_Focus).
 global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 	#partial switch act {
-	case .Files_Toggle:
-		return .Files, true
+	case .Palette_Toggle:
+		return .Palette, true
+	case .Files_Open:
+		return .Files, true // Space f from the palette
 	case .Symbols:
 		return .Symbols, true
 	case .Project_Symbols:
@@ -530,6 +544,22 @@ global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 		return .Keys, true
 	}
 	return {}, false
+}
+
+// Whether `act` has a chord in the table (key_run runs it).
+@(private)
+action_has_chord :: proc(act: Key_Action) -> bool {
+	for &b in BINDINGS {
+		if b.act != act {
+			continue
+		}
+		for k in b.keys {
+			if strings.index_byte(k, ' ') > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Runs a chord. `count` is the count typed before the prefix (12gg).

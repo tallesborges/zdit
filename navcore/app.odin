@@ -38,7 +38,7 @@ Key :: enum {
 	Changes, // open the Git changes view
 	Ctrl_I, // jump forward
 	Tab, // jump forward in the reader
-	Files, // Cmd-P: toggle the file picker
+	Files, // toggle the file picker (the palette's Space f command)
 	Reveal, // Cmd-Shift-E: show the current file in the tree, or go back to the code
 	Symbols, // Cmd-R: symbols in the current file
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
@@ -46,6 +46,7 @@ Key :: enum {
 	Project_Symbols, // Cmd-Shift-R: symbols in all files
 	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
 	Keys, // Cmd-/: the list of keys (keys.odin)
+	Palette, // Cmd-P: the command palette (keys.odin)
 }
 
 Event :: union {
@@ -242,15 +243,34 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer tree_query_check(app)
 	defer visual_check(app)
 	defer preview_check(app)
+	ev := ev
 	if app.keys.open {
-		// The Cmd-/ list has the keyboard. A global shortcut closes it, then runs (Cmd-/
-		// only closes it).
-		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys}
+		// The Cmd-/ list or the palette has the keyboard. A global shortcut closes it,
+		// then runs (its own key only closes it: Cmd-/ the list, Cmd-P the palette).
+		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 		if k, is_key := ev.(Key); is_key && k in GLOBAL {
+			run := app.keys.run
 			keys_close(app)
-			if k == .Keys {
+			if k == (.Palette if run else .Keys) {
+				app.keys.cancelled = run
 				return
 			}
+		} else if app.keys.run {
+			act, picked := palette_event(app, ev)
+			if !picked {
+				return
+			}
+			// The view has the keyboard again: run the command there, as its keys would.
+			gk, is_event := global_event(act)
+			if !is_event {
+				if action_has_chord(act) {
+					key_run(app, act, 0)
+				} else {
+					app.keys.app_only = true // the app runs it (palette_take)
+				}
+				return
+			}
+			ev = gk
 		} else {
 			keys_event(app, ev)
 			return
@@ -258,6 +278,11 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok && k == .Keys {
 		keys_toggle(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Palette {
+		prefix_clear(app)
+		palette_open(app)
 		return
 	}
 	if k, ok := ev.(Key); ok {
@@ -396,7 +421,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			} else {
 				app.search_hidden = len(app.last_search) > 0
 			}
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {

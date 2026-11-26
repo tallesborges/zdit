@@ -201,7 +201,7 @@ test_tree_filter :: proc(t: ^testing.T) {
 	testing.expect_value(t, sel(app), "src/util/mod.rs")
 	testing.expect(t, tr.expanded["src"] && tr.expanded["src/util"] && !tr.expanded["src/net"])
 
-	// Leaving the tree (Cmd-P) ends the filter as Esc does.
+	// Leaving the tree (the file picker) ends the filter as Esc does.
 	reveal_toggle(app)
 	testing.expect_value(t, app.mode, Mode.Tree)
 	rows1, sel1 := rows(app), sel(app)

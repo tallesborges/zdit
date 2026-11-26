@@ -260,7 +260,7 @@ test_word_helpers :: proc(t: ^testing.T) {
 	testing.expect(t, !found) // only inside longer words
 }
 
-// Zed panel keys: Cmd-P toggles the picker, Cmd-Shift-E reveals and returns, Cmd-W
+// Zed panel keys: Key.Files toggles the picker, Cmd-Shift-E reveals and returns, Cmd-W
 // (close_panel) closes the focused panel and reports when none is open.
 @(test)
 test_zed_panel_keys :: proc(t: ^testing.T) {

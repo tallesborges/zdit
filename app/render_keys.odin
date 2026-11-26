@@ -302,6 +302,8 @@ KEYS_KEY_CELLS :: 22
 // The Cmd-/ list, in the list panel over the view: the filter line, then the view's own
 // keys under their group headings, then the other views' keys the same way, with the
 // views they work in on the right. A line marks where the other views' part starts.
+// The Cmd-P palette is drawn the same way with the view's commands only, each with all
+// its keys.
 build_keys_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if !app.keys.open {
 		return
@@ -316,20 +318,24 @@ build_keys_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	x := px + cw
 	max_cells := (pw - 2 * cw) / cw
 
-	n := push_str(r, "? ", x, py, C_ACCENT)
+	n := push_str(r, "> " if ks.run else "? ", x, py, C_ACCENT)
 	n += push_str(r, string(ks.query[:]), x + n * cw, py, C_FG)
 	push_rect(r, x + n * cw, py, cw, lh, C_CURSOR)
 	if len(ks.query) == 0 {
-		n += 1 + push_str(r, "type to filter: a key, what it does, a group, or a view", x + (n + 1) * cw, py, SYM_MUTED)
+		hint := "type a command: what it does, its keys, or a group; Enter runs it" if ks.run else "type to filter: a key, what it does, a group, or a view"
+		n += 1 + push_str(r, hint, x + (n + 1) * cw, py, SYM_MUTED)
 	}
 	info := fmt.tprintf("%d keys in the %s, %d in other views", ks.here, nav.KEY_CONTEXT_NAMES[ks.ctx], ks.others)
+	if ks.run {
+		info = fmt.tprintf("%d commands in the %s", ks.here, nav.KEY_CONTEXT_NAMES[ks.ctx])
+	}
 	if in_ := utf8.rune_count(info); in_ < max_cells - n - 2 {
 		push_str(r, info, px + pw - (in_ + 1) * cw, py, SYM_MUTED)
 	}
 	push_rect(r, px, py + lh, pw, max(1, cw / 8), C_BORDER)
 
 	if len(ks.rows) == 0 {
-		push_str(r, "no key matches", x, py + lh + lh / 8, SYM_MUTED)
+		push_str(r, "no command matches" if ks.run else "no key matches", x, py + lh + lh / 8, SYM_MUTED)
 		return
 	}
 	end := min(ks.scroll + app.picker_rows, len(ks.rows))
@@ -358,7 +364,8 @@ build_keys_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			push_clipped(r, where_, px + pw - (where_n + 1) * cw, ry, muted, where_n)
 		}
 		kx := x + 2 * cw // keys are indented under their heading
-		push_clipped(r, nav.binding_keys(b), kx, ry, on_select(C_ACCENT) if selected else C_ACCENT, KEYS_KEY_CELLS - 2)
+		keys := nav.palette_keys(app, row) if ks.run else nav.binding_keys(b)
+		push_clipped(r, keys, kx, ry, on_select(C_ACCENT) if selected else C_ACCENT, KEYS_KEY_CELLS - 2)
 		push_clipped(r, b.does, x + (KEYS_KEY_CELLS + 2) * cw, ry, C_FG, max_cells - KEYS_KEY_CELLS - 2 - where_n - 2)
 	}
 }

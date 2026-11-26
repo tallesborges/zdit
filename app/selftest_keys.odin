@@ -14,7 +14,7 @@ import "../perf"
 // --selftest-keys: writes sample files into an empty folder (a Git repository with
 // staged files, for the changes view), opens one, and drives the audit shortcuts with
 // key events posted to the app's own queue, so they go through handle_key: Ctrl-O,
-// Ctrl-I, Tab, * and # on a UTF-8 word, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and
+// Ctrl-I, Tab, * and # on a UTF-8 word, Ctrl-P, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and
 // Cmd-W on each panel, then file tabs: Cmd-Shift-] / [, Cmd-W closing tabs (the last
 // one keeps the window), and finally Cmd-Q, which must quit.
 
@@ -26,7 +26,7 @@ K_Check :: enum {
 	Opened,
 	Moved, // j j j
 	Jumped_End, // G
-	Picked, // Cmd-P util Enter
+	Picked, // Ctrl-P util Enter
 	Back_End, // Ctrl-O
 	Back_Start, // Ctrl-O
 	Forward_End, // Ctrl-I
@@ -35,7 +35,7 @@ K_Check :: enum {
 	Star, // /naïve = Enter, *: the next whole "naïve", not "naïveté"
 	Hash, // #
 	Star_Back, // Ctrl-O after # and *
-	Picker_Toggle, // Cmd-P, Cmd-P
+	Palette_Toggle, // Cmd-P, Cmd-P
 	Grep_Closed, // Cmd-Shift-F, Cmd-W
 	G_Slash, // g /
 	G_Slash_Closed, // Cmd-W
@@ -168,6 +168,7 @@ ktest_start :: proc(st: ^State) {
 	hash := k("#", 20, {.Shift}, "3")
 	slash := k("/", 44)
 	cmd_p := Key_Post{"p", "p", 35, {.Command}}
+	ctrl_p := Key_Post{"\x10", "p", 35, {.Control}}
 	cmd_w := Key_Post{"w", "w", 13, {.Command}}
 	cmd_sf := Key_Post{"f", "F", 3, {.Command, .Shift}}
 	cmd_se := Key_Post{"e", "E", 14, {.Command, .Shift}}
@@ -176,7 +177,7 @@ ktest_start :: proc(st: ^State) {
 	add(t, .Opened)
 	add(t, .Moved, j, j, j)
 	add(t, .Jumped_End, G)
-	s := add(t, .Picked, cmd_p)
+	s := add(t, .Picked, ctrl_p)
 	add_chars(s, "util")
 	append(&s.keys, enter)
 	add(t, .Back_End, ctrl_o)
@@ -189,7 +190,7 @@ ktest_start :: proc(st: ^State) {
 	append(&s.keys, enter, star)
 	add(t, .Hash, hash)
 	add(t, .Star_Back, ctrl_o, ctrl_o)
-	add(t, .Picker_Toggle, cmd_p, cmd_p)
+	add(t, .Palette_Toggle, cmd_p, cmd_p)
 	add(t, .Grep_Closed, cmd_sf, cmd_w)
 	add(t, .G_Slash, g, slash)
 	add(t, .G_Slash_Closed, cmd_w)
@@ -269,7 +270,7 @@ ktest_check :: proc(st: ^State, i: int) {
 		what = "G: last line (a jump)"
 	case .Picked:
 		ok = path == KEYS_UTIL && app.mode == .Normal
-		what = "Cmd-P, util, Enter: util.rs open (Cmd-P = file picker)"
+		what = "Ctrl-P, util, Enter: util.rs open (Ctrl-P = file picker)"
 	case .Back_End:
 		ok = path == KEYS_MAIN && line == t.last
 		what = "Ctrl-O: back to the last line of main.rs"
@@ -294,9 +295,9 @@ ktest_check :: proc(st: ^State, i: int) {
 	case .Star_Back:
 		ok = line == 9 && strings.has_prefix(here, "naïve =")
 		what = "Ctrl-O Ctrl-O: back through # and *, to where / left the cursor"
-	case .Picker_Toggle:
-		ok = app.mode == .Normal && path == KEYS_MAIN
-		what = "Cmd-P twice: the picker opens and closes"
+	case .Palette_Toggle:
+		ok = app.mode == .Normal && !app.keys.open && path == KEYS_MAIN
+		what = "Cmd-P twice: the command palette opens and closes"
 	case .Grep_Closed:
 		ok = app.mode == .Normal && !st.quit
 		what = "Cmd-Shift-F then Cmd-W: project search opens and closes, the app stays"

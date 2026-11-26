@@ -80,9 +80,15 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 	}
 	if st.app.keys.open {
 		// The Cmd-/ list is over everything: a click closes it and does nothing else; the
-		// wheel and other buttons are ignored while it is open.
+		// wheel and other buttons are ignored while it is open. In the Cmd-P palette a
+		// click on a command runs it (as Enter), and a click outside closes it (as Esc).
 		#partial switch ev->type() {
 		case .LeftMouseDown:
+			if st.app.keys.run {
+				x, y, _ := mouse_pos(st, ev)
+				palette_click(st, x, y)
+				return
+			}
 			nav.keys_close(&st.app)
 			st.dirty = true
 			return
@@ -486,6 +492,22 @@ bar_of :: proc(st: ^State, kind: Bar_Kind) -> Bar {
 	case .None:
 	}
 	return {}
+}
+
+@(private) // package: app tests drive it without a window
+palette_click :: proc(st: ^State, x, y: int) {
+	ks := &st.app.keys
+	st.dirty = true
+	if !in_rect(x, y, st.layout.panel) {
+		nav.handle_event(&st.app, nav.Key.Escape)
+		return
+	}
+	if row := panel_row_at(st, x, y); row >= 0 {
+		if i := ks.scroll + row; i < len(ks.rows) && ks.rows[i].binding >= 0 {
+			ks.sel = i
+			nav.handle_event(&st.app, nav.Key.Enter)
+		}
+	}
 }
 
 // The visible result row of the open panel at a point, or -1 (the query line, the

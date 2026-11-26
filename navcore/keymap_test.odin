@@ -452,13 +452,20 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			app.puses.sel = 1
 		}
 	case .Keys:
-		if !app.keys.open {
+		if !app.keys.open || app.keys.run {
 			prep_reader(app)
 			keys_open(app)
 		}
 		set_text(&app.keys.query, "e")
 		keys_refilter(app)
 		keys_move(app, 2) // a key in the middle: Up and Down both move
+	case .Palette:
+		// From the reader; Enter runs "next tab" (the only tab: a message).
+		prep_reader(app)
+		palette_open(app)
+		set_text(&app.keys.query, "tab")
+		keys_refilter(app)
+		keys_move(app, 2)
 	}
 	app.message = ""
 	got := key_context(app)
@@ -565,7 +572,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 	for k in Key {
 		if k not_in GLOBAL {
 			append(&events, k)
@@ -576,7 +583,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep}
+	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -831,6 +838,133 @@ test_key_hint :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 }
 
+// ---------------------------------------------------------------- the Cmd-P palette
+
+// Types `query` into the open palette (after clearing it) and runs its first command.
+@(private = "file")
+palette_run_first :: proc(app: ^App, query: string) -> Key_Action {
+	set_text(&app.keys.query, query)
+	keys_refilter(app)
+	if app.keys.sel >= len(app.keys.rows) || app.keys.rows[app.keys.sel].binding < 0 {
+		return .None
+	}
+	act := BINDINGS[app.keys.rows[app.keys.sel].binding].act
+	handle_event(app, Key.Enter)
+	return act
+}
+
+// Cmd-P (Key.Palette) lists the view's commands, one row per command with all its keys,
+// and runs the chosen one there: a shortcut's event, a chord, or (for the app) Cmd-Q.
+// Esc, and Cmd-P again, leave the view as it was. Ctrl-P and Space are list keys there.
+// The palette never lists itself or Space ?.
+@(test)
+test_palette :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f) {
+		return
+	}
+	app := &f.app
+	prep_reader(app)
+	view := app.view
+	handle_event(app, Key.Palette)
+	testing.expect(t, app.keys.open && app.keys.run)
+	testing.expect_value(t, app.keys.ctx, Key_Context.Reader)
+	testing.expect_value(t, key_context(app), Key_Context.Palette)
+	testing.expect(t, app.keys.here > 10 && app.keys.others == 0)
+	acts: bit_set[Key_Action]
+	for row in app.keys.rows {
+		if row.binding < 0 {
+			continue
+		}
+		b := &BINDINGS[row.binding]
+		testing.expectf(t, b.act != .None && .Reader in b.ctx, "%s: not a reader command", b.does)
+		testing.expectf(t, b.act not_in acts, "%v listed twice", b.act)
+		acts += {b.act}
+	}
+	testing.expect(t, .Palette_Toggle not_in acts && .Keys_Open not_in acts && .Keys_Toggle in acts)
+	testing.expect(t, .Symbols in acts && .Scroll_Middle in acts && .Quit in acts && .Files_Open in acts)
+	// One row for g s, Cmd-R, ...: the shortcut runs it; the shortcuts are shown first.
+	set_text(&app.keys.query, "symbols in this file")
+	keys_refilter(app)
+	row := app.keys.rows[app.keys.sel]
+	testing.expect_value(t, BINDINGS[row.binding].act, Key_Action.Symbols)
+	testing.expect_value(t, palette_keys(app, row), "Cmd-R, Cmd-Shift-O, g s, g O, Space s")
+	testing.expect(t, has_cmd_key(&BINDINGS[row.binding]))
+	// A key name finds it too; Space and Ctrl-P are list keys, not a prefix or files.
+	set_text(&app.keys.query, "")
+	keys(app, 'c', 'm', 'd', '-', 'r', ' ')
+	testing.expect_value(t, string(app.keys.query[:]), "cmd-r ")
+	testing.expect_value(t, key_pending(app), Key_Prefix.None)
+	handle_event(app, Key.Ctrl_P)
+	testing.expect(t, app.keys.open && app.mode == .Normal)
+	// Esc: nothing ran, the view is as it was.
+	handle_event(app, Key.Escape)
+	testing.expect(t, !app.keys.open && app.mode == .Normal && app.view == view)
+	act, app_only, cancelled := palette_take(app)
+	testing.expect(t, act == .None && !app_only && cancelled)
+	// Cmd-P again closes it the same way; Cmd-/ in it opens the list of keys instead.
+	handle_event(app, Key.Palette)
+	handle_event(app, Key.Palette)
+	testing.expect(t, !app.keys.open)
+	_, _, cancelled = palette_take(app)
+	testing.expect(t, cancelled)
+	handle_event(app, Key.Palette)
+	handle_event(app, Key.Keys)
+	testing.expect(t, app.keys.open && !app.keys.run && app.keys.ctx == .Reader)
+	handle_event(app, Key.Escape)
+
+	// A shortcut's command: its event.
+	handle_event(app, Key.Palette)
+	testing.expect_value(t, palette_run_first(app, "symbols in this file"), Key_Action.Symbols)
+	testing.expect_value(t, app.mode, Mode.Symbols)
+	act, app_only, cancelled = palette_take(app)
+	testing.expect(t, act == .Symbols && !app_only && !cancelled)
+	// A chord's command: zz, in the reader as it was.
+	prep_reader(app)
+	app.view.top = 0
+	handle_event(app, Key.Palette)
+	testing.expect_value(t, palette_run_first(app, "middle"), Key_Action.Scroll_Middle)
+	testing.expect(t, app.view.top > 0 && app.view.cursor == view.cursor)
+	// The app's commands: left for the app, nothing run here.
+	handle_event(app, Key.Palette)
+	testing.expect_value(t, palette_run_first(app, "quit"), Key_Action.Quit)
+	act, app_only, _ = palette_take(app)
+	testing.expect(t, act == .Quit && app_only)
+	testing.expect(t, !app.keys.open && app.mode == .Normal)
+
+	// From the tree: its commands; Space f's opens the file list, and Esc goes back.
+	prep(t, app, .Tree)
+	handle_event(app, Key.Palette)
+	testing.expect_value(t, app.keys.ctx, Key_Context.Tree)
+	testing.expect_value(t, palette_run_first(app, "find files"), Key_Action.Files_Open)
+	testing.expect_value(t, app.mode, Mode.Picker)
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, app.mode, Mode.Tree)
+
+	// From the file list: its commands (Preview), and Esc goes back to the list as it was.
+	handle_event(app, Key.Ctrl_P)
+	keys(app, 'l', 'i', 'b')
+	handle_event(app, Key.Palette)
+	testing.expect_value(t, app.keys.ctx, Key_Context.Files)
+	set_text(&app.keys.query, "preview")
+	keys_refilter(app)
+	testing.expect_value(t, BINDINGS[app.keys.rows[app.keys.sel].binding].act, Key_Action.Preview_Toggle)
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, app.mode, Mode.Picker)
+	testing.expect_value(t, string(app.picker.query[:]), "lib")
+}
+
+@(private = "file")
+has_cmd_key :: proc(b: ^Binding) -> bool {
+	for k in b.keys {
+		if is_global_spec(k) {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------------------------------------------------------------- the Cmd-/ list
 
 // Cmd-/ (Key.Keys) from a list keeps the list as it was: Esc returns to it with its
@@ -966,7 +1100,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 6, Tabs & windows 9, Terminal 2, Help 3")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 5, Tabs & windows 9, Terminal 2, Help 4")
 	// Aliases: g s next to Cmd-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

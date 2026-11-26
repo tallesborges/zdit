@@ -105,3 +105,90 @@ test_panel_click_geometry :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.mode, nav.Mode.Normal)
 	testing.expect_value(t, app.doc.path, "f00.txt")
 }
+
+// Headless: the Cmd-P palette. A click on a command row runs it (Cmd-B: the tree hides),
+// a click on a heading does nothing, a click outside closes it as Esc. A command the app
+// runs (Cmd-W: close the tab) runs after the palette closes (palette_after); Cmd-Q quits.
+@(test)
+test_palette_click :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zdit-app-palette-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	for i in 0 ..< 3 {
+		_ = os.write_entire_file(fmt.tprintf("%s/f%02d.txt", dir, i), "alpha beta\n")
+	}
+	st := new(State)
+	defer free(st)
+	app := &st.app
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	start := time.tick_now()
+	for !app.files_done && time.duration_seconds(time.tick_since(start)) < 5 {
+		nav.app_tick(app)
+		time.sleep(time.Millisecond)
+	}
+	gc := &st.r.gc
+	gc.scale = 2
+	gc.cell_w = 18
+	gc.line_h = 37
+	st.scale = 2
+	st.px_w, st.px_h = 2400, 1600
+	testing.expect(t, nav.open_path(app, "f00.txt"))
+	app.mode = .Normal
+	app.tree_shown = true
+	relayout :: proc(st: ^State) {
+		st.layout = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+	}
+	ks := &app.keys
+	lh := gc.line_h
+	row_y :: proc(st: ^State, i: int) -> int {
+		lh := st.r.gc.line_h
+		return st.layout.panel[1] + (i - st.app.keys.scroll + 1) * lh + lh / 8 + lh / 2
+	}
+
+	nav.handle_event(app, nav.Key.Palette)
+	relayout(st)
+	keys :: proc(app: ^nav.App, s: string) {
+		for r in s {
+			nav.handle_event(app, r)
+		}
+	}
+	keys(app, "folder tree")
+	sel := ks.sel
+	testing.expect(t, ks.rows[sel].binding >= 0 && nav.BINDINGS[ks.rows[sel].binding].act == .Tree_Toggle)
+	x := st.layout.panel[0] + st.layout.panel[2] / 2
+	palette_click(st, x, row_y(st, 0)) // a heading
+	testing.expect(t, ks.open && app.tree_shown)
+	palette_click(st, x, row_y(st, sel))
+	testing.expect(t, !ks.open && !app.tree_shown)
+	palette_after(st)
+	testing.expect(t, !st.quit)
+
+	// Outside: Esc.
+	nav.handle_event(app, nav.Key.Palette)
+	relayout(st)
+	palette_click(st, 2, st.px_h - lh / 2)
+	testing.expect(t, !ks.open && app.mode == .Normal && app.doc != nil)
+	palette_after(st)
+
+	// Cmd-W from the palette closes the tab, after the palette is closed; Cmd-Q quits.
+	testing.expect(t, nav.open_path(app, "f01.txt"))
+	app.mode = .Normal
+	tabs := len(app.tabs)
+	nav.handle_event(app, nav.Key.Palette)
+	keys(app, "close the panel")
+	nav.handle_event(app, nav.Key.Enter)
+	testing.expect_value(t, len(app.tabs), tabs) // not yet: the app runs it
+	palette_after(st)
+	testing.expect_value(t, len(app.tabs), tabs - 1)
+	testing.expect(t, !st.quit)
+	nav.handle_event(app, nav.Key.Palette)
+	keys(app, "quit")
+	nav.handle_event(app, nav.Key.Enter)
+	palette_after(st)
+	testing.expect(t, st.quit)
+}

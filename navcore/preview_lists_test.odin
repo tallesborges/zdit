@@ -154,7 +154,7 @@ list_state :: proc(app: ^App) -> State_Of {
 
 // Cmd-Option-P (Key.Preview_Toggle) in each list: flips that list's switch only, keeps
 // the query, the selected row, and the focus; off goes back to the origin, on shows the
-// selected row at once. Outside a list it does nothing (not Cmd-P either).
+// selected row at once. Outside a list it does nothing (not the file picker either).
 @(test)
 test_preview_switch_in_every_list :: proc(t: ^testing.T) {
 	e: Env
