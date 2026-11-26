@@ -102,8 +102,14 @@ doc_carry_spans :: proc(old, new: ^Document, df: Text_Diff) {
 	new.interim = out[:]
 }
 
+// A file that becomes empty is shown empty only when it has been empty this long: an
+// in-place write (truncate, then write) is empty in between, and a read there would
+// lose the reading place and the selection.
+EMPTY_CONFIRM :: 0.25
+
 // Re-reads `d` from disk. Returns the document to use from now on: `d` when the file
-// is unchanged or cannot be read (then d.missing says whether it was deleted).
+// is unchanged or cannot be read (then d.missing says whether it was deleted), or when
+// it was just emptied (then d.stale is set and a re-read is scheduled).
 reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 	full := join_path(app.root, d.path)
 	defer delete(full)
@@ -119,6 +125,19 @@ reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 			set_message(app, "cannot read %s", d.path)
 		}
 		return d
+	}
+	if len(data) == 0 && len(d.text) > 0 {
+		if mtime, merr := os.modification_time_by_path(full); merr == nil {
+			// A modification time in the future (a clock change) is not a recent write.
+			age := time.duration_seconds(time.since(mtime))
+			if age >= 0 && age < EMPTY_CONFIRM {
+				delete(data)
+				d.stale = true
+				d.missing = false
+				file_watch_recheck(&app.file_watch, EMPTY_CONFIRM - age)
+				return d
+			}
+		}
 	}
 	d.stale = false
 	d.missing = false

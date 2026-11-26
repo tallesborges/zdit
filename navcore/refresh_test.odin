@@ -333,3 +333,51 @@ test_refresh_picker_open :: proc(t: ^testing.T) {
 	handle_event(app, Key.Enter)
 	testing.expect_value(t, app.doc.path, selected)
 }
+
+// An in-place write truncates the file, then writes it. A read between the two sees an
+// empty file; it must not replace the shown text (the reading place and the selection
+// would be lost). A file that stays empty is shown empty soon after.
+@(test)
+test_refresh_truncate_then_write :: proc(t: ^testing.T) {
+	f: Fixture
+	body := lines("v", 40)
+	setup(t, &f, {"src/main.rs", body})
+	defer teardown(&f)
+	app := &f.app
+	testing.expect(t, open_path(app, "src/main.rs"))
+	app.mode = .Normal
+	for _ in 0 ..< 20 {
+		handle_event(app, 'j')
+	}
+	handle_event(app, 'V')
+	handle_event(app, 'j') // lines 21-22 selected
+	line := line_of(app.doc, app.view.cursor)
+	text := strings.clone(string(app.doc.text[line_start(app.doc, line):line_end(app.doc, line)]), context.temp_allocator)
+
+	// The truncation, then a pause longer than the watchers' settle times.
+	put(&f, "src/main.rs", "")
+	start := time.tick_now()
+	for time.duration_milliseconds(time.tick_since(start)) < 150 {
+		app_tick(app)
+		testing.expect(t, len(app.doc.text) > 0, "an empty read replaced the text")
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Line)
+
+	// The write: three lines added above. The cursor and the selection stay on the text.
+	want_text = strings.concatenate({"// a\n// b\n// c\n", body}, context.temp_allocator)
+	put(&f, "src/main.rs", want_text)
+	testing.expect(t, until(&f, doc_has_text))
+	nl := line_of(app.doc, app.view.cursor)
+	testing.expect_value(t, nl, line + 3)
+	testing.expect_value(t, string(app.doc.text[line_start(app.doc, nl):line_end(app.doc, nl)]), text)
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Line)
+	testing.expect(t, app.visual.doc == app.doc)
+
+	// Emptied for good: shown empty, the selection ends.
+	want_text = ""
+	put(&f, "src/main.rs", "")
+	testing.expect(t, until(&f, doc_has_text))
+	testing.expect_value(t, app.visual.kind, Visual_Kind.None)
+	testing.expect_value(t, app.view.cursor, 0)
+}

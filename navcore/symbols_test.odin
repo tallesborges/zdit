@@ -4,6 +4,7 @@ import "core:bytes"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -60,11 +61,18 @@ check_invariant :: proc(t: ^testing.T, app: ^App, loc := #caller_location) {
 	}
 }
 
-// Ticks until the list is ready and `pred` holds (or 5 s pass).
+// How long a wait for a background parse may take before the test fails. It ends as
+// soon as the list is ready; the budget only bounds a hang. The 640 KB fixture below
+// parses in about 1 s in a debug build, and took up to 9 s with three test runs sharing
+// the CPU (the file is highlighted at the same time).
+@(private = "file")
+WAIT_SECONDS :: 30
+
+// Ticks until the list is ready and `pred` holds (or WAIT_SECONDS pass).
 @(private = "file")
 wait_for :: proc(t: ^testing.T, e: ^Env, pred: proc(app: ^App) -> bool = nil, loc := #caller_location) -> bool {
 	start := time.tick_now()
-	for time.duration_seconds(time.tick_since(start)) < 5 {
+	for time.duration_seconds(time.tick_since(start)) < WAIT_SECONDS {
 		app_tick(&e.app)
 		check_invariant(t, &e.app, loc)
 		if symbols_ready(&e.app) && e.app.symbols.job == nil && (pred == nil || pred(&e.app)) {
@@ -72,7 +80,7 @@ wait_for :: proc(t: ^testing.T, e: ^Env, pred: proc(app: ^App) -> bool = nil, lo
 		}
 		time.sleep(2 * time.Millisecond)
 	}
-	testing.expect(t, false, "symbol list not ready in 5 s", loc = loc)
+	testing.expect(t, false, "symbol list not ready in time", loc = loc)
 	return false
 }
 
@@ -309,19 +317,27 @@ test_symbols_file_switch :: proc(t: ^testing.T) {
 		fmt.sbprintf(&big, "fn big_%d() {{ let x = %d; }}\n", i, i)
 	}
 	e: Env
-	make_env(t, &e, {"big.rs", strings.to_string(big), "small.md", "# One\n\n## Two\n"})
+	make_env(t, &e, {"big.rs", strings.to_string(big), "small.md", "# One\n\n## Two\n", "a.rs", "fn first() {}\nfn second() {}\n"})
 	defer free_env(&e)
 	app := &e.app
-	testing.expect(t, open_path(app, "big.rs"))
+	testing.expect(t, open_path(app, "a.rs"))
 	app.mode = .Normal
-	handle_event(app, Key.Symbols) // starts a parse of big.rs
-	testing.expect(t, app.symbols.job != nil)
-	// Another file becomes current before the parse ends (as a tab switch would).
+	handle_event(app, Key.Symbols) // starts a parse of a.rs
+	job := app.symbols.job
+	testing.expect(t, job != nil)
+	// The parse of a.rs ends while a.rs is current, and its result is taken only on the
+	// next tick (as in the app): by then another file is current (as a tab switch would
+	// make it). Waiting for the worker, not for a slow parse, makes this order certain.
+	start := time.tick_now()
+	for job != nil && !sync.atomic_load(&job.done) && time.duration_seconds(time.tick_since(start)) < WAIT_SECONDS {
+		time.sleep(time.Millisecond)
+	}
 	testing.expect(t, open_path(app, "small.md"))
 	check_invariant(t, app)
 	testing.expect(t, wait_for(t, &e))
 	testing.expect_value(t, rows(app), "h1 One 1\nh2 Two 3\n")
 	testing.expect_value(t, app.symbols.result.lang, syntax.Language.Markdown)
+	testing.expect_value(t, app.symbols.parses, 2)
 
 	// The list is ready for small.md; another file becomes current: not ready at once,
 	// before any tick, then the other file's list.

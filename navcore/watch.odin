@@ -229,11 +229,15 @@ FILE_SETTLE :: 0.008
 FILE_SETTLE_MAX :: 0.1
 @(private)
 O_EVTONLY :: 0x8000
+@(private)
+TIMER_IDENT :: 2 // the one-shot timer of file_watch_recheck
 
 
+// A zero File_Watch is valid and owns no descriptors: `kq` and `fd` are only open while
+// `worker` runs (its zero `fd` is not a descriptor to close).
 File_Watch :: struct {
 	kq:      kqueue.KQ,
-	fd:      posix.FD, // the watched file, or -1
+	fd:      posix.FD, // the watched file, or -1 (only while `worker` is set)
 	path:    string, // repo-relative path of the watched file (owned)
 	changed: bool, // atomic: the file changed; re-read it
 	gone:    bool, // atomic: the file was deleted or replaced; watch the path again
@@ -248,12 +252,17 @@ file_watch_start :: proc(fw: ^File_Watch, notify: proc()) -> bool {
 	if err != nil {
 		return false
 	}
-	fw.kq = kq
 	quit := kqueue.KEvent{ident = 1, filter = .User, flags = {.Add, .Clear}}
 	if _, kerr := kqueue.kevent(kq, {quit}, nil, nil); kerr != nil {
+		posix.close(posix.FD(kq))
 		return false
 	}
+	fw.kq = kq
 	fw.worker = thread.create_and_start_with_poly_data(fw, file_watch_worker)
+	if fw.worker == nil {
+		posix.close(posix.FD(kq))
+		return false
+	}
 	return true
 }
 
@@ -293,25 +302,37 @@ file_watch_set :: proc(fw: ^File_Watch, root, rel: string) {
 	fw.fd = fd
 }
 
-file_watch_stop :: proc(fw: ^File_Watch) {
-	if fw.worker != nil {
-		quit := kqueue.KEvent{ident = 1, filter = .User}
-		quit.fflags.user = {.Trigger}
-		_, _ = kqueue.kevent(fw.kq, {quit}, nil, nil)
-		thread.join(fw.worker)
-		thread.destroy(fw.worker)
-		fw.worker = nil
+// Reports the open file as changed after `seconds` (once; a new call replaces the
+// timer), so it is read again even when nothing else writes to it.
+file_watch_recheck :: proc(fw: ^File_Watch, seconds: f64) {
+	if fw.worker == nil {
+		return
 	}
+	ev := kqueue.KEvent{ident = TIMER_IDENT, filter = .Timer, flags = {.Add, .One_Shot}, data = c.long(max(seconds, 0.001) * 1e6)}
+	ev.fflags.timer = {.USeconds}
+	_, _ = kqueue.kevent(fw.kq, {ev}, nil, nil)
+}
+
+file_watch_stop :: proc(fw: ^File_Watch) {
+	defer {
+		delete(fw.path)
+		fw.path = ""
+	}
+	if fw.worker == nil {
+		return // never started: no descriptors to close
+	}
+	quit := kqueue.KEvent{ident = 1, filter = .User}
+	quit.fflags.user = {.Trigger}
+	_, _ = kqueue.kevent(fw.kq, {quit}, nil, nil)
+	thread.join(fw.worker)
+	thread.destroy(fw.worker)
+	fw.worker = nil
 	if fw.fd >= 0 {
 		posix.close(fw.fd)
 		fw.fd = -1
 	}
-	if fw.kq > 0 {
-		posix.close(posix.FD(fw.kq))
-		fw.kq = 0
-	}
-	delete(fw.path)
-	fw.path = ""
+	posix.close(posix.FD(fw.kq))
+	fw.kq = 0
 }
 
 @(private)
@@ -327,6 +348,8 @@ file_watch_worker :: proc(fw: ^File_Watch) {
 			#partial switch ev.filter {
 			case .User:
 				return
+			case .Timer:
+				got = true // file_watch_recheck: read the file again
 			case .VNode:
 				got = true
 				if ev.fflags.vnode & {.Delete, .Rename, .Revoke} != {} {
