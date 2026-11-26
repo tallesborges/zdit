@@ -19,6 +19,7 @@ Mouse :: struct {
 	tree_row:      int, // tree row under the pointer plus one; 0 when none
 	on_button:     bool, // over the "ignored" button in the sidebar header
 	on_divider:    bool,
+	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	scroll_acc:    f64, // scrolled lines not applied yet (trackpads scroll by pixels)
 	scroll_target: int, // 1: tree, 2: code
 	cursor:        int, // 0: arrow, 1: I-beam, 2: resize; the one last set
@@ -153,6 +154,10 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 	app := &st.app
 	l := &st.layout
 	gc := &st.r.gc
+	if bx, by, bw, bh := sidebar_button(app, gc, l^); bw > 0 && in_rect(x, y, {bx, by, bw, bh}) {
+		sidebar_button_press(st) // as Cmd-B, from any mode
+		return
+	}
 	if panel_open(app) {
 		// Inside a panel nothing happens yet; outside, it closes as with Esc.
 		if !in_rect(x, y, l.panel) {
@@ -272,10 +277,15 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		bx, bw := ignored_button(app, gc, l^)
 		button = bw > 0 && x >= bx && x < bx + bw
 	}
-	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider {
+	sidebar := false
+	if bx, by, bw, bh := sidebar_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
+		sidebar = in_rect(x, y, {bx, by, bw, bh})
+	}
+	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar {
 		mouse.tree_row = row + 1
 		mouse.on_button = button
 		mouse.on_divider = divider
+		mouse.on_sidebar = sidebar
 		st.dirty = true
 	}
 	cursor := 0

@@ -38,6 +38,11 @@ Mouse_Step :: enum {
 	Resize, // drag the sidebar edge 8 cells right
 	Ignored_On, // click the "ignored" button
 	Ignored_Expand, // click the ignored folder: read from disk
+	Sidebar_Hover, // pointer on the status bar's sidebar button: tooltip
+	Sidebar_Hide, // click it: the tree hides, as with Cmd-B
+	Sidebar_Leave, // pointer away: no tooltip
+	Sidebar_Hover_Hidden, // back on it: the tooltip says "Show sidebar"
+	Sidebar_Show_Resized, // smaller window, click the button: the tree is back
 }
 
 Mouse_Test :: struct {
@@ -305,8 +310,40 @@ act :: proc(st: ^State, step: Mouse_Step) -> bool {
 		}
 		x, y := row_point(st, "target") or_return
 		click(st, x, y)
+	case .Sidebar_Hover:
+		bx, by, bw, bh := sidebar_button(app, gc, l^)
+		if bw == 0 {
+			return false
+		}
+		post_mouse(st, CG_MOVED, bx + bw / 2, by + bh / 2)
+	case .Sidebar_Hide:
+		bx, by, bw, bh := sidebar_button(app, gc, l^)
+		nav.set_message(app, "status message kept")
+		click(st, bx + bw / 2, by + bh / 2)
+	case .Sidebar_Leave:
+		post_mouse(st, CG_MOVED, l.w / 2, l.text_h / 2)
+	case .Sidebar_Hover_Hidden:
+		bx, by, bw, bh := sidebar_button(app, gc, l^)
+		post_mouse(st, CG_MOVED, bx + bw / 2, by + bh / 2)
+	case .Sidebar_Show_Resized:
+		t.before = st.px_w
+		msgSend(nil, st.window, "setContentSize:", NS.Size{900, 600})
+		update_size(st)
+		st.layout = layout(app, gc, st.px_w, st.px_h)
+		bx, by, bw, bh := sidebar_button(app, gc, st.layout)
+		click(st, bx + bw / 2, by + bh / 2)
 	}
 	return true
+}
+
+// The tooltip's background left of its text, or the status bar color when it is not drawn.
+@(private = "file")
+tooltip_pixel :: proc(st: ^State, c: ^Capture, l: Layout) -> Color {
+	gc := &st.r.gc
+	bx, by, _, _ := sidebar_button(&st.app, gc, l)
+	th := gc.line_h + gc.line_h / 2
+	ty := by - th - gc.line_h / 4
+	return pixel(c, bx + gc.cell_w / 2, ty + th / 2)
 }
 
 @(private = "file")
@@ -405,6 +442,25 @@ mstest_check :: proc(st: ^State, i: int) {
 	case .Ignored_Expand:
 		ok = arrived && has_row(app, "target/debug", true)
 		what = "click on the ignored folder reads its entries"
+	case .Sidebar_Hover:
+		ok = arrived && mouse.on_sidebar && sidebar_button_label(app) == "Hide sidebar"
+		what = "pointer on the sidebar button: tooltip \"Hide sidebar ⌘B\""
+	case .Sidebar_Hide:
+		ok = arrived && !app.tree_shown && l.side_w == 0 && app.mode == .Normal && app.message == "status message kept"
+		why = fmt.tprintf("tree shown %v, side_w %d", app.tree_shown, l.side_w)
+		what = "click hides the tree (from tree focus to the code, as Cmd-B); the status message stays"
+	case .Sidebar_Leave:
+		ok = arrived && !mouse.on_sidebar
+		what = "pointer away from the button: the tooltip goes"
+	case .Sidebar_Hover_Hidden:
+		ok = arrived && mouse.on_sidebar && sidebar_button_label(app) == "Show sidebar"
+		_, _, bw, _ := sidebar_button(app, gc, l)
+		ok = ok && bw > 0
+		what = "with the tree hidden the button stays; tooltip \"Show sidebar ⌘B\""
+	case .Sidebar_Show_Resized:
+		ok = arrived && app.tree_shown && l.side_w > 0 && app.mode == .Normal && st.px_w == int(900 * st.scale) && st.px_w != t.before
+		why = fmt.tprintf("tree shown %v, width %d -> %d px", app.tree_shown, t.before, st.px_w)
+		what = fmt.tprintf("window resized to 900x600 points (%dx%d px): click shows the tree, the code keeps focus", st.px_w, st.px_h)
 	}
 	if !ok && t.deadline > 0 && perf.now() < t.deadline {
 		time.sleep(2 * time.Millisecond)
@@ -421,6 +477,16 @@ mstest_check :: proc(st: ^State, i: int) {
 		c := pixel(&capture, l.side_w - 3 * gc.cell_w, 4 * gc.line_h + gc.line_h / 2)
 		ok = c == C_TREE_HOVER
 		why = fmt.tprintf("hover pixel %v, want %v", c, C_TREE_HOVER)
+	}
+	if ok && step == .Sidebar_Leave {
+		c := tooltip_pixel(st, &capture, l)
+		ok = c != C_TOOLTIP
+		why = "the tooltip is still drawn"
+	}
+	if ok && (step == .Sidebar_Hover || step == .Sidebar_Hover_Hidden) {
+		c := tooltip_pixel(st, &capture, l)
+		ok = c == C_TOOLTIP
+		why = fmt.tprintf("tooltip pixel %v, want %v", c, C_TOOLTIP)
 	}
 	if ok && step == .Drag_Select {
 		x, y := cell_point(st, app.view.top + 6, 2)
@@ -440,6 +506,12 @@ mstest_check :: proc(st: ^State, i: int) {
 		shot = "33-mouse-resize.png"
 	case .Ignored_Expand:
 		shot = "34-mouse-ignored.png"
+	case .Sidebar_Hover:
+		shot = "35-sidebar-hover.png"
+	case .Sidebar_Hover_Hidden:
+		shot = "36-sidebar-hidden-hover.png"
+	case .Sidebar_Show_Resized:
+		shot = "37-sidebar-shown-resized.png"
 	}
 	if ok && len(shot) > 0 && len(t.shots) > 0 {
 		save_capture(&capture, fmt.tprintf("%s/%s", t.shots, shot))

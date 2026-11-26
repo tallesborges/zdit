@@ -279,6 +279,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if l.side_w > 0 {
 		build_tree(r, app, l)
 	}
+	defer build_sidebar_tooltip(r, app, l) // runs last: over everything, panels too
 	defer if app.mode == .Picker {
 		build_picker(r, app, l)
 	} else if app.mode == .Grep {
@@ -290,10 +291,14 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	} else if app.mode == .Locations {
 		build_locations(r, app, l)
 	}
-	// Status bar.
+	// Status bar: the sidebar button, then the file, mode, and message.
 	y := l.text_h
 	push_rect(r, 0, y, l.w, l.h - y, C_STATUS)
 	x := gc.cell_w
+	if bx, _, bw, _ := sidebar_button(app, gc, l); bw > 0 {
+		build_sidebar_button(r, app, l)
+		x = bx + bw + gc.cell_w / 2
+	}
 	if app.mode == .Search {
 		n := push_str(r, "/", x, y, C_ACCENT)
 		n += push_str(r, string(app.search_input[:]), x + n * gc.cell_w, y, C_FG)

@@ -168,6 +168,7 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        trackpad scrolls the pane under the pointer; drag the tree's right edge to
        resize it. In the code, click moves the cursor, drag selects (as v), double-click
        selects a word, triple-click a line, Shift-click extends; y or Cmd-C copies.
+       The button at the left of the status bar shows or hides the tree (as Cmd-B).
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        Esc hides the search matches; n/N or a new search shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
@@ -235,7 +236,8 @@ Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
   --selftest-mouse  make a small Git folder in an empty folder and drive the mouse with
               Core Graphics events posted to this process at screen points: tree
               clicks, tabs, scrolling, hover, code click / drag / double-click /
-              Shift-click, Cmd-C, sidebar resize, and the ignored toggle
+              Shift-click, Cmd-C, sidebar resize, the ignored toggle, and the
+              status bar's sidebar button (tooltip, hide, show after a resize)
   --selftest-grep  open the file, search the project for <text> with Ctrl-Shift-F, check
               every match against the files, jump to one, Ctrl-O back, refine the query
   --bench     headless: file list, fuzzy match, tree build, and file load timings
@@ -340,13 +342,12 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	rect := NS.Rect{{0, 0}, {1200, 800}}
 	style := NS.WindowStyleMaskTitled | NS.WindowStyleMaskClosable | NS.WindowStyleMaskMiniaturizable | NS.WindowStyleMaskResizable
 	st.window = NS.Window.alloc()->initWithContentRect(rect, style, .Buffered, false)
-	title := NS.String.alloc()->initWithOdinString(fmt.tprintf("zdit: %s", opt.file if len(opt.file) > 0 else root))
-	st.window->setTitle(title)
 	st.window->center()
 	st.window->setReleasedWhenClosed(false)
 	msgSend(nil, st.window, "setAnimationBehavior:", NS.Integer(2)) // NSWindowAnimationBehaviorNone
 	st.view = st.window->contentView()
 	mouse_init(st)
+	chrome_init(st)
 
 	st.layer = CA.MetalLayer.layer()
 	st.layer->setDevice(device)
@@ -456,6 +457,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			}
 			ev = app->nextEventMatchingMask(NS.EventMaskAny, NS.Date.distantPast(), NS.DefaultRunLoopMode, true)
 		}
+		chrome_tick(st)
 		app->updateWindows()
 		if !msgSend(NS.BOOL, st.window, "isVisible") {
 			break
@@ -467,6 +469,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
 			st.layout = l
 			render(&st.r, st.layer, &st.app, l, st.input_t, st.handled_t)
+			chrome_sync(st)
 			st.dirty = false
 			st.input_t = 0
 			st.handled_t = 0
