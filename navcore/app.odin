@@ -179,6 +179,10 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= nav_poll(app)
 	hl_changed |= ignored_poll(app)
 	hl_changed |= key_hint_tick(app)
+	if app.tree.q.kind != .None && app.mode != .Tree {
+		tree_query_check(app)
+		hl_changed = true
+	}
 	if app.files_done {
 		return hl_changed
 	}
@@ -235,6 +239,7 @@ set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
 
 handle_event :: proc(app: ^App, ev: Event) {
 	defer key_hint_after_event(app)
+	defer tree_query_check(app)
 	defer visual_check(app)
 	defer preview_check(app)
 	if app.keys.open {
@@ -1061,7 +1066,18 @@ reveal_in_tree :: proc(app: ^App) {
 tree_event :: proc(app: ^App, ev: Event) {
 	t := &app.tree
 	app.message = ""
+	if t.q.typing {
+		tree_query_input(app, ev) // every letter is text
+		return
+	}
 	if key_prefix_event(app, ev, 0) {
+		return
+	}
+	if t.q.kind == .Filter {
+		tree_filter_key(app, ev)
+		return
+	}
+	if t.q.kind == .Find && tree_find_key(app, ev) {
 		return
 	}
 	page := max(app.tree_rows - 2, 1)
@@ -1111,6 +1127,10 @@ tree_event :: proc(app: ^App, ev: Event) {
 			tree_collapse_or_parent(app)
 		case 'I':
 			toggle_ignored(app)
+		case '/':
+			tree_query_start(app, .Filter)
+		case 'f':
+			tree_query_start(app, .Find)
 		case 'G':
 			tree_move(t, len(t.rows), app.tree_rows)
 		case 'g':

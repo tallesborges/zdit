@@ -26,6 +26,7 @@ Tree :: struct {
 	sel:      int, // index into rows
 	scroll:   int,
 	ign:      Ignored_View, // ignored paths, when shown (ignored.odin)
+	q:        Tree_Query, // `/` filter or `f` find (tree_query.odin)
 }
 
 tree_destroy :: proc(t: ^Tree) {
@@ -34,6 +35,7 @@ tree_destroy :: proc(t: ^Tree) {
 	}
 	delete(t.expanded)
 	delete(t.rows)
+	tree_query_free(&t.q)
 	ignored_destroy(t)
 }
 
@@ -135,10 +137,12 @@ tree_nodes_build :: proc(snap: ^Snapshot) {
 	}
 }
 
-// Recomputes the visible rows after expanding or collapsing a folder.
+// Recomputes the visible rows after expanding or collapsing a folder, or for a filter.
 tree_refresh :: proc(t: ^Tree) {
 	clear(&t.rows)
-	if len(t.nodes) > 0 {
+	if len(t.nodes) > 0 && tree_filtering(t) {
+		tree_add_filtered(t)
+	} else if len(t.nodes) > 0 {
 		tree_add_rows(t, 0)
 	}
 	t.sel = clamp(t.sel, 0, max(len(t.rows) - 1, 0))

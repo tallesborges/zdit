@@ -234,6 +234,18 @@ Tree:  j/k or arrows move, Enter opens a file or toggles a folder, l/h expand/co
        gg/G first/last, Esc back to the code. I shows or hides Git-ignored paths
        (dimmed; also the "ignored" box in the tree header). They stay out of Ctrl-P and
        project search; an ignored folder is read when it is expanded.
+       / filters the tree: type a name and only the files and folders whose name
+       contains it stay, with the folders above them open, also inside closed
+       folders (ignored folders that were never opened are not read). Enter ends the
+       typing; then j/k move, h goes to the folder above, Enter or l opens the file
+       or shows the folder open in the whole tree, / edits the text. Esc (also while
+       typing) shows the tree as it was, with its selection and scroll.
+       f finds a shown name: the rows stay; type a name and the selection goes to
+       the first shown match (Down/Up or Ctrl-N/Ctrl-P: next/previous). While typing,
+       every letter is text (n, j, Space too). Enter ends the typing; then n/N go to
+       the next/previous match (wrapping), Enter opens a file, the other tree keys work
+       as usual, and Esc puts the selection back where f was typed. Names match
+       without ASCII case. Leaving the tree ends either one.
 Mouse: click a folder to open or close it, a file or a tab to show it; the wheel or
        trackpad scrolls the pane under the pointer; drag the tree's right edge to
        resize it. In the code, click moves the cursor, drag selects (as v), double-click

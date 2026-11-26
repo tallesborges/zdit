@@ -205,6 +205,9 @@ Probe_State :: struct {
 	jump_pos:      int,
 	jumps:         int,
 	review:        Review_Motion,
+	tq_kind:       Tree_Query_Kind,
+	tq_typing:     bool,
+	tq_text:       string,
 }
 
 @(private = "file")
@@ -246,6 +249,9 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		jump_pos = app.jump_pos,
 		jumps = len(app.jumps),
 		review = app.review.pending,
+		tq_kind = app.tree.q.kind,
+		tq_typing = app.tree.q.typing,
+		tq_text = strings.clone(string(app.tree.q.text[:]), a),
 	}
 }
 
@@ -253,6 +259,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 @(private = "file")
 close_all :: proc(app: ^App) {
 	keys_close(app)
+	tree_query_end(&app.tree)
 	for _ in 0 ..< 4 {
 		if app.mode == .Normal || app.mode == .Tree {
 			break
@@ -301,7 +308,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		app.mode = .Search
 		app.search_line = ctx == .Line_Jump
 		set_text(&app.search_input, "1" if ctx == .Line_Jump else "al")
-	case .Tree:
+	case .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input:
 		close_all(app)
 		app.mode = .Tree
 		app.tree_shown = true
@@ -314,12 +321,39 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 				tree_set_expanded(tr, &n, true)
 			}
 		}
-		for r, i in tr.rows {
-			if tr.nodes[r].path == "src/main.rs" {
-				tr.sel = i
+		select_main :: proc(tr: ^Tree) {
+			for r, i in tr.rows {
+				if tr.nodes[r].path == "src/main.rs" {
+					tr.sel = i
+				}
 			}
 		}
+		select_main(tr)
 		tr.scroll = 0
+		// Find "rs": lib.rs and main.rs are shown. Filter "s": docs, notes.md, src, ...
+		#partial switch ctx {
+		case .Tree_Find, .Tree_Find_Input:
+			tree_query_start(app, .Find)
+			set_text(&tr.q.text, "rs")
+			tree_query_changed(app)
+			if ctx == .Tree_Find {
+				tree_query_enter(app)
+			}
+		case .Tree_Filter, .Tree_Filter_Input:
+			tree_query_start(app, .Filter)
+			set_text(&tr.q.text, "s")
+			tree_query_changed(app)
+			if ctx == .Tree_Filter {
+				tree_query_enter(app)
+				for r, i in tr.rows {
+					if tr.nodes[r].path == "src/lib.rs" {
+						tr.sel = i // nested, not the last row
+					}
+				}
+			} else {
+				tr.sel = 1
+			}
+		}
 	case .Changes:
 		if app.mode != .Changes {
 			close_all(app)
@@ -542,7 +576,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Changes, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep}
+	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {

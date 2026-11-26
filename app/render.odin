@@ -330,6 +330,17 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		build_sidebar_button(r, app, l)
 		x = bx + bw + gc.cell_w / 2
 	}
+	if q := &app.tree.q; app.mode == .Tree && q.typing && !app.keys.open {
+		// The tree's / or f text, typed here.
+		n := push_str(r, "filter: " if q.kind == .Filter else "find: ", x, y, C_ACCENT)
+		n += push_str(r, string(q.text[:]), x + n * gc.cell_w, y, C_FG)
+		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		if len(app.message) > 0 {
+			push_str(r, app.message, x + (n + 3) * gc.cell_w, y, C_DIM)
+		}
+		build_status_right(r, app, l, "")
+		return
+	}
 	if app.mode == .Search {
 		n := push_str(r, ":" if app.search_line else "/", x, y, C_ACCENT)
 		n += push_str(r, string(app.search_input[:]), x + n * gc.cell_w, y, C_FG)
@@ -655,23 +666,31 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_str(r, IGNORED_LABEL, bx + 2 * cw, 0, C_FG if on || mouse.on_button else C_DIM)
 		right = bx - cw / 2
 	}
+	name_color := C_FG
+	if label, qinfo, on := nav.tree_query_info(app); on {
+		// A filter or find: its text and matches replace the folder name.
+		name, info, name_color = label, qinfo, C_ACCENT
+	}
 	info_n := utf8.rune_count(info)
 	name_cells := (right - g.pad) / cw
 	if name_cells - info_n - 1 >= 4 {
 		push_str(r, info, right - info_n * cw, 0, C_DIM)
 		name_cells -= info_n + 1
 	}
-	push_clipped(r, name, g.pad, 0, C_FG, max(name_cells, 1))
+	push_clipped(r, name, g.pad, 0, name_color, max(name_cells, 1))
 	push_rect(r, 0, lh - bw, inner, bw, C_BORDER)
 
 	focused := app.mode == .Tree
 	doc_path := app.doc.path if app.doc != nil else ""
 	end := min(t.scroll + app.tree_rows, len(t.rows))
+	if len(t.rows) == 0 && nav.tree_filtering(t) {
+		push_clipped(r, "no name contains it; Esc: whole tree", g.pad, lh, C_DIM, max((inner - g.pad) / cw, 1))
+	}
 	for i in t.scroll ..< end {
 		n := &t.nodes[t.rows[i]]
 		y := (i - t.scroll + 1) * lh
 		active := !n.is_dir && n.path == doc_path
-		expanded := n.is_dir && t.expanded[n.path]
+		expanded := nav.tree_row_open(t, i)
 		switch {
 		case i == t.sel && focused:
 			push_rect(r, 0, y, inner, lh, C_SELECT)
@@ -713,6 +732,14 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			d := max(4, cw / 3)
 			push_rect(r, inner - cw / 2 - d, y + (lh - d) / 2, d, d, C_ACCENT)
 			cells -= 1
+		}
+		if lo, hi, ok := nav.tree_name_match(t, n); ok {
+			// The text of the filter or find, marked in the name.
+			c0 := utf8.rune_count(n.name[:lo])
+			c1 := min(c0 + utf8.rune_count(n.name[lo:hi]), cells)
+			if c1 > c0 {
+				push_rect(r, x + g.name_x + c0 * cw, y + max(2, lh / 10), (c1 - c0) * cw, lh - 2 * max(2, lh / 10), C_MATCH)
+			}
 		}
 		push_clipped(r, n.name, x + g.name_x, y, color, cells)
 	}

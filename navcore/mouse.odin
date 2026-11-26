@@ -15,6 +15,12 @@ tree_click :: proc(app: ^App, row: int) {
 	close_panel(app)
 	app.message = ""
 	prefix_clear(app)
+	if t.q.kind == .Filter {
+		app.mode = .Tree
+		tree_filter_open(app, row) // the filter ends; the whole tree shows the row
+		return
+	}
+	tree_query_end(t) // a find ends where the click is
 	t.sel = row
 	n := tree_selected(t)
 	if n.is_dir {

@@ -18,6 +18,10 @@ Key_Context :: enum u8 {
 	Reader, // the code, no selection
 	Visual, // the code, with a v / V selection
 	Tree,
+	Tree_Find, // the tree after f and the typing: n / N (tree_query.odin)
+	Tree_Find_Input, // f: typing the name to find
+	Tree_Filter, // the tree filtered by /, after the typing
+	Tree_Filter_Input, // /: typing the name to keep
 	Changes,
 	Files, // Ctrl-P, Cmd-P
 	Search, // the / input
@@ -36,6 +40,10 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Reader          = "reader",
 	.Visual          = "selection",
 	.Tree            = "folder tree",
+	.Tree_Find       = "tree find",
+	.Tree_Find_Input = "tree find: typing",
+	.Tree_Filter     = "tree filter",
+	.Tree_Filter_Input = "tree filter: typing",
 	.Changes         = "Git changes",
 	.Files           = "find files",
 	.Search          = "/ search",
@@ -58,7 +66,10 @@ CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
 // Views without text entry, where Space is a prefix: Space e, Space s, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
-SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Changes, .Locations, .Project_Uses}
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Locations, .Project_Uses}
+// The folder tree, also while a find goes on (n / N).
+@(private)
+TREE :: Key_Contexts{.Tree, .Tree_Find}
 @(private)
 EVERYWHERE :: ~Key_Contexts{}
 
@@ -168,15 +179,15 @@ BINDINGS := [?]Binding {
 	{keys = {"g d"}, does = "go to the declaration", ctx = READ, act = .Declaration, also = "definition"},
 	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references"},
 	{keys = {"g R"}, does = "uses in all files", ctx = READ, act = .Project_Uses, also = "references project"},
-	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + {.Tree}, act = .Symbols, also = "outline Zed Helix"},
-	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + {.Tree}, act = .Project_Symbols, also = "project symbols Zed Helix"},
-	{keys = {"g /"}, does = "find text in files", ctx = READ + {.Tree}, act = .Grep_Open, also = "grep search Zed"},
+	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + TREE, act = .Symbols, also = "outline Zed Helix"},
+	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + TREE, act = .Project_Symbols, also = "project symbols Zed Helix"},
+	{keys = {"g /"}, does = "find text in files", ctx = READ + TREE, act = .Grep_Open, also = "grep search Zed"},
 	// Review motions.
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff"},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff"},
 	{keys = {"d o"}, does = "show the change here, removed and added lines (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff hunk expand Git Zed"},
-	{keys = {"] c"}, does = "next changed file", ctx = {.Tree}, act = .Changed_File_Next, also = "Git"},
-	{keys = {"[ c"}, does = "previous changed file", ctx = {.Tree}, act = .Changed_File_Prev, also = "Git"},
+	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git"},
+	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git"},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method"},
 	{keys = {"[ m"}, does = "previous function start", ctx = READ, act = .Func_Start_Prev, also = "method"},
 	{keys = {"] M"}, does = "next function end", ctx = READ, act = .Func_End_Next, also = "method"},
@@ -185,28 +196,51 @@ BINDINGS := [?]Binding {
 	{keys = {"[ ["}, does = "previous section start", ctx = READ, act = .Section_Start_Prev},
 	{keys = {"] ["}, does = "next section end", ctx = READ, act = .Section_End_Next},
 	{keys = {"[ ]"}, does = "previous section end", ctx = READ, act = .Section_End_Prev},
-	{keys = {"] b"}, does = "next tab", ctx = READ + {.Tree}, act = .Tab_Next, also = "buffer"},
-	{keys = {"[ b"}, does = "previous tab", ctx = READ + {.Tree}, act = .Tab_Prev, also = "buffer"},
-	{keys = {"] B"}, does = "last tab", ctx = READ + {.Tree}, act = .Tab_Last, also = "buffer"},
-	{keys = {"[ B"}, does = "first tab", ctx = READ + {.Tree}, act = .Tab_First, also = "buffer"},
+	{keys = {"] b"}, does = "next tab", ctx = READ + TREE, act = .Tab_Next, also = "buffer"},
+	{keys = {"[ b"}, does = "previous tab", ctx = READ + TREE, act = .Tab_Prev, also = "buffer"},
+	{keys = {"] B"}, does = "last tab", ctx = READ + TREE, act = .Tab_Last, also = "buffer"},
+	{keys = {"[ B"}, does = "first tab", ctx = READ + TREE, act = .Tab_First, also = "buffer"},
 	// Places.
-	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + {.Tree, .Changes}, also = "jump history"},
+	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + TREE + {.Changes}, also = "jump history"},
 	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history"},
-	{keys = {"Ctrl-I"}, does = "forward again", ctx = {.Tree, .Changes}, also = "jump history"},
-	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + {.Tree, .Changes}, also = "picker open"},
-	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + {.Tree}, act = .Reveal_In_Tree, also = "reveal Helix"},
+	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + {.Changes}, also = "jump history"},
+	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + {.Changes}, also = "picker open"},
+	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix"},
 	// The folder tree.
-	{keys = {"j", "Down"}, does = "next row", ctx = {.Tree}},
-	{keys = {"k", "Up"}, does = "previous row", ctx = {.Tree}},
-	{keys = {"l", "Right"}, does = "open the folder or the file", ctx = {.Tree}, also = "expand"},
-	{keys = {"h", "Left"}, does = "close the folder, or go to its parent", ctx = {.Tree}, also = "collapse"},
-	{keys = {"Enter"}, does = "open the file, or open or close the folder", ctx = {.Tree}},
-	{keys = {"G"}, does = "last row", ctx = {.Tree}},
-	{keys = {"g g"}, does = "first row", ctx = {.Tree}, act = .Tree_Top},
-	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = {.Tree}},
-	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = {.Tree}},
-	{keys = {"I"}, does = "show or hide ignored files", ctx = {.Tree}, also = "gitignore"},
+	{keys = {"j", "Down"}, does = "next row", ctx = TREE + {.Tree_Filter}},
+	{keys = {"k", "Up"}, does = "previous row", ctx = TREE + {.Tree_Filter}},
+	{keys = {"l", "Right"}, does = "open the folder or the file", ctx = TREE, also = "expand"},
+	{keys = {"h", "Left"}, does = "close the folder, or go to its parent", ctx = TREE, also = "collapse"},
+	{keys = {"Enter"}, does = "open the file, or open or close the folder", ctx = TREE},
+	{keys = {"G"}, does = "last row", ctx = TREE + {.Tree_Filter}},
+	{keys = {"g g"}, does = "first row", ctx = TREE + {.Tree_Filter}, act = .Tree_Top},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = TREE + {.Tree_Filter}},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = TREE + {.Tree_Filter}},
+	{keys = {"I"}, does = "show or hide ignored files", ctx = TREE, also = "gitignore"},
+	{keys = {"/"}, does = "filter: only names that contain the text (all files)", ctx = TREE, also = "search narrow tree filter"},
+	{keys = {"f"}, does = "find: select a shown name that contains the text", ctx = TREE, also = "search jump tree find"},
 	{keys = {"Esc"}, does = "back to the code", ctx = {.Tree}},
+	// The tree: f, then typing.
+	{label = "type", does = "the name to find (every letter, n and Space too)", ctx = {.Tree_Find_Input}, text = .Letters_And_Space},
+	{keys = {"Down", "Ctrl-N"}, does = "next name found", ctx = {.Tree_Find_Input}},
+	{keys = {"Up", "Ctrl-P"}, does = "previous name found", ctx = {.Tree_Find_Input}},
+	{keys = {"Enter"}, does = "end the typing: then n / N go on", ctx = {.Tree_Find_Input}},
+	{keys = {"Backspace"}, does = "delete the last letter (empty: stop)", ctx = {.Tree_Find_Input, .Tree_Filter_Input}},
+	{keys = {"Esc"}, does = "stop: the selection goes back", ctx = {.Tree_Find_Input}},
+	// The tree after f and Enter: tree keys, and these.
+	{keys = {"n"}, does = "next name found (wraps)", ctx = {.Tree_Find}, also = "find again"},
+	{keys = {"N"}, does = "previous name found (wraps)", ctx = {.Tree_Find}, also = "find again"},
+	{keys = {"Esc"}, does = "stop finding: the selection goes back", ctx = {.Tree_Find}},
+	// The tree: /, then typing.
+	{label = "type", does = "the name to keep (every letter, Space too)", ctx = {.Tree_Filter_Input}, text = .Letters_And_Space},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Tree_Filter_Input}},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Tree_Filter_Input}},
+	{keys = {"Enter"}, does = "end the typing: then j / k move", ctx = {.Tree_Filter_Input}},
+	{keys = {"Esc"}, does = "stop filtering: the tree as it was", ctx = {.Tree_Filter_Input, .Tree_Filter}},
+	// The tree after / and Enter.
+	{keys = {"l", "Right", "Enter"}, does = "open the file, or show the folder in the whole tree", ctx = {.Tree_Filter}, also = "open"},
+	{keys = {"h", "Left"}, does = "go to the folder above", ctx = {.Tree_Filter}, also = "parent"},
+	{keys = {"/"}, does = "edit the filter text", ctx = {.Tree_Filter}},
 	// The Git changes sidebar.
 	{keys = {"j", "Down"}, does = "next row", ctx = {.Changes}},
 	{keys = {"k", "Up"}, does = "previous row", ctx = {.Changes}},
@@ -325,6 +359,13 @@ key_context :: proc(app: ^App) -> Key_Context {
 	case .Search:
 		return .Line_Jump if app.search_line else .Search
 	case .Tree:
+		switch app.tree.q.kind {
+		case .Filter:
+			return .Tree_Filter_Input if app.tree.q.typing else .Tree_Filter
+		case .Find:
+			return .Tree_Find_Input if app.tree.q.typing else .Tree_Find
+		case .None:
+		}
 		return .Tree
 	case .Changes:
 		return .Changes
