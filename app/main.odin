@@ -218,6 +218,9 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        name matches too. The search runs in the background, shows rows as it goes,
        follows file changes while open, and reports files skipped (over 8 MiB,
        binary, too slow). On a local name gR says so; gr lists its uses.
+       In the gd / gr / gR lists, moving the selection previews the place with its
+       name marked (another file is shown without a tab); Esc goes back to the exact
+       place, Enter or a click keeps it as one jump (Ctrl-O returns).
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
 Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E show the

@@ -49,6 +49,7 @@ Location :: struct {
 	label:      string, // the line, without its indentation, at most MAX_LOCATION_LABEL bytes (owned)
 	name_start: int, // the name, in label (bytes)
 	name_end:   int,
+	length:     int, // bytes of the name in the text
 	tag:        string, // "fn", "local", "field", "use", ...
 	decl:       syntax.Nav_Decl, // .None for a use
 	sym:        syntax.Symbol_Kind, // for .Global
@@ -398,6 +399,7 @@ open_locations :: proc(app: ^App, names: []int, first: int, format: string, args
 			label = strings.clone(string(d.text[trim:end])),
 			name_start = off - trim,
 			name_end = min(int(nm.end), end) - trim,
+			length = int(nm.end - nm.start),
 			tag = nav_tag(nm),
 			decl = nm.decl,
 			sym = nm.sym,
@@ -410,13 +412,16 @@ open_locations :: proc(app: ^App, names: []int, first: int, format: string, args
 	}
 	app.mode = .Locations
 	app.message = ""
+	preview_begin(app) // opening does not move the reader; moving the selection does
 	n.sel = max(first, 0)
 	n.scroll = 0
 	locations_move(app, 0)
 }
 
+// Closing restores the reader (Esc, an edit of the file); Enter then jumps from there.
 @(private)
 close_locations :: proc(app: ^App) {
+	preview_end(app, true)
 	app.mode = .Tree if (app.nav.ret == .Tree || app.doc == nil) && app.tree_shown else .Normal
 	app.nav.doc = nil
 	app.pending_g = false
@@ -437,9 +442,24 @@ locations_move :: proc(app: ^App, delta: int) {
 	n.scroll = clamp(n.scroll, 0, max(len(n.locs) - rows, 0))
 }
 
+// Shows the selected place, with its name marked.
+@(private)
+locations_preview :: proc(app: ^App) {
+	n := &app.nav
+	if app.mode != .Locations || !app.preview.active || n.doc == nil || n.sel >= len(n.locs) {
+		return
+	}
+	loc := n.locs[n.sel]
+	preview_show(app, n.doc, loc.offset, loc.length)
+}
+
 @(private)
 locations_event :: proc(app: ^App, ev: Event) {
 	n := &app.nav
+	sel0 := n.sel
+	defer if n.sel != sel0 {
+		locations_preview(app)
+	}
 	pending_g := app.pending_g
 	app.pending_g = false
 	page := max(app.picker_rows - 1, 1)

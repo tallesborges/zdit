@@ -362,6 +362,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	spans := nav.doc_spans(d) // nil until the background highlighter is done: plain text
 	mark_first, mark_last, mark_removed, marked := nav.change_mark_for(app, d)
 	sel_lo, sel_hi, has_sel := nav.visual_range(app) // v / V selection, byte range
+	mk_lo, mk_hi, has_mk := nav.preview_mark(app) // gr / gR preview: the name shown
 	num_buf: [24]u8
 	for line in v.top ..< last {
 		y := l.text_y + (line - v.top) * gc.line_h
@@ -415,6 +416,11 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				}
 				if h < nhits && p >= hits[h][0] {
 					push_rect(r, x, y, cw * gc.cell_w, gc.line_h, C_MATCH)
+				}
+				if has_mk && p >= mk_lo && p < mk_hi {
+					// The previewed name: filled, with an accent underline.
+					push_rect(r, x, y, cw * gc.cell_w, gc.line_h, C_MATCH)
+					push_rect(r, x, y + gc.line_h - max(2, gc.line_h / 12), cw * gc.cell_w, max(2, gc.line_h / 12), C_ACCENT)
 				}
 				if has_sel && p >= sel_lo && p < sel_hi {
 					push_rect(r, x, y, cw * gc.cell_w, gc.line_h, C_VISUAL)

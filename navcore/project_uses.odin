@@ -169,6 +169,7 @@ puses_start :: proc(app: ^App, name: string, lang: syntax.Language, ns: u8, memb
 	}
 	app.mode = .Project_Uses
 	app.message = ""
+	preview_begin(app) // opening does not move the reader; moving the selection does
 	puses_sync_snapshot(app)
 }
 
@@ -219,7 +220,7 @@ puses_sync_snapshot :: proc(app: ^App) {
 		return
 	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	keep := puses_selection(pu)
+	keep := puses_selection(app)
 	gone := make([dynamic]string, context.temp_allocator)
 	for path in pu.read {
 		if path not_in snap.index_of {
@@ -398,7 +399,7 @@ puses_poll :: proc(app: ^App) -> bool {
 puses_merge :: proc(app: ^App, results: []Uses_Result) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	pu := &app.puses
-	keep := puses_selection(pu)
+	keep := puses_selection(app)
 	changed := false
 	for r in results {
 		defer delete(r.path, runtime.heap_allocator())
@@ -449,10 +450,12 @@ Uses_Keep :: struct {
 	ok:     bool,
 }
 
-// The selected row, kept across merges when the user moved off the first row.
+// The selected row, kept across merges once the user moved (or previewed): rows that
+// arrive later do not move the selection or the preview.
 @(private)
-puses_selection :: proc(pu: ^Project_Uses) -> Uses_Keep {
-	if pu.sel <= 0 || pu.sel >= len(pu.matches) {
+puses_selection :: proc(app: ^App) -> Uses_Keep {
+	pu := &app.puses
+	if (pu.sel <= 0 && !app.preview.shown) || pu.sel >= len(pu.matches) {
 		return {}
 	}
 	m := pu.matches[pu.sel]
@@ -471,6 +474,34 @@ puses_restore :: proc(app: ^App, keep: Uses_Keep) {
 		}
 	}
 	puses_move(app, 0)
+	if app.preview.shown {
+		puses_preview(app) // the row's file may have been read again: its new place
+	}
+}
+
+// Shows the selected use with its name marked, in its file (read when needed, not
+// visited). A row whose file is gone or changed since it was read shows the nearest
+// occurrence of the name in the current text, never the old offset.
+@(private)
+puses_preview :: proc(app: ^App) {
+	pu := &app.puses
+	if app.mode != .Project_Uses || !app.preview.active {
+		return
+	}
+	if pu.sel >= len(pu.matches) {
+		preview_origin(app)
+		return
+	}
+	m := pu.matches[pu.sel]
+	row := m.file.rows[m.row]
+	d := preview_doc(app, m.file.path)
+	if d == nil || d.missing || d.binary {
+		preview_origin(app) // the search drops the file once the list catches up
+		return
+	}
+	off := locate_word(d, m.file.hash, row.offset, row.line, pu.name)
+	length := len(pu.name) if strings.has_prefix(string(d.text[off:]), pu.name) else 0
+	preview_show(app, d, off, length)
 }
 
 puses_move :: proc(app: ^App, delta: int) {
@@ -493,6 +524,10 @@ puses_move :: proc(app: ^App, delta: int) {
 @(private)
 puses_event :: proc(app: ^App, ev: Event) {
 	pu := &app.puses
+	sel0 := pu.sel
+	defer if app.mode == .Project_Uses && pu.sel != sel0 {
+		puses_preview(app)
+	}
 	pending_g := app.pending_g
 	app.pending_g = false
 	page := max(app.picker_rows - 1, 1)
@@ -534,9 +569,10 @@ puses_event :: proc(app: ^App, ev: Event) {
 	}
 }
 
-// Esc: closes the list without moving and ends the search.
+// Esc: closes the list, restores the reader, and ends the search.
 @(private)
 puses_close :: proc(app: ^App) {
+	preview_end(app, true)
 	puses_end(app)
 	app.mode = .Tree if (app.puses.ret == .Tree || app.doc == nil) && app.tree_shown else .Normal
 	app.pending_g = false
@@ -593,6 +629,7 @@ puses_open_selected :: proc(app: ^App) {
 	name := strings.clone(pu.name, context.temp_allocator)
 	h := m.file.hash
 	n, total := pu.sel + 1, len(pu.matches)
+	preview_commit(app, path) // back to the origin first: the jump records it
 	puses_close(app)
 	if app.doc != nil && app.doc.path == path {
 		if app.doc.stale {
