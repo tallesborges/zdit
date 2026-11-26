@@ -44,6 +44,9 @@ State :: struct {
 	ktest:     ^Keys_Test,
 	mtest:     ^Memory_Test,
 	mstest:    ^Mouse_Test,
+	// Starts another process with this argv (argv[0]: the program file); "" on
+	// success, else the reason. nil: spawn_window. Tests record the argv instead.
+	spawn:     proc(argv: []string) -> string,
 }
 
 Options :: struct {
@@ -62,19 +65,81 @@ Options :: struct {
 	keys:     bool,
 	memory:   bool,
 	mouse:    bool,
+	line:     int, // --line, from 1; 0: not given
+	col:      int, // --line N:COL, screen column from 1; 0: not given
+	top:      int, // --top, from 1; 0: not given
+}
+
+Parse_Result :: enum {
+	Run,
+	Help,
+	Error, // message in `err` (empty: print the usage)
 }
 
 main :: proc() {
 	t_main := perf.now()
-	opt := Options{dir = "."}
-	args := os.args[1:]
+	opt, res, err := parse_args(os.args[1:])
+	switch res {
+	case .Help:
+		usage()
+		return
+	case .Error:
+		if len(err) > 0 {
+			fmt.eprintfln("zdit: %s", err)
+		} else {
+			usage()
+		}
+		os.exit(2)
+	case .Run:
+	}
+	os.exit(run(opt, t_main))
+}
+
+parse_args :: proc(args: []string) -> (opt: Options, res: Parse_Result, err: string) {
+	opt.dir = "."
 	positional := 0
+	only_positional := false // after --
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
+		if only_positional {
+			if positional >= 2 {
+				return opt, .Error, ""
+			}
+			if positional == 0 {
+				opt.dir = a
+			} else {
+				opt.file = a
+			}
+			positional += 1
+			continue
+		}
 		switch a {
+		case "--":
+			only_positional = true
 		case "-h", "--help":
-			usage()
-			return
+			return opt, .Help, ""
+		case "--line", "--top":
+			if i + 1 >= len(args) {
+				return opt, .Error, ""
+			}
+			v := args[i + 1]
+			i += 1
+			ok: bool
+			if a == "--top" {
+				opt.top, ok = strconv.parse_int(v, 10)
+				ok = ok && opt.top >= 1
+			} else {
+				ln, _, c := strings.partition(v, ":")
+				opt.line, ok = strconv.parse_int(ln, 10)
+				ok = ok && opt.line >= 1
+				if ok && len(c) > 0 {
+					opt.col, ok = strconv.parse_int(c, 10)
+					ok = ok && opt.col >= 1
+				}
+			}
+			if !ok {
+				return opt, .Error, fmt.tprintf("%s needs a number from 1: %s", a, v)
+			}
 		case "--measure":
 			opt.measure = true
 		case "--selftest":
@@ -97,16 +162,14 @@ main :: proc() {
 			opt.mouse = true
 		case "--selftest-grep":
 			if i + 1 >= len(args) {
-				usage()
-				os.exit(2)
+				return opt, .Error, ""
 			}
 			opt.grep = args[i + 1]
 			opt.selftest = true
 			i += 1
 		case "--shot", "--shots":
 			if i + 1 >= len(args) {
-				usage()
-				os.exit(2)
+				return opt, .Error, ""
 			}
 			if a == "--shot" {
 				opt.shot = args[i + 1]
@@ -116,8 +179,7 @@ main :: proc() {
 			i += 1
 		case:
 			if strings.has_prefix(a, "-") || positional >= 2 {
-				usage()
-				os.exit(2)
+				return opt, .Error, ""
 			}
 			if positional == 0 {
 				opt.dir = a
@@ -128,14 +190,19 @@ main :: proc() {
 		}
 	}
 	if (opt.measure || len(opt.shot) > 0 || opt.colors) && len(opt.file) == 0 {
-		fmt.eprintln("zdit: --measure, --shot, and --check-colors need a file")
-		os.exit(2)
+		return opt, .Error, "--measure, --shot, and --check-colors need a file"
 	}
-	os.exit(run(opt, t_main))
+	if (opt.line > 0 || opt.top > 0) && len(opt.file) == 0 {
+		return opt, .Error, "--line and --top need a file"
+	}
+	if opt.top > 0 && opt.line == 0 {
+		return opt, .Error, "--top needs --line"
+	}
+	return opt, .Run, ""
 }
 
 usage :: proc() {
-	fmt.println(`usage: zdit [folder] [file]
+	fmt.println(`usage: zdit [--line N[:COL] [--top N]] [--] [folder] [file]
        zdit <folder> <file> --measure | --shot out.png
        zdit [folder] [file] --selftest [--shots <dir>]
        zdit <empty-folder> --selftest-refresh [--shots <dir>]
@@ -251,7 +318,17 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        and "2›" show how many are hidden on each side, and a click shows the next one.
 Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
        Space e show the current file in the tree, Cmd-B show/hide the tree, Cmd-Q quit.
+Window: Cmd-Shift-N opens a new window on the same folder with the file shown here, at
+       the same line and scroll (only the folder when no file is shown). It is a new
+       zdit process started from this program file; this window, its tabs, and its
+       history stay as they are. While a list previews a place, the new window opens
+       that place and the list here stays open. A held-down key opens one window.
 
+  --line N[:COL]  with a file: put the cursor on line N (screen column COL), centered
+              unless --top is given
+  --top N     with --line: line N is the first line shown
+  --          the arguments after it are the folder and the file, also when they start
+              with -
   --measure   file only, no tree: scripted keys, print launch and key-to-present timings
   --shot      file only, no tree: save the first frame (device pixels) as PNG, with
               syntax colors (waits up to 5 s for highlighting)
@@ -434,6 +511,11 @@ run :: proc(opt: Options, t_main: f64) -> int {
 
 	update_size(st)
 	l := layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+	if opt.line > 0 && st.app.doc != nil && !opt.selftest {
+		// After the first layout, so --top holds for this window's rows.
+		nav.view_restore(&st.app, opt.line - 1, opt.col - 1, opt.top - 1)
+		l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+	}
 	capture: Capture
 	if still {
 		wait_for_highlight(&st.app, 5)
@@ -615,6 +697,10 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				nav.handle_event(&st.app, nav.Key.Prev_Tab)
 			case 30: // ] (Cmd-})
 				nav.handle_event(&st.app, nav.Key.Next_Tab)
+			case 45: // N
+				if .Option not_in flags && .Control not_in flags && !ev->isARepeat() {
+					new_window(st)
+				}
 			}
 			return
 		}

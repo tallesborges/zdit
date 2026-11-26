@@ -648,6 +648,24 @@ open_path :: proc(app: ^App, rel: string) -> bool {
 	return true
 }
 
+// Puts the cursor of the open file on `line` at screen column `col` (both from 0) and
+// makes `top` the first line shown (--line and --top, used by Cmd-Shift-N). With `top`
+// < 0 the line is centered. Out-of-range values are clamped; the cursor stays visible.
+// Call it after the viewport is set, so `top` holds for the real window size.
+view_restore :: proc(app: ^App, line, col, top: int) {
+	d := app.doc
+	if d == nil {
+		return
+	}
+	last := line_count(d) - 1
+	app.view.cursor = offset_at_col(d, clamp(line, 0, last), max(col, 0))
+	app.view.want_col = visual_col(d, app.view.cursor)
+	if top >= 0 {
+		app.view.top = clamp(top, 0, last)
+	}
+	ensure_visible(app, top < 0)
+}
+
 // ---------------------------------------------------------------- search
 
 @(private)
