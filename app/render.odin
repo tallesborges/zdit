@@ -226,6 +226,8 @@ Layout :: struct {
 	tbar:      [4]int, // the tree's
 	code_r:    int, // right edge of the code area (the Git changes sidebar is right of it)
 	pane:      [4]int, // the Git changes sidebar: x, y, w, h; w == 0 when hidden
+	strip:     [4]int, // over the open result list: its Preview bar (render_preview.odin)
+	pbutton:   [4]int, // the Preview button in it; w == 0 when no list is open
 }
 
 layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
@@ -259,7 +261,9 @@ layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
 	pw := min(w - 2 * gc.cell_w, 110 * gc.cell_w)
 	prows := clamp(int(f64(h) * 0.7) / gc.line_h - 2, 1, 20)
 	l.panel = {(w - pw) / 2, gc.line_h * 2, pw, (prows + 2) * gc.line_h}
-	nav.set_viewport(app, layout_bars(app, gc, &l, cols), cols, prows)
+	code_rows := layout_bars(app, gc, &l, cols)
+	layout_preview(app, gc, &l, &code_rows, &prows)
+	nav.set_viewport(app, code_rows, cols, prows)
 	return l
 }
 
@@ -292,6 +296,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	defer build_sidebar_tooltip(r, app, l) // runs last: over everything, panels too
 	defer build_changes_tooltip(r, app, l)
+	defer build_preview_strip(r, app, l) // after the list: its bar sits on the list's top edge
 	defer if app.mode == .Picker {
 		build_picker(r, app, l)
 	} else if app.mode == .Grep {

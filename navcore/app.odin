@@ -44,6 +44,7 @@ Key :: enum {
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
 	Prev_Tab, // Cmd-Shift-[: previous file tab
 	Project_Symbols, // Cmd-Shift-R: symbols in all files
+	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
 }
 
 Event :: union {
@@ -118,7 +119,9 @@ App :: struct {
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
 	puses:        Project_Uses, // gR: candidate uses in all files (project_uses.odin)
-	preview:      Preview, // the symbol lists' live preview (preview.odin)
+	preview:      Preview, // the result lists' live preview (preview.odin)
+	preview_on:   [Preview_List]bool, // each list's Preview switch
+	prefs_path:   string, // user preferences file (prefs.odin); "" saves nothing
 	nav:          Navigation, // gd / gr (navigation.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
@@ -141,6 +144,7 @@ app_init_viewer :: proc(app: ^App, root: string) {
 	app.rows = 40
 	app.cols = 120
 	app.picker_rows = 15
+	app.preview_on = PREVIEW_DEFAULTS
 }
 
 set_message :: proc(app: ^App, format: string, args: ..any) {
@@ -236,6 +240,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 			app.pending_space = false
 			app.pending_bracket = 0
 		}
+	}
+	if k, ok := ev.(Key); ok && k == .Preview_Toggle {
+		preview_toggle(app) // only in a result list; elsewhere nothing
+		return
 	}
 	if k, ok := ev.(Key); ok && k == .Toggle_Tree {
 		toggle_tree(app)
@@ -349,7 +357,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			// Visual mode and panels handled Esc before this; here it only hides the
 			// highlights. The search, its whole-word mode, and the cursor stay.
 			app.search_hidden = len(app.last_search) > 0
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Next_Tab, .Prev_Tab:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab:
 		}
 	case rune:
 		if e == '/' && pending_g {
@@ -739,6 +747,7 @@ open_picker :: proc(app: ^App) {
 	}
 	if app.mode != .Picker {
 		app.picker_return = app.mode
+		preview_begin(app)
 	}
 	app.mode = .Picker
 	clear(&app.picker.query)
@@ -748,6 +757,10 @@ open_picker :: proc(app: ^App) {
 @(private)
 picker_event :: proc(app: ^App, ev: Event) {
 	p := &app.picker
+	sel0, query0 := p.sel, len(p.query)
+	defer if app.mode == .Picker && user_key(ev) && (app.preview.shown || p.sel != sel0 || len(p.query) != query0) {
+		picker_preview(app)
+	}
 	switch e in ev {
 	case rune:
 		if e >= 32 && e != ' ' {
@@ -758,6 +771,7 @@ picker_event :: proc(app: ^App, ev: Event) {
 	case Key:
 		#partial switch e {
 		case .Escape:
+			preview_end(app, true)
 			if app.picker_return == .Tree && app.tree_shown {
 				app.mode = .Tree
 			} else if app.picker_return == .Changes && app.changes.shown {
@@ -783,6 +797,7 @@ picker_event :: proc(app: ^App, ev: Event) {
 		case .Enter:
 			if p.sel < len(p.matches) {
 				path := app.snap.paths[p.matches[p.sel].index]
+				preview_commit(app, path) // back to the origin first: the jump records it
 				if open_path(app, path) {
 					app.mode = .Normal
 				}
@@ -918,6 +933,7 @@ app_destroy :: proc(app: ^App) {
 	delete(app.picker.scratch)
 	delete(app.search_input)
 	delete(app.last_search)
+	delete(app.prefs_path)
 	tree_destroy(&app.tree)
 	file_list_destroy(&app.files)
 }

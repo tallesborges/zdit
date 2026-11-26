@@ -1,9 +1,18 @@
 package navcore
 
-// Live preview for the symbol lists (Cmd-R / gs and Cmd-Shift-R / gS) and the name
-// lists (gd / gr in this file, gR in all files): once the user moves the selection or
-// types a filter, the reader shows the selected place while the list keeps focus. The
-// name lists also mark the exact name there (preview_mark). Esc (or any other way out but Enter) restores the exact
+import "core:os"
+import "core:strings"
+
+import "../syntax"
+
+// Live preview for every result list: files (Ctrl-P / Cmd-P), project text search
+// (Cmd-Shift-F), the symbol lists (Cmd-R / gs, Cmd-Shift-R / gS), and the name lists
+// (gd / gr, gR). Each list has its own Preview switch (Cmd-Option-P, or the button over
+// the list), kept in the user preferences (prefs.odin). On, the list is docked under the
+// code (the app lays it out) and, once the user moves the selection or types a filter,
+// the reader shows the selected place while the list keeps focus; names and text
+// matches are marked there (preview_mark). Off, the list floats over the code and the
+// selection alone does not move the reader. Esc (or any other way out but Enter) restores the exact
 // file, cursor, and scroll the list was opened from; Enter makes one jump from there,
 // so Ctrl-O returns to it.
 //
@@ -35,8 +44,92 @@ preview_mark :: proc(app: ^App) -> (lo, hi: int, ok: bool) {
 	return p.mark[0], p.mark[1], true
 }
 
-// Called when a symbol list opens: ends an earlier preview (restoring it) and records
-// where the reader is.
+// A list with its own Preview switch.
+Preview_List :: enum u8 {
+	Files, // Ctrl-P / Cmd-P
+	Text, // Cmd-Shift-F (rg)
+	Symbols, // Cmd-R / gs
+	Project_Symbols, // Cmd-Shift-R / gS
+	Names, // gd / gr location list
+	Project_Uses, // gR
+}
+
+// Off for files: a list of paths is for opening one, and each preview reads a file.
+// On for the lists of places, where the context is the point.
+PREVIEW_DEFAULTS :: [Preview_List]bool {
+	.Files           = false,
+	.Text            = true,
+	.Symbols         = true,
+	.Project_Symbols = true,
+	.Names           = true,
+	.Project_Uses    = true,
+}
+
+// The list shown in `mode`, if it is one.
+preview_list :: proc(mode: Mode) -> (Preview_List, bool) {
+	#partial switch mode {
+	case .Picker:
+		return .Files, true
+	case .Grep:
+		return .Text, true
+	case .Symbols:
+		return .Symbols, true
+	case .Project_Symbols:
+		return .Project_Symbols, true
+	case .Locations:
+		return .Names, true
+	case .Project_Uses:
+		return .Project_Uses, true
+	}
+	return {}, false
+}
+
+// The open list previews (and is docked under the code).
+preview_docked :: proc(app: ^App) -> bool {
+	l, ok := preview_list(app.mode)
+	return ok && app.preview_on[l]
+}
+
+// Cmd-Option-P or the Preview button: turns the open list's preview on or off and
+// saves the choice. Off goes back to where the list was opened; on shows the selected
+// row at once. The query and the selected row stay. Returns false when no list is open.
+preview_toggle :: proc(app: ^App) -> bool {
+	l, ok := preview_list(app.mode)
+	if !ok {
+		return false
+	}
+	app.preview_on[l] = !app.preview_on[l]
+	prefs_save(app)
+	if app.preview_on[l] {
+		preview_selected(app)
+	} else {
+		preview_origin(app)
+		app.preview.shown = false
+	}
+	return true
+}
+
+// Shows the selected row of the open list.
+@(private)
+preview_selected :: proc(app: ^App) {
+	#partial switch app.mode {
+	case .Picker:
+		picker_preview(app)
+	case .Grep:
+		grep_preview(app)
+	case .Symbols:
+		symbols_preview(app, true)
+	case .Project_Symbols:
+		psym_preview(app, true)
+	case .Locations:
+		locations_preview(app)
+	case .Project_Uses:
+		puses_preview(app)
+	}
+}
+
+// Called when a list opens: ends an earlier preview (restoring it) and records where
+// the reader is.
 preview_begin :: proc(app: ^App) {
 	preview_end(app, true)
 	app.preview = {active = true, doc = app.doc, view = app.view}
@@ -47,7 +140,7 @@ preview_begin :: proc(app: ^App) {
 @(private)
 preview_show :: proc(app: ^App, d: ^Document, offset: int, length := 0) {
 	p := &app.preview
-	if !p.active {
+	if !p.active || !preview_docked(app) {
 		return
 	}
 	p.shown = true
@@ -93,6 +186,13 @@ preview_doc :: proc(app: ^App, rel: string) -> ^Document {
 			return reload_doc(app, d)
 		}
 		return d
+	}
+	// A file the editor would not color is not read just to be previewed either.
+	full := join_path(app.root, rel)
+	info, serr := os.stat(full, context.temp_allocator)
+	delete(full)
+	if serr != nil || info.size > syntax.MAX_BYTES {
+		return nil
 	}
 	d, ok := doc_load(app.root, rel)
 	if !ok {
@@ -199,11 +299,72 @@ user_key :: proc(ev: Event) -> bool {
 // Leaving a list by any way other than Enter restores the origin.
 @(private)
 preview_check :: proc(app: ^App) {
-	#partial switch app.mode {
-	case .Symbols, .Project_Symbols, .Locations, .Project_Uses:
+	if _, ok := preview_list(app.mode); ok {
 		return
 	}
 	if app.preview.active {
 		preview_end(app, true)
 	}
+}
+
+// Files (Ctrl-P): the selected file at its last view, or at the top.
+@(private)
+picker_preview :: proc(app: ^App) {
+	p := &app.picker
+	if app.mode != .Picker || app.snap == nil || p.sel >= len(p.matches) {
+		preview_origin(app)
+		return
+	}
+	d := preview_doc(app, app.snap.paths[p.matches[p.sel].index])
+	if d == nil {
+		preview_origin(app)
+		return
+	}
+	off := 0
+	switch {
+	case d == app.preview.doc:
+		off = app.preview.view.cursor
+	case d.has_last:
+		off = d.last.cursor
+	}
+	preview_show(app, d, off)
+}
+
+// Project text search: the selected match, marked. rg read the file earlier: when the
+// text there is no longer the query, the occurrence nearest to that line is shown.
+@(private)
+grep_preview :: proc(app: ^App) {
+	g := &app.grep
+	if app.mode != .Grep {
+		return
+	}
+	if g.sel >= len(g.hits) {
+		if g.done {
+			preview_origin(app) // no match; while rg runs, the last preview stays
+		}
+		return
+	}
+	h := g.hits[g.sel]
+	d := preview_doc(app, h.path)
+	if d == nil || d.binary {
+		preview_origin(app)
+		return
+	}
+	query := string(g.query[:])
+	off := hit_offset(d, h.line, h.col)
+	if !strings.has_prefix(string(d.text[off:]), query) {
+		off = locate_word(d, 0, -1, h.line - 1, query, whole = false)
+	}
+	preview_show(app, d, off, len(query) if strings.has_prefix(string(d.text[off:]), query) else 0)
+}
+
+// Bytes of the symbol's name at `off` in `d`, to mark it; 0 when the text there is not
+// the name (an impl, a changed file, a heading cleaned of its marks).
+@(private)
+symbol_name_len :: proc(d: ^Document, off: int, e: Symbol_Entry) -> int {
+	name := e.label[e.base:]
+	if e.kind == .Impl || off < 0 || off > len(d.text) || !strings.has_prefix(string(d.text[off:]), name) {
+		return 0
+	}
+	return len(name)
 }

@@ -62,6 +62,7 @@ Grep :: struct {
 	scroll:    int,
 	ret:       Mode, // mode to return to on Escape
 	changed_at: time.Tick, // when the query last changed
+	follow:    bool, // the query changed: preview the first match when it arrives
 	took_ms:   f64, // from that change to the final results (diagnostics)
 	w:         Grep_Worker,
 }
@@ -110,6 +111,9 @@ open_grep :: proc(app: ^App) {
 	if app.mode != .Grep {
 		app.grep.ret = app.mode
 	}
+	if app.mode != .Grep || !app.preview.active {
+		preview_begin(app)
+	}
 	app.mode = .Grep
 	g := &app.grep
 	g.w.notify = app.hl.notify
@@ -125,6 +129,7 @@ open_grep :: proc(app: ^App) {
 
 @(private)
 close_grep :: proc(app: ^App) {
+	preview_end(app, true)
 	switch {
 	case app.grep.ret == .Tree && app.tree_shown:
 		app.mode = .Tree
@@ -140,6 +145,10 @@ close_grep :: proc(app: ^App) {
 @(private)
 grep_event :: proc(app: ^App, ev: Event) {
 	g := &app.grep
+	sel0 := g.sel
+	defer if app.mode == .Grep && g.sel != sel0 && len(g.hits) > 0 {
+		grep_preview(app)
+	}
 	switch e in ev {
 	case rune:
 		if e >= 32 && e != 0x7f {
@@ -210,6 +219,7 @@ grep_query_changed :: proc(app: ^App) {
 	g.error = ""
 	g.done = len(g.query) == 0
 	g.changed_at = time.tick_now()
+	g.follow = true // the preview stays until the new matches come
 	grep_request(&g.w, app.root, g.gen, string(g.query[:]))
 }
 
@@ -241,12 +251,15 @@ grep_poll :: proc(app: ^App) -> bool {
 	}
 	changed := false
 	sync.mutex_lock(&w.mutex)
+	follow := false
 	if w.out_gen == g.gen && len(g.query) > 0 {
 		if len(w.pending) > 0 {
-			grep_merge(g, w.pending[:])
+			// Once a match is previewed, later batches keep it selected.
+			grep_merge(g, w.pending[:], app.preview.shown && !g.follow)
 			clear(&w.pending)
 			grep_move(app, 0) // keep the selection on screen
 			changed = true
+			follow = g.follow
 		}
 		if w.out_done && !g.done {
 			g.done = true
@@ -254,20 +267,26 @@ grep_poll :: proc(app: ^App) -> bool {
 			g.truncated = w.out_cut
 			g.error = w.out_error
 			changed = true
+			follow |= g.follow && len(g.hits) == 0
 		}
 	} else if len(w.pending) > 0 {
 		grep_free_hits(&w.pending)
 	}
 	sync.mutex_unlock(&w.mutex)
+	if follow && app.mode == .Grep {
+		g.follow = false
+		grep_preview(app) // the first match of the new query, or the origin when none
+	}
 	return changed
 }
 
-// Adds `new` to the sorted hits. The selected hit stays selected while rows move.
+// Adds `new` to the sorted hits. The selected hit stays selected while rows move (also
+// the first one, with `keep`).
 @(private)
-grep_merge :: proc(g: ^Grep, new: []Grep_Hit) {
+grep_merge :: proc(g: ^Grep, new: []Grep_Hit, keep := false) {
 	sel_path: string
 	sel_line := -1
-	if g.sel > 0 && g.sel < len(g.hits) {
+	if (g.sel > 0 || keep) && g.sel < len(g.hits) {
 		sel_path = g.hits[g.sel].path
 		sel_line = g.hits[g.sel].line
 	}
@@ -326,6 +345,7 @@ grep_open_hit :: proc(app: ^App) {
 		return
 	}
 	h := g.hits[g.sel]
+	preview_commit(app, h.path) // back to the origin first: the jump records it
 	if app.doc != nil && app.doc.path == h.path {
 		if app.doc.stale {
 			reload_doc(app, app.doc)

@@ -576,7 +576,9 @@ psym_preview :: proc(app: ^App, user := false) {
 		preview_origin(app) // removed or unreadable: the index catches up
 		return
 	}
-	preview_show(app, d, psym_locate(d, m.file.hash, m.file.entries[m.entry]))
+	e := m.file.entries[m.entry]
+	off := psym_locate(d, m.file.hash, e)
+	preview_show(app, d, off, symbol_name_len(d, off, e))
 }
 
 @(private)

@@ -197,6 +197,12 @@ panel_list :: proc(app: ^App) -> (sel, scroll: ^int, count: int, ok: bool) {
 	return
 }
 
+// Results in the open list (0 when no list is open or it is not ready yet).
+panel_count :: proc(app: ^App) -> int {
+	_, _, n, ok := panel_list(app)
+	return n if ok else 0
+}
+
 // Whether visible row `row` (0 = the first row under the panel's query line) of the
 // open panel holds a result.
 panel_row_valid :: proc(app: ^App, row: int) -> bool {

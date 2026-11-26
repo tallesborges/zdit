@@ -651,16 +651,16 @@ puses_open_selected :: proc(app: ^App) {
 // still has that text, else the whole-word occurrence nearest to its line, else that
 // line.
 @(private)
-locate_word :: proc(d: ^Document, h: u64, offset, line: int, name: string) -> int {
+locate_word :: proc(d: ^Document, h: u64, offset, line: int, name: string, whole := true) -> int {
 	if d.binary {
 		return 0
 	}
-	if offset <= len(d.text) && hash.fnv64a(d.text) == h {
+	if offset >= 0 && offset <= len(d.text) && hash.fnv64a(d.text) == h {
 		return valid_cursor(d, offset)
 	}
 	want := clamp(line, 0, line_count(d) - 1)
 	best, best_dist := -1, max(int)
-	for i in word_offsets(d.text, name, context.temp_allocator) {
+	for i in word_offsets(d.text, name, context.temp_allocator, whole) {
 		if dist := abs(line_of(d, i) - want); dist < best_dist {
 			best, best_dist = i, dist
 		}
@@ -672,9 +672,9 @@ locate_word :: proc(d: ^Document, h: u64, offset, line: int, name: string) -> in
 }
 
 // Offsets of `name` in `text` as a whole word: no letter, digit, `_`, or non-ASCII
-// byte right before or after it.
+// byte right before or after it. With `whole` false, every occurrence.
 @(private)
-word_offsets :: proc(text: []u8, name: string, allocator := context.allocator) -> []int {
+word_offsets :: proc(text: []u8, name: string, allocator := context.allocator, whole := true) -> []int {
 	out := make([dynamic]int, allocator)
 	if len(name) == 0 {
 		return out[:]
@@ -690,7 +690,7 @@ word_offsets :: proc(text: []u8, name: string, allocator := context.allocator) -
 		}
 		a := off + i
 		b := a + len(pat)
-		if (a == 0 || !is_word(text[a - 1])) && (b >= len(text) || !is_word(text[b])) {
+		if !whole || ((a == 0 || !is_word(text[a - 1])) && (b >= len(text) || !is_word(text[b]))) {
 			append(&out, a)
 		}
 		off = a + 1

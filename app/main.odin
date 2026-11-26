@@ -202,9 +202,6 @@ Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go
        opens, shows results while it grows, and follows file changes; files over
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
        code, gs opens the Cmd-R list and gS the Cmd-Shift-R one (Zed Vim mode keys).
-       In both lists, moving the selection or typing previews the symbol in the code
-       (another file is shown without a tab); Esc goes back to the exact place, Enter
-       or a click keeps it as one jump (Ctrl-O returns).
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash; current file only). Names match by text, with scopes from the
        syntax tree: a local wins over a file-level name, p.x looks for fields and
@@ -218,9 +215,15 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        name matches too. The search runs in the background, shows rows as it goes,
        follows file changes while open, and reports files skipped (over 8 MiB,
        binary, too slow). On a local name gR says so; gr lists its uses.
-       In the gd / gr / gR lists, moving the selection previews the place with its
-       name marked (another file is shown without a tab); Esc goes back to the exact
-       place, Enter or a click keeps it as one jump (Ctrl-O returns).
+Preview: every result list (Ctrl-P files, Cmd-Shift-F text, Cmd-R and Cmd-Shift-R
+       symbols, gd / gr / gR) has a Preview switch: Cmd-Option-P or the "Preview ⌘⌥P"
+       button over the list. On, the list is docked under the code (the sidebars stay
+       visible) and moving the selection or typing shows the selected place in the
+       code, its name or match marked; a file is shown without a tab, a recent-file
+       entry, or a jump. Off, the list floats over the code and the selection does not
+       move it. Esc goes back to the exact place; Enter or a click keeps the place as
+       one jump (Ctrl-O returns). On by default except for files. Each list's choice is
+       saved in ~/Library/Application Support/zdit/preferences (or $ZDIT_PREFS).
 Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after Ctrl-O
        drops the places ahead. * / # find the word under the cursor (whole word).
 Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
@@ -336,6 +339,11 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	}
 	if opt.bench {
 		return run_bench(&st.app)
+	}
+	// The user's preferences, only for a normal session: timings and self-tests run with
+	// the defaults and never write the file.
+	if !(measure || still || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse) {
+		nav.prefs_load(&st.app, prefs_path())
 	}
 	if len(opt.file) > 0 && !opt.selftest {
 		if !nav.open_path(&st.app, opt.file) {
@@ -586,6 +594,12 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 	flags := ev->modifierFlags()
 	if .Command in flags {
 		st.dirty = true
+		if .Option in flags && .Shift not_in flags && .Control not_in flags && ev->keyCode() == 35 {
+			// Cmd-Option-P (P by key code: Option changes the character): the open
+			// list's Preview switch. Outside a list it does nothing, never Cmd-P.
+			nav.handle_event(&st.app, nav.Key.Preview_Toggle)
+			return
+		}
 		if .Shift in flags {
 			// Zed macOS aliases.
 			switch ev->keyCode() {
@@ -764,4 +778,16 @@ report :: proc(st: ^State, s: ^perf.Key_Script, l: Launch) {
 	if missing > 0 {
 		fmt.printfln("  %d keys had no frame", missing)
 	}
+}
+
+// $ZDIT_PREFS, else ~/Library/Application Support/zdit/preferences.
+prefs_path :: proc() -> string {
+	if p, ok := os.lookup_env("ZDIT_PREFS", context.temp_allocator); ok {
+		return p
+	}
+	home, ok := os.lookup_env("HOME", context.temp_allocator)
+	if !ok {
+		return ""
+	}
+	return fmt.tprintf("%s/Library/Application Support/zdit/preferences", home)
 }

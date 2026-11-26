@@ -472,7 +472,8 @@ symbols_preview :: proc(app: ^App, user := false) {
 		preview_origin(app)
 		return
 	}
-	preview_show(app, app.doc, s.result.entries[s.matches[s.sel].index].offset)
+	e := s.result.entries[s.matches[s.sel].index]
+	preview_show(app, app.doc, e.offset, symbol_name_len(app.doc, e.offset, e))
 }
 
 @(private)

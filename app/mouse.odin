@@ -195,9 +195,14 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		return
 	}
 	if panel_open(app) {
-		// On a result row: open it, as Enter. Elsewhere inside: nothing. Outside: close
-		// the panel, as Esc.
-		if !in_rect(x, y, l.panel) {
+		// The Preview button: as Cmd-Option-P. On a result row: open it, as Enter.
+		// Elsewhere inside (the Preview bar too): nothing. Outside: close the panel, as Esc.
+		if in_rect(x, y, l.pbutton) {
+			nav.preview_toggle(app)
+			mouse.swallow = true
+			st.dirty = true
+		} else if in_rect(x, y, l.strip) {
+		} else if !in_rect(x, y, l.panel) {
 			nav.close_panel(app)
 			st.dirty = true
 		} else if row := panel_row_at(st, x, y); row >= 0 && nav.panel_click(app, row) {
