@@ -88,6 +88,7 @@ Key_Action :: enum u8 {
 	Symbols,
 	Project_Symbols,
 	Reveal_In_Tree,
+	Files_Open, // Space f: the Ctrl-P list
 	Keys_Open,
 	Scroll_Middle,
 	Scroll_Top,
@@ -260,6 +261,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history", group = .Jump},
 	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + {.Changes}, also = "jump history", group = .Jump},
 	{keys = {"Ctrl-P"}, does = "find files by name", ctx = READ + TREE + {.Changes}, also = "picker open", group = .Files},
+	{keys = {"Space f"}, does = "find files by name", ctx = READ + TREE, act = .Files_Open, also = "picker open Helix", group = .Files},
 	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix", group = .Files},
 	// The folder tree.
 	{keys = {"j", "Down"}, does = "next row", ctx = TREE + {.Tree_Filter}, group = .Move},
@@ -561,6 +563,8 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		open_project_symbols(app)
 	case .Reveal_In_Tree:
 		reveal_in_tree(app)
+	case .Files_Open:
+		open_picker(app)
 	case .Keys_Open:
 		keys_open(app)
 	case .Scroll_Middle, .Scroll_Top, .Scroll_Bottom:

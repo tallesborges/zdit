@@ -358,8 +358,9 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        shown, and the reader and the jump history stay. At the right, "7/14" counts
        the open files (hover for how many are hidden); when the tabs do not fit, "‹3"
        and "2›" show how many are hidden on each side, and a click shows the next one.
-Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
-       Space e show the current file in the tree, Cmd-B show/hide the tree, Cmd-Q quit.
+Any:   Ctrl-P (or Space f in the code and the tree) find files by name, Ctrl-O back to
+       the previous place, Space e show the current file in the tree, Cmd-B show/hide
+       the tree, Cmd-Q quit.
 Window: Cmd-Shift-N opens a new window on the same folder with the file shown here, at
        the same line and scroll (only the folder when no file is shown). It is a new
        zdit process started from this program file; this window, its tabs, and its

@@ -631,6 +631,55 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 }
 
+// Space f opens the Ctrl-P list from the code and the tree; Esc goes back to where it was.
+// Bare f in the tree still finds a shown name, g / still opens project search, and in
+// text entry Space does not prefix f.
+@(test)
+test_space_f_files :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f) {
+		return
+	}
+	app := &f.app
+	for ctx in ([]Key_Context{.Reader, .Visual, .Tree, .Tree_Find}) {
+		testing.expectf(t, chord_action(ctx, .Space, 'f') == .Files_Open, "%v: Space f", ctx)
+	}
+	for ctx in ([]Key_Context{.Files, .Grep, .Search, .Tree_Find_Input, .Tree_Filter_Input, .Keys}) {
+		testing.expectf(t, chord_action(ctx, .Space, 'f') == .None, "%v: Space f is text there", ctx)
+	}
+	for ctx in ([]Key_Context{.Reader, .Tree}) {
+		if !prep(t, app, ctx) {
+			return
+		}
+		mode := app.mode
+		handle_event(app, ' ')
+		handle_event(app, 'f')
+		testing.expectf(t, app.mode == .Picker && len(app.picker.query) == 0, "%v: Space f opened %v", ctx, app.mode)
+		testing.expect_value(t, key_pending(app), Key_Prefix.None)
+		handle_event(app, Key.Escape)
+		testing.expectf(t, app.mode == mode, "%v: Esc went to %v", ctx, app.mode)
+	}
+	// Typing in the list: f is a letter of the query (the file list takes no Space).
+	handle_event(app, Key.Ctrl_P)
+	handle_event(app, ' ')
+	handle_event(app, 'f')
+	testing.expect_value(t, app.mode, Mode.Picker)
+	testing.expect_value(t, string(app.picker.query[:]), "f")
+	handle_event(app, Key.Escape)
+	if !prep(t, app, .Tree) {
+		return
+	}
+	handle_event(app, 'f')
+	testing.expect_value(t, app.tree.q.kind, Tree_Query_Kind.Find)
+	if !prep(t, app, .Reader) {
+		return
+	}
+	handle_event(app, 'g')
+	handle_event(app, '/')
+	testing.expect_value(t, app.mode, Mode.Grep)
+}
+
 // ---------------------------------------------------------------- chords and Esc
 
 @(private = "file")
@@ -917,7 +966,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 5, Tabs & windows 9, Terminal 2, Help 3")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 4, Files & tree 6, Tabs & windows 9, Terminal 2, Help 3")
 	// Aliases: g s next to Cmd-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {
