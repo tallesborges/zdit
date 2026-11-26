@@ -14,8 +14,7 @@ tree_click :: proc(app: ^App, row: int) {
 	}
 	close_panel(app)
 	app.message = ""
-	app.pending_g = false
-	app.pending_space = false
+	prefix_clear(app)
 	t.sel = row
 	n := tree_selected(t)
 	if n.is_dir {
@@ -68,8 +67,7 @@ code_click :: proc(app: ^App, at: int, clicks: int) {
 	close_panel(app)
 	app.mode = .Normal
 	app.message = ""
-	app.pending_g = false
-	app.pending_space = false
+	prefix_clear(app)
 	visual_cancel(app)
 	pos := clamp(at, 0, len(d.text))
 	app.view.cursor = pos

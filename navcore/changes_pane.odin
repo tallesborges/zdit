@@ -72,8 +72,7 @@ focus_changes :: proc(app: ^App) {
 	}
 	app.mode = .Changes
 	app.message = ""
-	app.pending_g = false
-	app.pending_space = false
+	prefix_clear(app)
 }
 
 @(private)

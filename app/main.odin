@@ -248,6 +248,11 @@ Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        Esc hides the search matches; n/N or a new search shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
        copies it to the clipboard; Esc cancels.
+       A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
+       selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
+       back; past the end: the last line). A bare 0 is the line start. Esc cancels a
+       count; other keys ignore it. zz, zt, zb scroll the cursor line to the middle,
+       top, or bottom (keeping 3 lines of margin) without moving the cursor.
 Search: Ctrl-Shift-F finds literal, case-sensitive text in all files (ripgrep, honors
        .gitignore); Up/Down choose, Enter jumps to the line, Esc closes.
 Changes: a sidebar on the right lists the Git changes, read-only: Staged (index vs
@@ -679,6 +684,7 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 	flags := ev->modifierFlags()
 	if .Command in flags {
 		st.dirty = true
+		nav.prefix_clear(&st.app) // a count, g, z, Space, [, or ] does not prefix a shortcut
 		if .Option in flags && .Shift not_in flags && .Control not_in flags && ev->keyCode() == 35 {
 			// Cmd-Option-P (P by key code: Option changes the character): the open
 			// list's Preview switch. Outside a list it does nothing, never Cmd-P.

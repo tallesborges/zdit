@@ -117,6 +117,9 @@ App :: struct {
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	review:       Review, // [ and ] motions (review.odin)
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
+	count:        int, // Vim count typed in the reader (12 of 12j); 0 when none
+	pending_z:    bool, // z typed in the reader: zz, zt, or zb follows
+	search_line:  bool, // the .Search input is the : line jump, not a / search
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
 	puses:        Project_Uses, // gR: candidate uses in all files (project_uses.odin)
 	preview:      Preview, // the result lists' live preview (preview.odin)
@@ -235,10 +238,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 		}
 		#partial switch k {
 		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
-			// A g, Space, [, or ] typed before a global shortcut must not prefix the next key.
-			app.pending_g = false
-			app.pending_space = false
-			app.pending_bracket = 0
+			prefix_clear(app)
 		}
 	}
 	if k, ok := ev.(Key); ok && k == .Preview_Toggle {
@@ -305,7 +305,19 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 }
 
+// A g, Space, [, ], z, or count typed before a global shortcut, a click, or a focus
+// change must not prefix the next key.
+prefix_clear :: proc(app: ^App) {
+	app.pending_g = false
+	app.pending_space = false
+	app.pending_bracket = 0
+	app.pending_z = false
+	app.count = 0
+}
+
 // ---------------------------------------------------------------- normal mode
+
+MAX_COUNT :: 999_999
 
 @(private)
 normal_event :: proc(app: ^App, ev: Event) {
@@ -325,9 +337,28 @@ normal_event :: proc(app: ^App, ev: Event) {
 		}
 		return
 	}
+	// A count (12 of 12j) is used by the key after it, or dropped.
+	count := app.count
+	app.count = 0
+	if app.pending_z {
+		app.pending_z = false
+		// z then a key: zz, zt, zb scroll; any other key, Esc too, only cancels.
+		if r, ok := ev.(rune); ok {
+			if (r == 'z' || r == 't' || r == 'b') && app.doc != nil {
+				scroll_cursor_line(app, u8(r))
+			} else {
+				set_message(app, "z%c: not a command", r)
+			}
+		}
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Escape && count > 0 {
+		return // Esc cancels the count only
+	}
 	if visual_event(app, ev) {
 		return
 	}
+	n := max(count, 1)
 	switch e in ev {
 	case Key:
 		switch e {
@@ -345,14 +376,9 @@ normal_event :: proc(app: ^App, ev: Event) {
 			scroll_cursor(app, max(app.rows - 2, 1))
 		case .Page_Up:
 			scroll_cursor(app, -max(app.rows - 2, 1))
-		case .Left:
-			normal_event(app, 'h')
-		case .Right:
-			normal_event(app, 'l')
-		case .Up:
-			normal_event(app, 'k')
-		case .Down:
-			normal_event(app, 'j')
+		case .Left, .Right, .Up, .Down:
+			app.count = count // the arrows take a count as h, l, k, j
+			normal_event(app, 'h' if e == .Left else 'l' if e == .Right else 'k' if e == .Up else 'j')
 		case .Escape:
 			// Visual mode and panels handled Esc before this; here it only hides the
 			// highlights. The search, its whole-word mode, and the cursor stay.
@@ -360,12 +386,17 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Preview_Toggle, .Next_Tab, .Prev_Tab:
 		}
 	case rune:
+		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {
+			app.count = min(count * 10 + int(e - '0'), MAX_COUNT) // a bare 0 is a motion
+			return
+		}
 		if e == '/' && pending_g {
 			open_grep(app) // g / (Zed Vim mode)
 			return
 		}
-		if e == '/' {
+		if e == '/' || (e == ':' && app.doc != nil) {
 			app.mode = .Search
+			app.search_line = e == ':'
 			clear(&app.search_input)
 			return
 		}
@@ -397,31 +428,43 @@ normal_event :: proc(app: ^App, ev: Event) {
 		switch e {
 		case 'h':
 			ls := line_start(d, line_of(d, v.cursor))
-			if v.cursor > ls {
+			for _ in 0 ..< n {
+				if v.cursor <= ls {
+					break
+				}
 				v.cursor = prev_cp(d.text, v.cursor)
 			}
 			v.want_col = visual_col(d, v.cursor)
 		case 'l':
-			line := line_of(d, v.cursor)
-			n := next_cp(d.text, v.cursor)
-			if n < line_end(d, line) {
-				v.cursor = n
+			le := line_end(d, line_of(d, v.cursor))
+			for _ in 0 ..< n {
+				next := next_cp(d.text, v.cursor)
+				if next >= le {
+					break
+				}
+				v.cursor = next
 			}
 			v.want_col = visual_col(d, v.cursor)
 		case 'j':
-			move_lines(app, 1)
+			move_lines(app, n)
 		case 'k':
-			move_lines(app, -1)
-		case 'w':
-			v.cursor = word_forward(d, v.cursor)
-			v.want_col = visual_col(d, v.cursor)
-		case 'b':
-			v.cursor = word_backward(d, v.cursor)
+			move_lines(app, -n)
+		case 'w', 'b':
+			for _ in 0 ..< n {
+				next := word_forward(d, v.cursor) if e == 'w' else word_backward(d, v.cursor)
+				if next == v.cursor {
+					break
+				}
+				v.cursor = next
+			}
 			v.want_col = visual_col(d, v.cursor)
 		case '0':
 			v.cursor = line_start(d, line_of(d, v.cursor))
 			v.want_col = 0
 		case '$':
+			if n > 1 {
+				move_lines(app, n - 1) // 3$: the end of the line 2 lines down, as in Vim
+			}
 			v.cursor = last_char(d, line_of(d, v.cursor))
 			v.want_col = max(int)
 			ensure_visible(app, false)
@@ -429,9 +472,13 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case 'g':
 			if !pending_g {
 				app.pending_g = true
+				app.count = count // 12gg
 				return
 			}
-			jump_to(app, first_non_blank(d, 0), false)
+			line_jump(app, count if count > 0 else 1)
+			return
+		case 'z':
+			app.pending_z = true // a count before z is dropped
 			return
 		case 'd':
 			if pending_g {
@@ -459,7 +506,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			}
 			return
 		case 'G':
-			jump_to(app, first_non_blank(d, line_count(d) - 1), false)
+			line_jump(app, count if count > 0 else line_count(d))
 			return
 		case 'n':
 			search_next(app, true)
@@ -478,6 +525,34 @@ normal_event :: proc(app: ^App, ev: Event) {
 		}
 		ensure_visible(app, false)
 	}
+}
+
+// 12G, 12gg, :12: one jump to the first non-blank of line `line` (from 1, clamped to the
+// file). Without a count, G and gg keep the edge of the screen; a line number is
+// centered when it is off screen.
+@(private)
+line_jump :: proc(app: ^App, line: int) {
+	d := app.doc
+	l := clamp(line - 1, 0, line_count(d) - 1)
+	jump_to(app, first_non_blank(d, l), l != 0 && l != line_count(d) - 1)
+}
+
+// zz, zt, zb: the cursor line to the middle, top, or bottom of the screen; the cursor
+// stays. zt and zb keep the scroll margin (SCROLL_OFF), as ensure_visible does.
+@(private)
+scroll_cursor_line :: proc(app: ^App, where_: u8) {
+	d := app.doc
+	rows := max(app.rows, 1)
+	line := line_of(d, app.view.cursor)
+	so := min(SCROLL_OFF, (rows - 1) / 2)
+	top := line - rows / 2
+	switch where_ {
+	case 't':
+		top = line - so
+	case 'b':
+		top = line - rows + 1 + so
+	}
+	app.view.top = clamp(top, 0, max(0, line_count(d) - rows))
 }
 
 @(private)
@@ -688,6 +763,10 @@ search_event :: proc(app: ^App, ev: Event) {
 			}
 		case .Enter:
 			app.mode = .Normal
+			if app.search_line {
+				line_input(app, string(app.search_input[:]))
+				return
+			}
 			if len(app.search_input) > 0 {
 				delete(app.last_search)
 				app.last_search = strings.clone(string(app.search_input[:]))
@@ -696,6 +775,24 @@ search_event :: proc(app: ^App, ev: Event) {
 			search_next(app, true)
 		}
 	}
+}
+
+// :N then Enter: a line jump. Only line numbers are understood.
+@(private)
+line_input :: proc(app: ^App, input: string) {
+	s := strings.trim_space(input)
+	if len(s) == 0 || app.doc == nil {
+		return
+	}
+	n := 0
+	for c in transmute([]u8)s {
+		if c < '0' || c > '9' {
+			set_message(app, ":%s: not a line number", s)
+			return
+		}
+		n = min(n * 10 + int(c - '0'), MAX_COUNT)
+	}
+	line_jump(app, n)
 }
 
 search_next :: proc(app: ^App, forward: bool) {

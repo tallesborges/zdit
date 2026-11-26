@@ -326,7 +326,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		x = bx + bw + gc.cell_w / 2
 	}
 	if app.mode == .Search {
-		n := push_str(r, "/", x, y, C_ACCENT)
+		n := push_str(r, ":" if app.search_line else "/", x, y, C_ACCENT)
 		n += push_str(r, string(app.search_input[:]), x + n * gc.cell_w, y, C_FG)
 		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
 		build_status_right(r, app, l, "")

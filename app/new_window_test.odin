@@ -97,9 +97,11 @@ test_new_window_route :: proc(t: ^testing.T) {
 	nav.handle_event(app, 'w')
 	view, tabs, jumps := app.view, len(app.tabs), len(app.jumps)
 
+	nav.handle_event(app, '5')
 	nav.handle_event(app, 'g')
 	handle_key(st, nw_key("N", "N", 45, {.Command, .Shift}))
 	testing.expect_value(t, len(spawned), 1)
+	testing.expect_value(t, app.count, 0) // a Cmd shortcut drops a count too
 	handle_key(st, nw_key("N", "N", 45, {.Command, .Shift}, repeat = true))
 	handle_key(st, nw_key("˜", "N", 45, {.Command, .Shift, .Option}))
 	handle_key(st, nw_key("\x0e", "N", 45, {.Command, .Shift, .Control}))

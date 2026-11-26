@@ -17,10 +17,7 @@ import nav "../navcore"
 
 new_window :: proc(st: ^State) {
 	app := &st.app
-	// A g, Space, [, or ] typed before the shortcut must not prefix the next key.
-	app.pending_g = false
-	app.pending_space = false
-	app.pending_bracket = 0
+	nav.prefix_clear(app)
 	exe, err := os.get_executable_path(context.temp_allocator)
 	if err != nil {
 		nav.set_message(app, "new window: cannot find the zdit program file")
