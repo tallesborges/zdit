@@ -108,6 +108,23 @@ tab_close :: proc(app: ^App) -> bool {
 	return true
 }
 
+// Closes tab `i` (a middle click on it). The active tab closes as with Cmd-W. Another
+// tab just leaves the strip: the reader, the focus, and the Ctrl-O / Ctrl-I history stay
+// as they are (a jump into the closed file opens it again). Returns false when `i` is
+// not a tab.
+tab_close_at :: proc(app: ^App, i: int) -> bool {
+	if i < 0 || i >= len(app.tabs) {
+		return false
+	}
+	d := app.tabs[i]
+	if d == app.doc {
+		return tab_close(app)
+	}
+	ordered_remove(&app.tabs, i)
+	set_message(app, "closed %s", d.path)
+	return true
+}
+
 // Called by reload_doc when `old` is replaced by `new`.
 @(private)
 tab_remap :: proc(app: ^App, old, new: ^Document) {

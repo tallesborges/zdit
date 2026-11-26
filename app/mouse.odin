@@ -26,6 +26,7 @@ Mouse :: struct {
 	grab:          int, // pointer offset inside the dragged thumb, in pixels
 	scroll_acc_x:  f64, // scrolled columns not applied yet
 	swallow:       bool, // a panel row was accepted: ignore the rest of that double click
+	middle_tab:    ^nav.Document, // tab under the middle button when it went down (compared only)
 	scroll_acc:    f64, // scrolled lines not applied yet (trackpads scroll by pixels)
 	scroll_target: int, // 1: tree, 2: code
 	cursor:        int, // 0: arrow, 1: I-beam, 2: resize, 3: hand; the one last set
@@ -80,6 +81,9 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 		if inside {
 			mouse_down(st, x, y, int(ev->clickCount()), .Shift in ev->modifierFlags())
 		}
+	case .OtherMouseDown, .OtherMouseUp:
+		x, y, inside := mouse_pos(st, ev)
+		mouse_other(st, x, y, int(ev->buttonNumber()), ev->type() == .OtherMouseDown, inside)
 	case .LeftMouseDragged:
 		x, y, _ := mouse_pos(st, ev)
 		mouse_dragged(st, x, y)
@@ -232,13 +236,9 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 			st.dirty = true
 		}
 	case y < l.text_y && x >= l.code_x:
-		s := tab_strip(app, gc, l^)
-		for i in s.first ..< s.end {
-			if x >= s.x[i] && x < s.x[i] + s.w[i] {
-				nav.tab_click(app, i)
-				st.dirty = true
-				break
-			}
+		if i := tab_at(st, x, y); i >= 0 {
+			nav.tab_click(app, i)
+			st.dirty = true
 		}
 	case app.doc != nil && x >= l.code_x && y >= l.text_y && y < l.text_h:
 		pos := code_pos(st, x, y)
@@ -446,4 +446,44 @@ panel_row_at :: proc(st: ^State, x, y: int) -> int {
 		return -1
 	}
 	return (y - top) / lh
+}
+
+// The tab under a point, or -1 (outside the strip, between tabs, on ‹ or ›).
+@(private = "file")
+tab_at :: proc(st: ^State, x, y: int) -> int {
+	l := &st.layout
+	if y < 0 || y >= l.text_y || x < l.code_x {
+		return -1
+	}
+	s := tab_strip(&st.app, &st.r.gc, l^)
+	for i in s.first ..< s.end {
+		if x >= s.x[i] && x < s.x[i] + s.w[i] {
+			return i
+		}
+	}
+	return -1
+}
+
+// The middle button (the wheel pressed): closes the tab it was pressed and released on.
+// Other buttons, points outside a tab, and clicks while a panel or the `/` input is open
+// do nothing.
+@(private) // package: app tests drive it without a window
+mouse_other :: proc(st: ^State, x, y, button: int, down, inside: bool) {
+	MIDDLE :: 2
+	if button != MIDDLE {
+		return
+	}
+	app := &st.app
+	usable := inside && mouse.drag == .None && !panel_open(app) && app.mode != .Search
+	i := tab_at(st, x, y) if usable else -1
+	under := app.tabs[i] if i >= 0 else nil
+	if down {
+		mouse.middle_tab = under
+		return
+	}
+	pressed := mouse.middle_tab
+	mouse.middle_tab = nil
+	if under != nil && under == pressed && nav.tab_close_at(app, i) {
+		st.dirty = true
+	}
 }

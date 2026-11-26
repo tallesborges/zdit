@@ -223,7 +223,9 @@ Zed:   Cmd-P files (again to close), Cmd-Shift-F project search, Cmd-Shift-E sho
 Tabs:  one tab per open file; opening a file that has a tab shows that tab, with its
        cursor and scroll. Cmd-Shift-] / Cmd-Shift-[ next / previous tab (not jumps:
        Ctrl-O / Ctrl-I history is separate). Closing a tab shows the one used before
-       it; closing the last one keeps the window and focuses the tree.
+       it; closing the last one keeps the window and focuses the tree. A middle click
+       (the wheel pressed) on a tab closes that tab; another tab closes without being
+       shown, and the reader and the jump history stay.
 Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
        Space e show the current file in the tree, Cmd-B show/hide the tree, Cmd-Q quit.
 
