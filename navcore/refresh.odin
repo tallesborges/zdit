@@ -210,6 +210,7 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 				d.stale = true
 			}
 		}
+		psym_file_changed(app, ch.path)
 		if ch.path == ".gitignore" || strings.has_suffix(ch.path, "/.gitignore") {
 			forget_ignored_dirs(app)
 			need_rescan = true
@@ -223,6 +224,7 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 			d.stale = true
 		}
 		reload_current = app.doc != nil
+		psym_recheck_all(app)
 	}
 	if reload_current && app.doc != nil {
 		reload_doc(app, app.doc)
@@ -327,6 +329,7 @@ finish_rescan :: proc(app: ^App) -> bool {
 	free(next)
 	app.snap = file_list_latest(&app.files)
 	tree_build(&app.tree, app.snap)
+	psym_sync_snapshot(app)
 	p := &app.picker
 	if app.mode == .Picker {
 		refilter(app, keep_selection = true)

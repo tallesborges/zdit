@@ -164,7 +164,7 @@ code_pos :: proc(st: ^State, x, y: int) -> int {
 @(private = "file")
 panel_open :: proc(app: ^nav.App) -> bool {
 	#partial switch app.mode {
-	case .Picker, .Grep, .Changes, .Symbols, .Locations:
+	case .Picker, .Grep, .Changes, .Symbols, .Locations, .Project_Symbols:
 		return true
 	}
 	return false

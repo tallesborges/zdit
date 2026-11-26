@@ -110,57 +110,146 @@ build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			cell += min(e.depth, 8) * 2
 		}
 		num := fmt.tprintf("%d", e.line + 1)
-		avail := max_cells - cell - len(num) - 2
-		npos := 0
-		if use_pos {
-			if _, ok := nav.fuzzy_match(e.label, e.lower, e.base, query, nav.ascii_lower(query, context.temp_allocator), positions[:len(query)]); ok {
-				npos = len(query)
-			}
+		sym_row_text(r, e, x + cell * gc.cell_w, ry, max_cells - cell - len(num) - 2, query, positions[:], use_pos, muted)
+		push_str(r, num, px + pw - (len(num) + 1) * gc.cell_w, ry, muted)
+	}
+}
+
+// The label of a symbol row from x on, in at most `avail` cells: the scope muted, the
+// name (matched letters marked as in project search), then the declared signature
+// muted in the cells the name leaves (cut with "…", or left out when fewer than 4 cells
+// are free).
+@(private = "file")
+sym_row_text :: proc(r: ^Renderer, e: nav.Symbol_Entry, x, ry, avail: int, query: string, positions: []int, use_pos: bool, muted: Color) {
+	gc := &r.gc
+	npos := 0
+	if use_pos {
+		if _, ok := nav.fuzzy_match(e.label, e.lower, e.base, query, nav.ascii_lower(query, context.temp_allocator), positions[:len(query)]); ok {
+			npos = len(query)
 		}
-		k := 0
-		col := 0
-		for ch, b in e.label {
-			if col >= avail {
-				break
-			}
-			for k < npos && positions[k] < b {
-				k += 1
-			}
-			cx := x + (cell + col) * gc.cell_w
-			c := muted if b < e.scope else C_FG
-			if k < npos && positions[k] == b {
-				// Inset, so matches in the same column of adjacent rows stay apart.
-				inset := max(1, gc.line_h / 10)
-				push_rect(r, cx, ry + inset, gc.cell_w, gc.line_h - 2 * inset, C_MATCH)
-				c = C_ACCENT
-			}
-			if col == avail - 1 && b + utf8.rune_size(ch) < len(e.label) {
+	}
+	k := 0
+	col := 0
+	for ch, b in e.label {
+		if col >= avail {
+			break
+		}
+		for k < npos && positions[k] < b {
+			k += 1
+		}
+		cx := x + col * gc.cell_w
+		c := muted if b < e.scope else C_FG
+		if k < npos && positions[k] == b {
+			// Inset, so matches in the same column of adjacent rows stay apart.
+			inset := max(1, gc.line_h / 10)
+			push_rect(r, cx, ry + inset, gc.cell_w, gc.line_h - 2 * inset, C_MATCH)
+			c = C_ACCENT
+		}
+		if col == avail - 1 && b + utf8.rune_size(ch) < len(e.label) {
+			push_rune(r, '…', cx, ry, muted)
+			break
+		}
+		if ch != ' ' {
+			push_rune(r, ch, cx, ry, c)
+		}
+		col += 1
+	}
+	if sig_cells := avail - col; len(e.sig) > 0 && sig_cells >= 4 && col == utf8.rune_count(e.label) {
+		sig_n := utf8.rune_count(e.sig)
+		j := 0
+		for ch in e.sig {
+			cx := x + col * gc.cell_w
+			if j == sig_cells - 1 && sig_n > sig_cells {
 				push_rune(r, '…', cx, ry, muted)
 				break
 			}
 			if ch != ' ' {
-				push_rune(r, ch, cx, ry, c)
+				push_rune(r, ch, cx, ry, muted)
 			}
 			col += 1
+			j += 1
 		}
-		// The signature follows the name, muted, in the cells the name leaves: cut with
-		// "…", or left out when fewer than 4 cells are free.
-		if sig_cells := avail - col; len(e.sig) > 0 && sig_cells >= 4 && col == utf8.rune_count(e.label) {
-			sig_n := utf8.rune_count(e.sig)
-			j := 0
-			for ch in e.sig {
-				cx := x + (cell + col) * gc.cell_w
-				if j == sig_cells - 1 && sig_n > sig_cells {
-					push_rune(r, '…', cx, ry, muted)
-					break
-				}
-				if ch != ' ' {
-					push_rune(r, ch, cx, ry, muted)
-				}
-				col += 1
-				j += 1
+	}
+}
+
+// Project symbol panel (Cmd-Shift-R): query line with the index state, then one row per
+// match: kind tag, label and signature as in the Cmd-R list, and "path:line" on the
+// right, cut from the left so the file name and line stay.
+build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	gc := &r.gc
+	ps := &app.psym
+	px, py, pw, ph := l.panel[0], l.panel[1], l.panel[2], l.panel[3]
+	push_rect(r, px - 2, py - 2, pw + 4, ph + 4, C_BORDER)
+	push_rect(r, px, py, pw, ph, C_PANEL)
+	x := px + gc.cell_w
+	max_cells := (pw - 2 * gc.cell_w) / gc.cell_w
+
+	n := push_str(r, "# ", x, py, C_ACCENT)
+	n += push_str(r, string(ps.query[:]), x + n * gc.cell_w, py, C_FG)
+	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	if len(ps.query) == 0 {
+		n += 1 + push_str(r, "go to a symbol in any file: type its name", x + (n + 1) * gc.cell_w, py, SYM_MUTED)
+	}
+
+	matches := nav.psym_match_count(app)
+	pending := nav.psym_pending(app)
+	info: string
+	switch {
+	case app.snap == nil:
+		info = "reading the file list…"
+	case pending > 0 && len(ps.query) > 0:
+		info = fmt.tprintf("%d found, indexing %d files…", matches, pending)
+	case pending > 0:
+		info = fmt.tprintf("%d symbols, indexing %d files…", ps.entries, pending)
+	case len(ps.query) > 0 && matches == 0:
+		info = "no matching symbol"
+	case len(ps.query) > 0:
+		info = fmt.tprintf("%d/%d symbols", matches, ps.entries)
+	case ps.too_large + ps.too_slow > 0:
+		info = fmt.tprintf("%d symbols in %d files, %d skipped (over 8 MiB or too slow)", ps.entries, len(ps.files), ps.too_large + ps.too_slow)
+	case:
+		info = fmt.tprintf("%d symbols in %d files", ps.entries, len(ps.files))
+	}
+	info_n := utf8.rune_count(info)
+	if info_n < max_cells - n - 2 {
+		push_str(r, info, px + pw - (info_n + 1) * gc.cell_w, py, SYM_MUTED)
+	}
+	push_rect(r, px, py + gc.line_h, pw, max(1, gc.cell_w / 8), C_BORDER)
+
+	query := string(ps.query[:])
+	positions: [256]int
+	use_pos := len(query) > 0 && len(query) <= len(positions)
+	// The place column takes at most a third of the row, at least 12 cells.
+	loc_max := max(12, max_cells / 3)
+	end := min(ps.scroll + app.picker_rows, matches)
+	for i in ps.scroll ..< end {
+		path, e := nav.psym_row(app, i)
+		ry := py + (i - ps.scroll + 1) * gc.line_h + gc.line_h / 8
+		selected := i == ps.sel
+		if selected {
+			push_rect(r, px, ry, pw, gc.line_h, C_SELECT)
+		}
+		muted := on_select(SYM_MUTED) if selected else SYM_MUTED
+		kind := sym_kind_color(e.kind)
+		push_str(r, nav.symbol_kind_tag(e), x, ry, on_select(kind) if selected else kind)
+		// The name keeps up to 20 cells; the place gets what is left, or is left out when
+		// fewer than 6 cells remain (a very narrow window).
+		loc := fmt.tprintf("%s:%d", path, e.line + 1)
+		loc_n := utf8.rune_count(loc)
+		loc_cap := min(loc_max, max_cells - SYM_TAG_CELLS - 2 - min(utf8.rune_count(e.label), 20))
+		if loc_cap < 6 {
+			loc, loc_n = "", 0
+		} else if loc_n > loc_cap {
+			// Keep the end: "…dir/file.rs:12".
+			for _ in 0 ..< loc_n - (loc_cap - 1) {
+				_, w := utf8.decode_rune_in_string(loc)
+				loc = loc[w:]
 			}
+			loc = fmt.tprintf("…%s", loc)
+			loc_n = loc_cap
 		}
-		push_str(r, num, px + pw - (len(num) + 1) * gc.cell_w, ry, muted)
+		push_str(r, loc, px + pw - (loc_n + 1) * gc.cell_w, ry, muted)
+		sym_row_text(r, e, x + SYM_TAG_CELLS * gc.cell_w, ry, max_cells - SYM_TAG_CELLS - loc_n - 2, query, positions[:], use_pos, muted)
 	}
 }

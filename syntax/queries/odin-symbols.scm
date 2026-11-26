@@ -5,11 +5,20 @@
 (procedure_declaration
   (identifier) @name
   (procedure (parameters) @signature [(type) (named_type)]? @signature)) @definition.function
-(overloaded_procedure_declaration (identifier) @name "::") @definition.function
-(struct_declaration (identifier) @name) @definition.struct
-(enum_declaration (identifier) @name "::") @definition.enum
-(union_declaration (identifier) @name) @definition.union
-(bit_field_declaration (identifier) @name "::") @definition.struct
+; Groups, structs, enums, unions, and bit fields: the name is the first named child (or
+; the one after the attributes). Anchored, because their members are identifiers too:
+; an unanchored (identifier) @name would try every member, and the query cursor slows
+; down with the square of the member count (an enum of 1,800 members took minutes).
+(overloaded_procedure_declaration . (identifier) @name) @definition.function
+(overloaded_procedure_declaration (attributes) . (identifier) @name) @definition.function
+(struct_declaration . (identifier) @name) @definition.struct
+(struct_declaration (attributes) . (identifier) @name) @definition.struct
+(enum_declaration . (identifier) @name) @definition.enum
+(enum_declaration (attributes) . (identifier) @name) @definition.enum
+(union_declaration . (identifier) @name) @definition.union
+(union_declaration (attributes) . (identifier) @name) @definition.union
+(bit_field_declaration . (identifier) @name) @definition.struct
+(bit_field_declaration (attributes) . (identifier) @name) @definition.struct
 (source_file (const_declaration (identifier) @name "::") @definition.constant)
 (source_file (const_type_declaration . (identifier) @name) @definition.constant)
 (source_file (const_type_declaration (attributes) . (identifier) @name) @definition.constant)

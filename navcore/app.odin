@@ -14,6 +14,7 @@ Mode :: enum {
 	Changes, // Git changes panel
 	Symbols, // symbols in the current file (symbols.odin)
 	Locations, // gd / gr results with several places (navigation.odin)
+	Project_Symbols, // symbols in all files (project_symbols.odin)
 }
 
 Key :: enum {
@@ -41,6 +42,7 @@ Key :: enum {
 	Symbols, // Cmd-R: symbols in the current file
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
 	Prev_Tab, // Cmd-Shift-[: previous file tab
+	Project_Symbols, // Cmd-Shift-R: symbols in all files
 }
 
 Event :: union {
@@ -111,6 +113,7 @@ App :: struct {
 	grep:         Grep,
 	changes:      Changes,
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
+	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
 	nav:          Navigation, // gd / gr (navigation.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
@@ -153,6 +156,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= finish_rescan(app)
 	hl_changed |= changes_poll(app)
 	hl_changed |= symbols_poll(app)
+	hl_changed |= psym_poll(app)
 	hl_changed |= nav_poll(app)
 	hl_changed |= ignored_poll(app)
 	if app.files_done {
@@ -168,6 +172,7 @@ app_tick :: proc(app: ^App) -> bool {
 		if app.mode == .Picker {
 			refilter(app, keep_selection = true)
 		}
+		psym_sync_snapshot(app)
 	}
 	if done {
 		app.files_done = true
@@ -199,13 +204,16 @@ set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
 	if panel_changed && app.mode == .Symbols {
 		symbols_move(app, 0)
 	}
+	if panel_changed && app.mode == .Project_Symbols {
+		psym_move(app, 0)
+	}
 }
 
 handle_event :: proc(app: ^App, ev: Event) {
 	defer visual_check(app)
 	if k, ok := ev.(Key); ok {
 		#partial switch k {
-		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
+		case .Toggle_Tree, .Grep, .Changes, .Symbols, .Project_Symbols, .Files, .Reveal, .Next_Tab, .Prev_Tab:
 			// A g or Space typed before a global shortcut must not prefix the next key.
 			app.pending_g = false
 			app.pending_space = false
@@ -225,6 +233,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok && k == .Symbols {
 		open_symbols(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Project_Symbols {
+		open_project_symbols(app)
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Files {
@@ -260,6 +272,8 @@ handle_event :: proc(app: ^App, ev: Event) {
 		symbols_event(app, ev)
 	case .Locations:
 		locations_event(app, ev)
+	case .Project_Symbols:
+		psym_event(app, ev)
 	}
 }
 
@@ -304,7 +318,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			// Visual mode and panels handled Esc before this; here it only hides the
 			// highlights. The search, its whole-word mode, and the cursor stay.
 			app.search_hidden = len(app.last_search) > 0
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Next_Tab, .Prev_Tab:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .Files, .Reveal, .Symbols, .Project_Symbols, .Next_Tab, .Prev_Tab:
 		}
 	case rune:
 		if e == '/' && pending_g {
@@ -376,6 +390,16 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case 'r':
 			if pending_g {
 				nav_request(app, .Uses) // gr
+			}
+			return
+		case 's':
+			if pending_g {
+				open_symbols(app) // gs: as Cmd-R (Zed Vim mode: outline)
+			}
+			return
+		case 'S':
+			if pending_g {
+				open_project_symbols(app) // gS: as Cmd-Shift-R (Zed Vim mode: project symbols)
 			}
 			return
 		case 'G':
@@ -816,6 +840,7 @@ app_destroy :: proc(app: ^App) {
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)
 	symbols_stop(&app.symbols)
+	psym_stop(&app.psym)
 	nav_stop(&app.nav)
 	file_watch_stop(&app.file_watch)
 	for k in app.ignored_dirs {

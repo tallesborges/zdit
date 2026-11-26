@@ -294,6 +294,8 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		build_symbols(r, app, l)
 	} else if app.mode == .Locations {
 		build_locations(r, app, l)
+	} else if app.mode == .Project_Symbols {
+		build_project_symbols(r, app, l)
 	}
 	// Status bar: the sidebar button, then the file, mode, and message.
 	y := l.text_h

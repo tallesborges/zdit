@@ -191,6 +191,11 @@ Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go
        and methods show their parameters and result as the source declares them. Type
        to filter by name, Up/Down choose, Enter jumps to the name, Esc closes without
        moving, Ctrl-O goes back. Only the open file is read.
+       Cmd-Shift-R finds a declaration in all listed files the same way (by name, with
+       its file and line). The index is built in the background the first time it
+       opens, shows results while it grows, and follows file changes; files over
+       8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
+       code, gs opens the Cmd-R list and gS the Cmd-Shift-R one (Zed Vim mode keys).
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash; current file only). Names match by text, with scopes from the
        syntax tree: a local wins over a file-level name, p.x looks for fields and
@@ -244,7 +249,8 @@ Any:   Ctrl-P find files by name, Ctrl-O back to the previous place,
               the scroll bars (thumb drags, a track click, sideways scrolling)
   --selftest-grep  open the file, search the project for <text> with Ctrl-Shift-F, check
               every match against the files, jump to one, Ctrl-O back, refine the query
-  --bench     headless: file list, fuzzy match, tree build, and file load timings
+  --bench     headless: file list, fuzzy match, tree build, project symbol index, and
+              file load timings
 Env: ZDIT_FONT_SIZE (points).`)
 }
 
@@ -554,6 +560,8 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				nav.handle_event(&st.app, nav.Key.Grep)
 			case 14: // E
 				nav.handle_event(&st.app, nav.Key.Reveal)
+			case 15: // R
+				nav.handle_event(&st.app, nav.Key.Project_Symbols)
 			case 33: // [ (Cmd-{)
 				nav.handle_event(&st.app, nav.Key.Prev_Tab)
 			case 30: // ] (Cmd-})

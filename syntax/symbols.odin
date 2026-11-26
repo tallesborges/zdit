@@ -8,6 +8,7 @@ package syntax
 import "core:slice"
 import "core:strings"
 import "core:text/regex"
+import "core:time"
 
 Symbol_Kind :: enum u8 {
 	Function,
@@ -61,9 +62,14 @@ Symbol_Lang :: struct {
 
 // Parsers and compiled symbol queries. Not thread safe: use one per thread.
 Symbol_Context :: struct {
-	langs:  [Language]Symbol_Lang,
-	nav:    [Language]Nav_Lang, // gd / gr queries (navigation.odin)
-	cursor: ^TS_Query_Cursor,
+	langs:     [Language]Symbol_Lang,
+	nav:       [Language]Nav_Lang, // gd / gr queries (navigation.odin)
+	cursor:    ^TS_Query_Cursor,
+	// When set, `symbols` stops the query after this long and sets timed_out (the
+	// project index, so one pathological file cannot hold a worker for minutes).
+	budget:    time.Duration,
+	timed_out: bool,
+	deadline:  time.Tick,
 }
 
 symbol_context_destroy :: proc(ctx: ^Symbol_Context) {
@@ -216,12 +222,21 @@ symbols :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator := c
 	if len(text) == 0 {
 		return make([]Symbol, 0, allocator), true
 	}
+	ctx.timed_out = false
+	if ctx.budget > 0 {
+		ctx.deadline = time.tick_add(time.tick_now(), ctx.budget)
+	}
 	tree := symbol_parse(sl, text)
 	if tree == nil {
 		return nil, false
 	}
 	defer ts_tree_delete(tree)
-	return collect_symbols(ctx, sl, tree, text, lang, allocator), true
+	list := collect_symbols(ctx, sl, tree, text, lang, allocator)
+	if ctx.timed_out {
+		delete(list, allocator)
+		return nil, false
+	}
+	return list, true
 }
 
 @(private)
@@ -237,7 +252,12 @@ symbol_parse :: proc(sl: ^Symbol_Lang, text: []u8) -> ^TS_Tree {
 collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, text: []u8, lang: Language, allocator := context.allocator) -> []Symbol {
 	list := make([dynamic]Symbol, allocator)
 	ts_query_cursor_set_byte_range(ctx.cursor, 0, u32(len(text)))
-	ts_query_cursor_exec(ctx.cursor, sl.query, ts_tree_root_node(tree))
+	opts := TS_Query_Cursor_Options{payload = ctx, progress_callback = symbols_progress}
+	if ctx.budget > 0 {
+		ts_query_cursor_exec_with_options(ctx.cursor, sl.query, ts_tree_root_node(tree), &opts)
+	} else {
+		ts_query_cursor_exec(ctx.cursor, sl.query, ts_tree_root_node(tree))
+	}
 	m: TS_Query_Match
 	for ts_query_cursor_next_match(ctx.cursor, &m) {
 		s := Symbol{parent = -1}
@@ -298,6 +318,16 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 	resize(&list, n)
 	link_parents(list[:], lang == .Markdown)
 	return list[:]
+}
+
+@(private)
+symbols_progress :: proc "c" (state: ^TS_Query_Cursor_State) -> bool {
+	ctx := (^Symbol_Context)(state.payload)
+	if time.tick_diff(ctx.deadline, time.tick_now()) > 0 {
+		ctx.timed_out = true
+		return true
+	}
+	return false
 }
 
 // Sets `parent`: the innermost earlier declaration whose range holds the symbol, or

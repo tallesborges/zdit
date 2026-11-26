@@ -10,6 +10,17 @@ TS_Tree :: struct {}
 TS_Query :: struct {}
 TS_Query_Cursor :: struct {}
 
+TS_Query_Cursor_State :: struct {
+	payload:             rawptr,
+	current_byte_offset: u32,
+}
+
+// progress_callback returns true to stop the query.
+TS_Query_Cursor_Options :: struct {
+	payload:           rawptr,
+	progress_callback: proc "c" (state: ^TS_Query_Cursor_State) -> bool,
+}
+
 TS_Point :: struct {
 	row, column: u32,
 }
@@ -95,6 +106,7 @@ foreign ts {
 	ts_query_cursor_new :: proc() -> ^TS_Query_Cursor ---
 	ts_query_cursor_delete :: proc(self: ^TS_Query_Cursor) ---
 	ts_query_cursor_exec :: proc(self: ^TS_Query_Cursor, query: ^TS_Query, node: TS_Node) ---
+	ts_query_cursor_exec_with_options :: proc(self: ^TS_Query_Cursor, query: ^TS_Query, node: TS_Node, options: ^TS_Query_Cursor_Options) ---
 	ts_query_cursor_set_byte_range :: proc(self: ^TS_Query_Cursor, start_byte, end_byte: u32) -> bool ---
 	ts_query_cursor_next_match :: proc(self: ^TS_Query_Cursor, match: ^TS_Query_Match) -> bool ---
 }

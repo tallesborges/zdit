@@ -7,7 +7,8 @@ import nav "../navcore"
 import "../perf"
 import "../syntax"
 
-// --bench: headless timings for the file list, fuzzy matching, tree build, and file loads.
+// --bench: headless timings for the file list, fuzzy matching, tree build, the project
+// symbol index, and file loads.
 run_bench :: proc(app: ^nav.App) -> int {
 	for !app.files_done {
 		nav.app_tick(app)
@@ -58,6 +59,37 @@ run_bench :: proc(app: ^nav.App) -> int {
 		fmt.println(" ms per key")
 		nav.handle_event(app, nav.Key.Escape)
 	}
+
+	// Project symbol index (worker threads), then typing in the panel (UI thread).
+	nav.open_project_symbols(app)
+	ps := &app.psym
+	first_ms := -1.0
+	t_index := perf.now()
+	for !nav.psym_idle(app) {
+		nav.app_tick(app)
+		if first_ms < 0 && len(ps.files) > 0 {
+			first_ms = (perf.now() - t_index) * 1000
+		}
+		time.sleep(time.Millisecond)
+	}
+	fmt.printfln("project symbols: %d in %d files (skipped: %d over 8 MiB, %d too slow); first results %.0f ms, complete %.0f ms",
+		ps.entries, len(ps.files), ps.too_large, ps.too_slow, first_ms, (perf.now() - t_index) * 1000)
+	for q in ([]string{"init", "parse", "newbuf", "zzzz"}) {
+		fmt.printf("typing %-8s", q)
+		worst := 0.0
+		for r in q {
+			t := perf.now()
+			nav.handle_event(app, r)
+			ms := (perf.now() - t) * 1000
+			worst = max(worst, ms)
+			fmt.printf(" %.2f", ms)
+		}
+		fmt.printfln(" ms per key (%d matches)", nav.psym_match_count(app))
+		for _ in q {
+			nav.handle_event(app, nav.Key.Backspace)
+		}
+	}
+	nav.handle_event(app, nav.Key.Escape)
 
 	total_bytes := 0
 	total_ms, worst_ms: f64

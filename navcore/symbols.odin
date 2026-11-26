@@ -272,7 +272,13 @@ symbols_worker :: proc(job: ^Symbols_Job) {
 symbols_build :: proc(r: ^Symbols_Result, list: []syntax.Symbol) {
 	context.allocator = virtual.arena_allocator(&r.arena)
 	r.entries = make([dynamic]Symbol_Entry, 0, len(list))
-	text := r.text
+	symbol_entries_build(r.text, r.lang, list, &r.entries)
+}
+
+// Appends an entry per symbol of `text` to `out`: label, signature, and line. The
+// strings come from context.allocator. Also used by the project symbol index.
+@(private)
+symbol_entries_build :: proc(text: []u8, lang: syntax.Language, list: []syntax.Symbol, out: ^[dynamic]Symbol_Entry) {
 	short := make([]string, len(list), context.temp_allocator) // name used as a scope by children
 	depth := make([]int, len(list), context.temp_allocator)
 	line := 0
@@ -320,12 +326,12 @@ symbols_build :: proc(r: ^Symbols_Result, list: []syntax.Symbol) {
 			}
 			pos += 1
 		}
-		append(&r.entries, Symbol_Entry {
+		append(out, Symbol_Entry {
 			label = label,
 			lower = ascii_lower(label),
 			base = base,
 			scope = scope,
-			sig = syntax.signature(text, sym, r.lang),
+			sig = syntax.signature(text, sym, lang),
 			kind = sym.kind,
 			level = int(sym.level),
 			depth = depth[i],
