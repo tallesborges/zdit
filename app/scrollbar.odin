@@ -115,11 +115,11 @@ layout_bars :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, cols: int) -> (
 		return
 	}
 	if nav.doc_max_cols(d) > cols {
-		l.hbar = {l.gutter_w, l.text_h - bs, l.w - l.gutter_w, bs}
+		l.hbar = {l.gutter_w, l.text_h - bs, l.code_r - l.gutter_w, bs}
 		rows = (l.text_h - l.text_y - bs) / gc.line_h
 	}
 	if nav.line_count(d) > rows {
-		l.vbar = {l.w - bs, l.text_y, bs, l.text_h - l.text_y}
+		l.vbar = {l.code_r - bs, l.text_y, bs, l.text_h - l.text_y}
 		if l.hbar[2] > 0 {
 			l.vbar[3] -= bs
 			l.hbar[2] -= bs // the corner belongs to neither bar

@@ -8,8 +8,9 @@ import NS "core:sys/darwin/Foundation"
 import nav "../navcore"
 import "../perf"
 
-// Window chrome: the native title bar in the app's dark colors, a useful title, and
-// the sidebar button at the left of the status bar.
+// Window chrome: the native title bar in the app's dark colors, a useful title, the
+// sidebar button at the left of the status bar, and accessibility for it, the tab count,
+// and the Git changes button at the right (render_changes.odin).
 // The title bar stays native (traffic lights, dragging, double-click to zoom, full
 // screen, the dimmed look of an inactive window). Only this window gets the dark
 // appearance; no system setting changes.
@@ -25,6 +26,11 @@ Chrome :: struct {
 	ax_tabs:    ^NS.Object, // accessibility element for the tab count (tabs.odin)
 	tabs_text:  string, // its label as last set (owned); "" while it is not listed
 	tabs_rect:  [4]int,
+	// The Git changes button at the right of the status bar (render_changes.odin).
+	ax_changes:         ^NS.Object,
+	ax_changes_shown:   bool,
+	ax_changes_rect:    [4]int,
+	ax_changes_pressed: bool,
 }
 
 chrome: Chrome
@@ -188,7 +194,30 @@ chrome_ax_init :: proc(st: ^State) {
 	help := NS.String.alloc()->initWithOdinString("Shortcut: Command-B")
 	defer help->release()
 	msgSend(nil, el, "setAccessibilityHelp:", help)
-	arr := msgSend(^NS.Object, NSArray, "arrayWithObject:", el)
+	// The Git changes button: a button the same way, with its own press.
+	ccls := NS.objc_lookUpClass("ZditChangesButton")
+	if ccls == nil {
+		ccls = NS.objc_allocateClassPair(NS.objc_lookUpClass("NSAccessibilityElement"), "ZditChangesButton", 0)
+		press_changes :: proc "c" (self: NS.id, cmd: NS.SEL) -> NS.BOOL {
+			context = runtime.default_context()
+			chrome.ax_changes_pressed = true
+			perf.post_app_event(CHROME_WAKE_EVENT)
+			return true
+		}
+		NS.class_addMethod(ccls, NS.sel_registerName("accessibilityPerformPress"), cast(NS.IMP)press_changes, "B@:")
+		NS.objc_registerClassPair(ccls)
+	}
+	ch := msgSend(^NS.Object, (^NS.Object)(NS.class_createInstance(ccls, 0)), "init")
+	msgSend(nil, ch, "setAccessibilityRole:", NS.AT("AXButton"))
+	msgSend(nil, ch, "setAccessibilityParent:", st.view)
+	chelp := NS.String.alloc()->initWithOdinString("Shortcut: Control-Shift-G")
+	defer chelp->release()
+	msgSend(nil, ch, "setAccessibilityHelp:", chelp)
+	chrome.ax_changes = ch
+	chrome.ax_changes_rect = {-1, -1, -1, -1}
+	chrome.ax_changes_shown = !st.app.changes.shown
+	objs := [2]^NS.Object{el, ch}
+	arr := msgSend(^NS.Object, NSArray, "arrayWithObjects:count:", &objs[0], NS.UInteger(2))
 	msgSend(nil, st.view, "setAccessibilityChildren:", arr)
 	// The tab count: static text that reads "Tab 7 of 14 open files (...)". Listed only
 	// while the count is drawn.
@@ -206,6 +235,11 @@ chrome_tick :: proc(st: ^State) {
 	if chrome.ax_pressed {
 		chrome.ax_pressed = false
 		sidebar_button_press(st)
+	}
+	if chrome.ax_changes_pressed {
+		chrome.ax_changes_pressed = false
+		nav.toggle_changes_pane(&st.app)
+		st.dirty = true
 	}
 }
 
@@ -230,6 +264,21 @@ chrome_sync :: proc(st: ^State) {
 	if rect != chrome.ax_rect {
 		chrome.ax_rect = rect
 		msgSend(nil, el, "setAccessibilityFrameInParentSpace:", ax_frame(st, rect))
+	}
+	if ch := chrome.ax_changes; ch != nil {
+		if chrome.ax_changes_shown != app.changes.shown {
+			chrome.ax_changes_shown = app.changes.shown
+			s := NS.String.alloc()->initWithOdinString(changes_button_label(app))
+			defer s->release()
+			msgSend(nil, ch, "setAccessibilityLabel:", s)
+			msgSend(nil, ch, "setAccessibilityValue:", NS.AT("shown") if app.changes.shown else NS.AT("hidden"))
+		}
+		cx, cy, cw, chh := changes_button(app, &st.r.gc, st.layout)
+		crect := [4]int{cx, cy, cw, chh}
+		if crect != chrome.ax_changes_rect {
+			chrome.ax_changes_rect = crect
+			msgSend(nil, ch, "setAccessibilityFrameInParentSpace:", ax_frame(st, crect))
+		}
 	}
 	chrome_tabs_sync(st)
 }
@@ -261,8 +310,8 @@ chrome_tabs_sync :: proc(st: ^State) {
 			msgSend(nil, el, "setAccessibilityLabel:", ns)
 		}
 		if was_listed != (len(text) > 0) {
-			objs := [2]^NS.Object{chrome.ax_button, el}
-			arr := msgSend(^NS.Object, NSArray, "arrayWithObjects:count:", &objs[0], NS.UInteger(2 if len(text) > 0 else 1))
+			objs := [3]^NS.Object{chrome.ax_button, chrome.ax_changes, el}
+			arr := msgSend(^NS.Object, NSArray, "arrayWithObjects:count:", &objs[0], NS.UInteger(3 if len(text) > 0 else 2))
 			msgSend(nil, st.view, "setAccessibilityChildren:", arr)
 		}
 	}

@@ -224,6 +224,8 @@ Layout :: struct {
 	vbar:      [4]int, // scroll bar tracks (scrollbar.odin); width 0 when hidden
 	hbar:      [4]int,
 	tbar:      [4]int, // the tree's
+	code_r:    int, // right edge of the code area (the Git changes sidebar is right of it)
+	pane:      [4]int, // the Git changes sidebar: x, y, w, h; w == 0 when hidden
 }
 
 layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
@@ -245,12 +247,14 @@ layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
 		app.tree_rows = max(rows - 1, 1) // the first row is the folder header
 	}
 	l.code_x = l.side_w
+	l.code_r = w
+	layout_changes_pane(app, gc, &l, rows)
 	digits := 3
 	if app.doc != nil {
 		digits = max(3, len(fmt.tprint(nav.line_count(app.doc))))
 	}
 	l.gutter_w = l.code_x + (digits + 2) * gc.cell_w
-	cols := (w - l.gutter_w - gc.cell_w) / gc.cell_w
+	cols := (l.code_r - l.gutter_w - gc.cell_w) / gc.cell_w
 
 	pw := min(w - 2 * gc.cell_w, 110 * gc.cell_w)
 	prows := clamp(int(f64(h) * 0.7) / gc.line_h - 2, 1, 20)
@@ -283,13 +287,15 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if l.side_w > 0 {
 		build_tree(r, app, l)
 	}
+	if l.pane[2] > 0 {
+		build_changes_pane(r, app, l)
+	}
 	defer build_sidebar_tooltip(r, app, l) // runs last: over everything, panels too
+	defer build_changes_tooltip(r, app, l)
 	defer if app.mode == .Picker {
 		build_picker(r, app, l)
 	} else if app.mode == .Grep {
 		build_grep(r, app, l)
-	} else if app.mode == .Changes {
-		build_changes(r, app, l)
 	} else if app.mode == .Symbols {
 		build_symbols(r, app, l)
 	} else if app.mode == .Locations {
@@ -311,6 +317,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		n := push_str(r, "/", x, y, C_ACCENT)
 		n += push_str(r, string(app.search_input[:]), x + n * gc.cell_w, y, C_FG)
 		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		build_status_right(r, app, l, "")
 		return
 	}
 	right: string
@@ -337,9 +344,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		color := C_ERROR if strings.has_prefix(app.message, "pattern not found") || strings.has_prefix(app.message, "cannot") else C_DIM
 		push_str(r, app.message, x, y, color)
 	}
-	if len(right) > 0 {
-		push_str(r, right, l.w - (len(right) + 1) * gc.cell_w, y, C_DIM)
-	}
+	build_status_right(r, app, l, right)
 }
 
 build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
@@ -361,7 +366,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	for line in v.top ..< last {
 		y := l.text_y + (line - v.top) * gc.line_h
 		if line == cur_line {
-			push_rect(r, l.code_x, y, l.w - l.code_x, gc.line_h, C_CURLINE)
+			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_CURLINE)
 		}
 		if marked && line >= mark_first && line <= mark_last {
 			// The hunk opened from the Git changes view.
@@ -803,199 +808,6 @@ build_grep :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			ci += 1
 		}
 	}
-}
-
-// Git changes panel: one title row per section (staged, unstaged, untracked), a row
-// per file, and a row per hunk with its working-tree line and first changed line.
-build_changes :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
-	gc := &r.gc
-	c := &app.changes
-	res := c.result
-	px, py, pw, ph := l.panel[0], l.panel[1], l.panel[2], l.panel[3]
-	push_rect(r, px - 2, py - 2, pw + 4, ph + 4, C_BORDER)
-	push_rect(r, px, py, pw, ph, C_PANEL)
-	x := px + gc.cell_w
-	max_cells := (pw - 2 * gc.cell_w) / gc.cell_w
-
-	n := push_str(r, "Git changes", x, py, C_ACCENT)
-	n += push_str(r, "  read-only. Enter jumps, r refreshes, Esc closes", x + n * gc.cell_w, py, C_DIM)
-	info: string
-	color := C_DIM
-	switch {
-	case res == nil:
-		info = "reading git…"
-	case len(res.error) > 0:
-		info = res.error
-		color = C_ERROR
-	case:
-		info = fmt.tprintf("%d staged, %d unstaged, %d untracked", res.files_in[.Staged], res.files_in[.Unstaged], res.files_in[.Untracked])
-		if res.truncated {
-			info = fmt.tprintf("%s (cut at a limit)", info)
-		}
-		if nav.changes_loading(app) {
-			info = fmt.tprintf("%s, refreshing…", info)
-		}
-	}
-	info_n := utf8.rune_count(info)
-	if info_n < max_cells - n - 2 {
-		push_str(r, info, px + pw - (info_n + 1) * gc.cell_w, py, color)
-	}
-	push_rect(r, px, py + gc.line_h, pw, max(1, gc.cell_w / 8), C_BORDER)
-
-	if res == nil || len(c.rows) == 0 {
-		msg := "reading git…"
-		mcolor := C_DIM
-		if res != nil && len(res.error) > 0 {
-			msg = res.error
-			mcolor = C_ERROR
-		} else if res != nil {
-			msg = "No changes: the files match HEAD, and there are no untracked files."
-		}
-		push_clipped(r, msg, x, py + gc.line_h + gc.line_h / 8, mcolor, max_cells)
-		return
-	}
-	end := min(c.scroll + app.picker_rows, len(c.rows))
-	for i in c.scroll ..< end {
-		row := c.rows[i]
-		ry := py + (i - c.scroll + 1) * gc.line_h + gc.line_h / 8
-		if i == c.sel {
-			push_rect(r, px, ry, pw, gc.line_h, C_SELECT)
-		}
-		switch row.kind {
-		case .Header:
-			title, about: string
-			switch row.section {
-			case .Staged:
-				title, about = "STAGED", "index vs HEAD (git diff --cached)"
-			case .Unstaged:
-				title, about = "UNSTAGED", "working tree vs index (git diff)"
-			case .Untracked:
-				title, about = "UNTRACKED", "new files, not in Git yet"
-			}
-			k := push_str(r, title, x, ry, C_ACCENT)
-			push_clipped(r, about, x + (k + 2) * gc.cell_w, ry, C_DIM, max_cells - k - 2)
-			files := res.files_in[row.section]
-			counts := fmt.tprintf("%d %s", files, "file" if files == 1 else "files")
-			if row.section != .Untracked {
-				hunks := res.hunks_in[row.section]
-				counts = fmt.tprintf("%s, %d %s", counts, hunks, "hunk" if hunks == 1 else "hunks")
-			}
-			cn := utf8.rune_count(counts)
-			if k + 2 + utf8.rune_count(about) + 2 + cn <= max_cells {
-				push_str(r, counts, px + pw - (cn + 1) * gc.cell_w, ry, C_DIM)
-			}
-		case .File:
-			build_change_file(r, res.files[row.index], x + 2 * gc.cell_w, ry, max_cells - 2)
-		case .Hunk:
-			build_change_hunk(r, res.hunks[row.index], x + 4 * gc.cell_w, ry, max_cells - 4)
-		}
-	}
-}
-
-@(private = "file")
-build_change_file :: proc(r: ^Renderer, f: nav.Change_File, x, y, max_cells: int) {
-	gc := &r.gc
-	letter := "M"
-	lcolor := C_ACCENT
-	switch f.status {
-	case .Modified:
-	case .Added:
-		letter, lcolor = "A", C_ADD
-	case .Deleted:
-		letter, lcolor = "D", C_ERROR
-	case .Renamed:
-		letter, lcolor = "R", C_RENAME
-	case .Copied:
-		letter, lcolor = "C", C_RENAME
-	case .Conflict:
-		letter, lcolor = "!", C_ERROR
-	case .Untracked:
-		letter, lcolor = "?", C_ADD
-	}
-	push_str(r, letter, x, y, lcolor)
-	openable := nav.change_file_openable(f)
-	cell := 2
-	base := strings.last_index_byte(f.path, '/') + 1
-	path_max := max(max_cells - cell, 4) * 3 / 5
-	count := utf8.rune_count(f.path)
-	skip := max(count - path_max, 0)
-	k := 0
-	for ch, bi in f.path {
-		if k < skip {
-			k += 1
-			continue
-		}
-		pc := C_FG if bi >= base && openable else C_DIM
-		push_rune(r, '…' if k == skip && skip > 0 else ch, x + cell * gc.cell_w, y, pc)
-		cell += 1
-		k += 1
-	}
-	tags := strings.builder_make(context.temp_allocator)
-	if f.added > 0 || f.removed > 0 {
-		fmt.sbprintf(&tags, "+%d -%d", f.added, f.removed)
-	}
-	add_tag :: proc(b: ^strings.Builder, s: string) {
-		if strings.builder_len(b^) > 0 {
-			strings.write_string(b, ", ")
-		}
-		strings.write_string(b, s)
-	}
-	switch f.status {
-	case .Renamed:
-		add_tag(&tags, fmt.tprintf("renamed from %s", f.old_path))
-	case .Copied:
-		add_tag(&tags, fmt.tprintf("copied from %s", f.old_path))
-	case .Added:
-		add_tag(&tags, "new file")
-	case .Conflict:
-		add_tag(&tags, "conflict")
-	case .Deleted:
-		add_tag(&tags, "deleted, cannot open")
-	case .Modified, .Untracked:
-	}
-	if f.binary {
-		add_tag(&tags, "binary")
-	}
-	if f.mode {
-		add_tag(&tags, "mode changed")
-	}
-	if !f.exists && f.status != .Deleted {
-		add_tag(&tags, "cannot open")
-	}
-	if f.also {
-		add_tag(&tags, "also unstaged" if f.section == .Staged else "also staged")
-	}
-	if strings.builder_len(tags) > 0 {
-		push_clipped(r, strings.to_string(tags), x + (cell + 2) * gc.cell_w, y, C_DIM, max_cells - cell - 2)
-	}
-}
-
-@(private = "file")
-build_change_hunk :: proc(r: ^Renderer, h: nav.Change_Hunk, x, y, max_cells: int) {
-	gc := &r.gc
-	// "≈" marks a staged hunk whose line moved under unstaged edits: the line is near.
-	num := fmt.tprintf("%s%d", "" if h.exact else "≈", h.line)
-	nn := utf8.rune_count(num)
-	push_str(r, num, x + max(6 - nn, 0) * gc.cell_w, y, C_DIM if h.exact else C_ACCENT)
-	cell := max(nn, 6) + 2
-	plus := fmt.tprintf("+%d", h.new_count)
-	minus := fmt.tprintf("-%d", h.old_count)
-	push_str(r, plus, x + cell * gc.cell_w, y, C_ADD if h.new_count > 0 else C_DIM)
-	push_str(r, minus, x + (cell + len(plus) + 1) * gc.cell_w, y, C_ERROR if h.old_count > 0 else C_DIM)
-	cell += max(len(plus) + len(minus) + 1, 9) + 1
-	text := strings.trim_left(h.text, " \t")
-	avail := max_cells - cell
-	if avail < 4 {
-		return
-	}
-	tcolor := C_FG
-	if h.removed_only {
-		k := push_str(r, "removed: ", x + cell * gc.cell_w, y, C_DIM)
-		cell += k
-		avail -= k
-		tcolor = C_ERROR
-	}
-	push_clipped(r, text, x + cell * gc.cell_w, y, tcolor, avail)
 }
 
 build_picker :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {

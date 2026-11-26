@@ -200,7 +200,6 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 	if len(changes) == 0 && !rescan_all && !file_changed {
 		return false
 	}
-	app.changes.dirty = true
 	reload_current := file_changed
 	need_rescan := rescan_all
 	for ch in changes {
@@ -220,8 +219,12 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 		if !need_rescan && ch.flags & (FS_ITEM_CREATED | FS_ITEM_REMOVED | FS_ITEM_RENAMED) != 0 {
 			need_rescan = listing_changed(app, ch.path)
 		}
+		if !app.changes.dirty && changes_event_counts(app, ch.path) {
+			app.changes.dirty = true
+		}
 	}
 	if rescan_all {
+		app.changes.dirty = true
 		for _, d in app.docs {
 			d.stale = true
 		}

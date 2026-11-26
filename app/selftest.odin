@@ -345,20 +345,20 @@ Want_Row :: struct {
 	line:    int, // hunk rows: working-tree line
 }
 
+// The sidebar rows when it opens: folders open, files closed (no hunk rows yet).
 @(private = "file")
 CHANGES_WANT := []Want_Row {
 	{.Header, .Staged, "", 0},
-	{.File, .Staged, "old.txt", 0},
+	{.Folder, .Staged, "src", 0},
 	{.File, .Staged, "src/added.rs", 0},
-	{.Hunk, .Staged, "src/added.rs", 1},
 	{.File, .Staged, "src/main.rs", 0},
-	{.Hunk, .Staged, "src/main.rs", 13},
+	{.File, .Staged, "old.txt", 0},
 	{.Header, .Unstaged, "", 0},
-	{.File, .Unstaged, "gone.rs", 0},
+	{.Folder, .Unstaged, "src", 0},
 	{.File, .Unstaged, "src/main.rs", 0},
-	{.Hunk, .Unstaged, "src/main.rs", 2},
-	{.Hunk, .Unstaged, "src/main.rs", 43},
+	{.File, .Unstaged, "gone.rs", 0},
 	{.Header, .Untracked, "", 0},
+	{.Folder, .Untracked, "notes", 0},
 	{.File, .Untracked, "notes/new.txt", 0},
 }
 
@@ -367,14 +367,17 @@ plan_changes :: proc(t: ^Self_Test) {
 	add_step(t, .Changes_Remember, "", key("j", 38), key("j", 38), key("j", 38))
 	s := add_step(t, .Changes_Open, "13-changes.png", CTRL_SHIFT_G)
 	s.retry = true
-	// The first hunk (row 3) is selected first; rows 0 and 6 are section titles, which j skips.
-	add_step(t, .Changes_Staged, "14-staged-jump.png", key("j", 38), key("j", 38), ENTER)
+	// The first file (row 2, src/added.rs) is selected first. j: staged src/main.rs;
+	// Enter opens it (its hunk row appears) and jumps to its hunk. The sidebar stays.
+	add_step(t, .Changes_Staged, "14-staged-jump.png", key("j", 38), ENTER)
 	add_step(t, .Changes_Back, "", CTRL_O)
 	s = add_step(t, .Changes_Reopen, "", CTRL_SHIFT_G)
 	s.retry = true
-	add_step(t, .Changes_Unstaged, "15-unstaged-jump.png", key("j", 38), key("j", 38), key("j", 38), key("j", 38), ENTER)
+	// From staged src/main.rs: j j j (over the "Unstaged" title) j: unstaged
+	// src/main.rs; l opens it, l goes to its first hunk, j to the second; Enter jumps.
+	add_step(t, .Changes_Unstaged, "15-unstaged-jump.png", key("j", 38), key("j", 38), key("j", 38), key("j", 38), key("l", 37), key("l", 37), key("j", 38), ENTER)
 	add_step(t, .Changes_Back_Again, "", CTRL_O)
-	s = add_step(t, .Changes_Deleted, "16-deleted.png", CTRL_SHIFT_G, key("k", 40), key("k", 40), key("k", 40), ENTER)
+	s = add_step(t, .Changes_Deleted, "16-deleted.png", CTRL_SHIFT_G, key("j", 38), ENTER)
 	s.retry = true
 	add_step(t, .Changes_Untracked, "", key("G", 5, {.Shift}), ENTER)
 	add_step(t, .Changes_Back_Last, "", CTRL_O)
@@ -392,15 +395,7 @@ plan_changes :: proc(t: ^Self_Test) {
 
 @(private = "file")
 row_path :: proc(res: ^nav.Changes_Result, row: nav.Change_Row) -> string {
-	switch row.kind {
-	case .Header:
-		return ""
-	case .File:
-		return res.files[row.index].path
-	case .Hunk:
-		return res.files[res.hunks[row.index].file].path
-	}
-	return ""
+	return row.path
 }
 
 // Each hunk with an exact line: that working-tree line holds the hunk's first added line.
@@ -456,19 +451,23 @@ changes_check :: proc(st: ^State, s: ^Step) -> (ok: bool, what: string) {
 				return false, fmt.tprintf("row %d: %v %v %q line %d, want %v %v %q line %d", i, row.kind, row.section, row_path(res, row), got_line, w.kind, w.section, w.path, w.line)
 			}
 		}
-		if c.sel != 3 {
-			return false, fmt.tprintf("selection %d, want 3 (the first hunk)", c.sel)
+		if c.sel != 2 {
+			return false, fmt.tprintf("selection %d, want 2 (the first file)", c.sel)
 		}
 		valid, why := change_lines_valid(app)
 		if !valid {
 			return false, why
 		}
-		return true, fmt.tprintf("Ctrl-Shift-G: %d staged, %d unstaged, %d untracked files in %.0f ms; rows, sections, and working-tree lines as expected", res.files_in[.Staged], res.files_in[.Unstaged], res.files_in[.Untracked], res.took_ms)
+		l := st.layout
+		if !c.shown || l.pane[2] == 0 || l.code_r != l.pane[0] || l.vbar[2] > 0 && l.vbar[0] + l.vbar[2] > l.code_r {
+			return false, fmt.tprintf("sidebar geometry: pane %v, code right edge %d, bar %v", l.pane, l.code_r, l.vbar)
+		}
+		return true, fmt.tprintf("Ctrl-Shift-G: the sidebar on the right (%d px wide); %d staged, %d unstaged, %d untracked files in %.0f ms; rows, folders, and working-tree lines as expected", l.pane[2], res.files_in[.Staged], res.files_in[.Unstaged], res.files_in[.Untracked], res.took_ms)
 	case .Changes_Staged:
 		ok = app.mode == .Normal && d != nil && d.path == CHANGES_TARGET && line == 12 && strings.has_prefix(cur, "let staged_change")
 		f, l, _, marked := nav.change_mark_for(app, d)
-		ok = ok && marked && f == 12 && l == 12
-		return ok, "j j + Enter: staged hunk opens on working-tree line 13 (index line 10, moved by 3 unstaged lines), marked in the gutter"
+		ok = ok && marked && f == 12 && l == 12 && c.shown && c.rows[4].kind == .Hunk
+		return ok, "j + Enter: the file opens in the sidebar, which stays; its staged hunk opens on working-tree line 13 (index line 10, moved by 3 unstaged lines), marked in the gutter"
 	case .Changes_Back, .Changes_Back_Again, .Changes_Back_Last:
 		ok = d != nil && d.path == CHANGES_TARGET && app.view == t.before && app.mode == .Normal
 		return ok, "Ctrl-O returns to the file, cursor, and scroll from before the jump"
@@ -476,16 +475,16 @@ changes_check :: proc(st: ^State, s: ^Step) -> (ok: bool, what: string) {
 		if !changes_ready(app) {
 			return false, ""
 		}
-		return c.sel == 5 && len(c.rows) == len(CHANGES_WANT), "Ctrl-Shift-G reopens with a fresh read and the same selection"
+		return c.sel == 3 && len(c.rows) == len(CHANGES_WANT) + 1, "Ctrl-Shift-G gives the sidebar the keyboard, on the same row"
 	case .Changes_Unstaged:
 		ok = app.mode == .Normal && d != nil && d.path == CHANGES_TARGET && line == 42 && strings.has_prefix(cur, "let unstaged_change")
-		return ok, "j x4 + Enter: unstaged hunk opens on working-tree line 43"
+		return ok, "j x4, l l j + Enter: unstaged hunk opens on working-tree line 43"
 	case .Changes_Deleted:
 		if !changes_ready(app) {
 			return false, ""
 		}
-		ok = c.sel == 7 && strings.has_prefix(app.message, "gone.rs: deleted")
-		return ok, fmt.tprintf("deleted file: Enter stays in the view and says %q", app.message)
+		ok = c.sel == 11 && app.mode == .Changes && strings.has_prefix(app.message, "gone.rs: deleted")
+		return ok, fmt.tprintf("deleted file: Enter stays in the sidebar and says %q", app.message)
 	case .Changes_Untracked:
 		return d != nil && d.path == "notes/new.txt" && line == 0 && app.mode == .Normal, "G + Enter: untracked file opens at line 1"
 	case .Changes_Ready:
@@ -504,7 +503,7 @@ changes_check :: proc(st: ^State, s: ^Step) -> (ok: bool, what: string) {
 			}
 		}
 		ok = c.refreshes > t.c_refreshes && res.files_in[.Unstaged] == 1 && staged == 3 && !also
-		return ok, fmt.tprintf("git add from a shell, no key: the open view refreshes (%d more): all 3 hunks of src/main.rs are staged, only gone.rs is unstaged", c.refreshes - t.c_refreshes)
+		return ok, fmt.tprintf("git add from a shell, no key: the sidebar refreshes (%d more): all 3 hunks of src/main.rs are staged, only gone.rs is unstaged", c.refreshes - t.c_refreshes)
 	case .Changes_Edit:
 		if !changes_ready(app) {
 			return false, ""
@@ -517,7 +516,7 @@ changes_check :: proc(st: ^State, s: ^Step) -> (ok: bool, what: string) {
 		}
 		return found, "a file written from a shell shows up as unstaged without a key press"
 	case .Changes_Close:
-		return app.mode == .Normal, "Esc closes the view"
+		return app.mode == .Normal && c.shown, "Esc gives the keyboard back; the sidebar stays"
 	case .Launch, .Opened, .Remember, .Picker, .Other, .Back, .Reveal, .Code, .Hidden, .Shown,
 	     .Refresh_Remember, .Edited, .Replaced, .Deleted, .Recreated, .Added, .Picker_New, .Open_New, .Back_Edited,
 	     .Grep_Remember, .Grep_Open, .Grep_Pick, .Grep_Back, .Grep_Reopen, .Grep_Narrow, .Grep_Widen, .Grep_Close, .Grep_Missing:

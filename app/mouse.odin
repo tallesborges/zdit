@@ -172,7 +172,7 @@ code_pos :: proc(st: ^State, x, y: int) -> int {
 @(private = "file")
 panel_open :: proc(app: ^nav.App) -> bool {
 	#partial switch app.mode {
-	case .Picker, .Grep, .Changes, .Symbols, .Locations, .Project_Symbols, .Project_Uses:
+	case .Picker, .Grep, .Symbols, .Locations, .Project_Symbols, .Project_Uses:
 		return true
 	}
 	return false
@@ -189,6 +189,9 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 	mouse.swallow = false
 	if bx, by, bw, bh := sidebar_button(app, gc, l^); bw > 0 && in_rect(x, y, {bx, by, bw, bh}) {
 		sidebar_button_press(st) // as Cmd-B, from any mode
+		return
+	}
+	if changes_pane_mouse_down(st, x, y, clicks) {
 		return
 	}
 	if panel_open(app) {
@@ -313,6 +316,9 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 mouse_scroll :: proc(st: ^State, x, y: int, lines, columns: f64) {
 	app := &st.app
 	l := &st.layout
+	if changes_pane_scroll(st, x, y, lines) {
+		return
+	}
 	if panel_open(app) {
 		// The list under the pointer scrolls; outside the panel nothing does.
 		if !in_rect(x, y, l.panel) {
@@ -366,6 +372,7 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	app := &st.app
 	l := &st.layout
 	gc := &st.r.gc
+	changes_pane_hover(st, x, y, inside && mouse.drag == .None)
 	in_panel := inside && panel_open(app) && in_rect(x, y, l.panel)
 	row := tree_row_at(st, x, y) if inside && !in_panel && mouse.drag == .None else -1
 	divider := inside && !in_panel && mouse.drag == .None && on_divider(st, x, y)
@@ -416,7 +423,7 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	case in_panel:
 		pr := panel_row_at(st, x, y)
 		cursor = 3 if pr >= 0 && nav.panel_row_valid(app, pr) else 0
-	case inside && app.doc != nil && !panel_open(app) && x >= l.gutter_w && y >= l.text_y && y < l.text_h:
+	case inside && app.doc != nil && !panel_open(app) && x >= l.gutter_w && y >= l.text_y && y < l.text_h && !in_changes_pane(l^, x, y):
 		cursor = 1
 	}
 	if cursor != mouse.cursor || !inside {

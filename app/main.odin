@@ -180,13 +180,17 @@ Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        copies it to the clipboard; Esc cancels.
 Search: Ctrl-Shift-F finds literal, case-sensitive text in all files (ripgrep, honors
        .gitignore); Up/Down choose, Enter jumps to the line, Esc closes.
-Changes: Ctrl-Shift-G lists the Git changes, read-only: STAGED hunks (index vs HEAD),
-       UNSTAGED hunks (working tree vs index), and UNTRACKED files. j/k or arrows
-       choose, Enter jumps to the hunk in the working tree (a removal: the line before
-       it), r refreshes, Esc closes, Ctrl-O goes back. "≈" marks a staged hunk under
-       unstaged edits (the line is near). Deleted files are listed but cannot be
-       opened. The list refreshes when files or the Git index change while it is open
-       (from a subfolder of a repository, staging needs r).
+Changes: a sidebar on the right lists the Git changes, read-only: Staged (index vs
+       HEAD), Unstaged (working tree vs index), and Untracked files, grouped by folder,
+       with +added -removed lines. Ctrl-Shift-G shows it and gives it the keyboard
+       (again: hides it); the button at the right of the status bar shows or hides it.
+       j/k or arrows choose, l/h or Right/Left open and close a folder or file (an
+       open file lists its hunks), Enter or a click jumps to the file or hunk in the
+       working tree (a removal: the line before it) and the sidebar stays; Ctrl-O goes
+       back. Esc gives the keyboard back, q hides the sidebar, r refreshes. "≈" marks
+       a staged hunk under unstaged edits (the line is near). Deleted files are listed
+       but cannot be opened. While shown it refreshes when files or the Git index
+       change (from a subfolder of a repository, staging needs r).
 Symbols: Cmd-R lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes). Rust, Go, and Odin functions

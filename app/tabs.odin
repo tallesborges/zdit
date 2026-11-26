@@ -93,7 +93,7 @@ tab_strip :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (s: Tab_Strip) 
 		s.labels[i] = fit_middle(nav.tab_label(app, d), TAB_MAX_CELLS)
 		s.w[i] = (utf8.rune_count(s.labels[i]) + 2) * cw // one cell of padding each side
 	}
-	x0, x1 := l.code_x, l.w
+	x0, x1 := l.code_x, l.code_r
 	if n >= 2 {
 		s.count_text = fmt.tprintf("%d/%d", s.active + 1, n) if s.active >= 0 else fmt.tprintf("–/%d", n)
 		w := (utf8.rune_count(s.count_text) + 2) * cw
@@ -219,10 +219,10 @@ tab_count_help :: proc(s: Tab_Strip) -> string {
 @(private = "file")
 push_tip :: proc(r: ^Renderer, l: Layout, text: string, right_x, y: int) {
 	gc := &r.gc
-	cells := min(utf8.rune_count(text), max((l.w - l.code_x) / gc.cell_w - 2, 4))
+	cells := min(utf8.rune_count(text), max((l.code_r - l.code_x) / gc.cell_w - 2, 4))
 	w := (cells + 2) * gc.cell_w
 	th := gc.line_h + gc.line_h / 2
-	x := clamp(right_x - w, l.code_x, max(l.w - w, l.code_x))
+	x := clamp(right_x - w, l.code_x, max(l.code_r - w, l.code_x))
 	push_rect(r, x - 1, y - 1, w + 2, th + 2, C_BORDER)
 	push_rect(r, x, y, w, th, C_TOOLTIP)
 	push_clipped(r, text, x + gc.cell_w, y + (th - gc.line_h) / 2, C_FG, cells)
@@ -235,8 +235,8 @@ build_tabs :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	line := max(1, cw / 8)
 	s := tab_strip(app, gc, l)
 	tab_first = s.first
-	push_rect(r, l.code_x, 0, l.w - l.code_x, h, C_PANEL)
-	push_rect(r, l.code_x, h - line, l.w - l.code_x, line, C_BORDER)
+	push_rect(r, l.code_x, 0, l.code_r - l.code_x, h, C_PANEL)
+	push_rect(r, l.code_x, h - line, l.code_r - l.code_x, line, C_BORDER)
 	top := (h - gc.line_h) / 2
 	sep_inset := h / 5
 	for i in s.first ..< s.end {

@@ -9,11 +9,12 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-// Git changes view (Ctrl-Shift-G): staged hunks (index vs HEAD), unstaged hunks
-// (working tree vs index), and untracked files, from `git diff -U0` and `git ls-files`.
-// Read-only: git runs with --no-optional-locks, so it never writes the index.
-// A background thread runs git; the panel shows the last result until the next one is
-// complete. While the panel is open it refreshes when files or the Git index change.
+// Git changes (the right sidebar, changes_pane.odin): staged hunks (index vs HEAD),
+// unstaged hunks (working tree vs index), and untracked files, from `git diff -U0` and
+// `git ls-files`. Read-only: git runs with --no-optional-locks and without index
+// refresh, so it never writes the index. A background thread runs git; the sidebar
+// shows the last result until the next one is complete. While the sidebar is shown it
+// refreshes when files or the Git index change.
 //
 // Jumps go to the working tree. Unstaged hunks have working-tree line numbers. Staged
 // hunks have index line numbers; they are moved past the unstaged hunks of the same file,
@@ -81,6 +82,7 @@ CHANGES_NOT_GIT :: "not a Git repository (or git failed): no changes to show"
 
 Change_Row_Kind :: enum u8 {
 	Header, // section title, not selectable
+	Folder,
 	File,
 	Hunk,
 }
@@ -88,7 +90,11 @@ Change_Row_Kind :: enum u8 {
 Change_Row :: struct {
 	kind:    Change_Row_Kind,
 	section: Change_Section,
-	index:   int, // file or hunk index
+	index:   int, // file or hunk index (a folder: its first file)
+	depth:   int, // nesting under the section title
+	path:    string, // folder or file path (a slice of the result's file path)
+	label:   string, // what the row shows: the compact folder path, or the file name
+	open:    bool, // a folder shows its contents; a file shows its hunks
 }
 
 // Lines of the last hunk jumped to, marked in the gutter while that document is shown.
@@ -116,42 +122,19 @@ Changes :: struct {
 	job:       ^Changes_Job, // running refresh
 	again:     bool, // refresh once more when `job` is done
 	dirty:     bool, // files or the Git index changed since the last refresh
+	shown:     bool, // the right sidebar is visible
 	rows:      [dynamic]Change_Row,
 	sel:       int,
 	scroll:    int,
-	ret:       Mode,
+	view_rows: int, // rows that fit in the sidebar, set by the UI
+	rows_rev:  int, // bumped when the rows are rebuilt (a click must hit the rows drawn)
+	toggled:   map[string]bool, // folders the user closed, files the user opened (owned keys)
+	ret:       Mode, // where the focus was before the sidebar got it
 	refreshes: int, // refreshes started (tests and diagnostics)
 	mark:      Change_Mark,
 }
 
-open_changes :: proc(app: ^App) {
-	if !app.has_files {
-		set_message(app, "open a folder to see its Git changes")
-		return
-	}
-	if app.mode != .Changes {
-		app.changes.ret = app.mode
-	}
-	app.mode = .Changes
-	app.message = ""
-	changes_refresh(app)
-}
-
-@(private)
-close_changes :: proc(app: ^App) {
-	switch {
-	case app.changes.ret == .Tree && app.tree_shown:
-		app.mode = .Tree
-	case app.doc != nil:
-		app.mode = .Normal
-	case app.tree_shown:
-		app.mode = .Tree
-	case:
-		app.mode = .Normal
-	}
-}
-
-// True while git runs for the panel.
+// True while git runs for the sidebar.
 changes_loading :: proc(app: ^App) -> bool {
 	return app.changes.job != nil
 }
@@ -179,8 +162,8 @@ changes_refresh :: proc(app: ^App) {
 	c.job = job
 }
 
-// Takes a finished refresh, and starts one when files changed while the panel is open.
-// Returns true when the panel content changed.
+// Takes a finished refresh, and starts one when files changed while the sidebar is
+// shown. Returns true when its content changed.
 @(private)
 changes_poll :: proc(app: ^App) -> bool {
 	c := &app.changes
@@ -202,11 +185,11 @@ changes_poll :: proc(app: ^App) -> bool {
 		delete(job.root)
 		free(job)
 		changed = true
-		if c.again {
+		if c.again && c.shown {
 			changes_refresh(app)
 		}
 	}
-	if c.dirty && app.mode == .Changes {
+	if c.dirty && c.shown {
 		changes_refresh(app)
 	}
 	return changed
@@ -243,184 +226,10 @@ changes_stop :: proc(c: ^Changes) {
 	changes_result_destroy(c.result)
 	c.result = nil
 	delete(c.rows)
-}
-
-// Rebuilds the rows from c.result. The selection stays on the same file and hunk when
-// they are still listed (`old` is the previous result, still valid here).
-@(private)
-changes_build_rows :: proc(app: ^App, old: ^Changes_Result) {
-	c := &app.changes
-	r := c.result
-	// What was selected, by section, path, and hunk position.
-	had := false
-	sel_section: Change_Section
-	sel_path: string
-	sel_kind: Change_Row_Kind
-	sel_start := -1
-	if old != nil && c.sel < len(c.rows) {
-		row := c.rows[c.sel]
-		if row.kind == .File {
-			had = true
-			sel_section, sel_path, sel_kind = row.section, old.files[row.index].path, .File
-		} else if row.kind == .Hunk {
-			h := old.hunks[row.index]
-			had = true
-			sel_section, sel_path, sel_kind, sel_start = row.section, old.files[h.file].path, .Hunk, h.new_start
-		}
+	for k in c.toggled {
+		delete(k)
 	}
-	old_sel := c.sel
-	old_scroll := c.scroll if had else 0
-	clear(&c.rows)
-	for sec in Change_Section {
-		if r.files_in[sec] == 0 {
-			continue
-		}
-		append(&c.rows, Change_Row{.Header, sec, 0})
-		for f, i in r.files {
-			if f.section != sec {
-				continue
-			}
-			append(&c.rows, Change_Row{.File, sec, i})
-			if f.status == .Deleted {
-				continue // nothing to jump to
-			}
-			for h in f.first_hunk ..< f.first_hunk + f.hunks {
-				append(&c.rows, Change_Row{.Hunk, sec, h})
-			}
-		}
-	}
-	c.sel = 0
-	c.scroll = 0
-	if len(c.rows) == 0 {
-		return
-	}
-	target := -1
-	if had {
-		same_file := -1
-		for row, i in c.rows {
-			if row.kind == .Header || row.section != sel_section {
-				continue
-			}
-			path := r.files[row.index].path if row.kind == .File else r.files[r.hunks[row.index].file].path
-			if path != sel_path {
-				continue
-			}
-			if same_file < 0 {
-				same_file = i
-			}
-			if row.kind == sel_kind && (row.kind == .File || r.hunks[row.index].new_start == sel_start) {
-				target = i
-				break
-			}
-		}
-		if target < 0 {
-			target = same_file if same_file >= 0 else min(old_sel, len(c.rows) - 1)
-		}
-	} else {
-		// First open: the first hunk, else the first file.
-		for row, i in c.rows {
-			if row.kind == .Hunk {
-				target = i
-				break
-			}
-		}
-		if target < 0 {
-			target = 1
-		}
-	}
-	c.sel = max(target, 0)
-	c.scroll = min(old_scroll, c.sel) // keep the list still where possible
-	changes_move(app, 0)
-}
-
-// Moves the selection by `delta` rows, over section titles.
-@(private)
-changes_move :: proc(app: ^App, delta: int) {
-	c := &app.changes
-	n := len(c.rows)
-	if n == 0 {
-		return
-	}
-	sel := clamp(c.sel + delta, 0, n - 1)
-	if c.rows[sel].kind == .Header {
-		step := 1 if delta >= 0 else -1
-		next := sel + step
-		if next < 0 || next >= n || c.rows[next].kind == .Header {
-			next = sel - step
-		}
-		if next >= 0 && next < n {
-			sel = next
-		}
-	}
-	c.sel = sel
-	rows := max(app.picker_rows, 1)
-	if c.sel < c.scroll {
-		c.scroll = c.sel
-	} else if c.sel >= c.scroll + rows {
-		c.scroll = c.sel - rows + 1
-	}
-	// Keep the section title above the first row of a section in view.
-	if rows > 1 && c.sel > 0 && c.sel == c.scroll && c.rows[c.sel - 1].kind == .Header {
-		c.scroll = c.sel - 1
-	}
-}
-
-@(private)
-changes_event :: proc(app: ^App, ev: Event) {
-	c := &app.changes
-	pending_g := app.pending_g
-	app.pending_g = false
-	page := max(app.picker_rows - 1, 1)
-	switch e in ev {
-	case rune:
-		app.message = ""
-		switch e {
-		case 'j':
-			changes_move(app, 1)
-		case 'k':
-			changes_move(app, -1)
-		case 'G':
-			changes_move(app, len(c.rows))
-		case 'g':
-			if pending_g {
-				changes_move(app, -len(c.rows))
-			} else {
-				app.pending_g = true
-			}
-		case 'r':
-			changes_refresh(app)
-		case 'q':
-			close_changes(app)
-		case 'l':
-			changes_open_row(app)
-		}
-	case Key:
-		#partial switch e {
-		case .Escape:
-			app.message = ""
-			close_changes(app)
-		case .Enter, .Right:
-			changes_open_row(app)
-		case .Up, .Ctrl_P:
-			changes_move(app, -1)
-		case .Down, .Ctrl_N:
-			changes_move(app, 1)
-		case .Page_Up, .Ctrl_U:
-			changes_move(app, -page)
-		case .Page_Down, .Ctrl_D:
-			changes_move(app, page)
-		case .Ctrl_O:
-			jump_back(app)
-			if app.doc != nil {
-				app.mode = .Normal
-			}
-		case .Ctrl_I:
-			jump_forward(app)
-			if app.doc != nil {
-				app.mode = .Normal
-			}
-		}
-	}
+	delete(c.toggled)
 }
 
 // Whether a file row can be opened in the working tree.
@@ -438,7 +247,7 @@ changes_open_row :: proc(app: ^App) {
 		return
 	}
 	row := c.rows[c.sel]
-	if row.kind == .Header {
+	if row.kind == .Header || row.kind == .Folder {
 		return
 	}
 	hunk: ^Change_Hunk

@@ -1,0 +1,526 @@
+package main
+
+import "base:runtime"
+import "core:fmt"
+import "core:strings"
+import "core:unicode/utf8"
+
+import nav "../navcore"
+
+// The Git changes sidebar on the right (navcore/changes_pane.odin has its rows and
+// keys), and its button at the right of the status bar. Geometry is in device pixels.
+
+C_PANE_FOLDER :: Color{176, 181, 191, 255}
+
+// Sets l.pane and narrows the code area. A window too narrow for the tree, the sidebar,
+// and some code gets the sidebar over the code instead (l.code_r stays at the edge).
+// Also notes which rows this layout shows, so a press is matched against them.
+layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: int) {
+	pane_mouse.laid_rev = -1
+	if !app.has_files || !app.changes.shown {
+		return
+	}
+	defer {
+		pane_mouse.laid_rev = app.changes.rows_rev
+		pane_mouse.laid_scroll = app.changes.scroll
+	}
+	cw := gc.cell_w
+	tree_cols := l.side_cols if l.side_w > 0 else 0
+	cols, overlay := nav.changes_pane_cols(l.w / cw, tree_cols)
+	pw := min(cols * cw + cw / 2, l.w)
+	l.pane = {l.w - pw, 0, pw, l.text_h}
+	if !overlay {
+		l.code_r = l.pane[0]
+	}
+	nav.changes_set_rows(app, max(rows - 1, 1)) // the first row is the title
+}
+
+// ---------------------------------------------------------------- hit testing
+
+@(private = "file")
+pane_in_rect :: proc(x, y: int, r: [4]int) -> bool {
+	return x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
+}
+
+in_changes_pane :: proc(l: Layout, x, y: int) -> bool {
+	return l.pane[2] > 0 && pane_in_rect(x, y, l.pane)
+}
+
+// The sidebar row at a point (an index into app.changes.rows), or -1.
+changes_row_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> int {
+	lh := gc.line_h
+	if !in_changes_pane(l, x, y) || y < lh {
+		return -1
+	}
+	c := &app.changes
+	row := c.scroll + (y - lh) / lh
+	if row - c.scroll >= max(c.view_rows, 1) || row >= len(c.rows) {
+		return -1
+	}
+	return row
+}
+
+// Left edge of a row's content at `depth`. Deep rows in a narrow sidebar are drawn less
+// indented, so that their mark and some of the name always fit.
+pane_depth_x :: proc(gc: ^Glyph_Cache, l: Layout, depth: int) -> int {
+	g := tree_geom(gc)
+	room := l.pane[2] - pane_edge(gc) - g.pad - g.name_x - 8 * gc.cell_w
+	return l.pane[0] + pane_edge(gc) + g.pad + min(depth, max(room / g.indent, 0)) * g.indent
+}
+
+@(private = "file")
+pane_edge :: proc(gc: ^Glyph_Cache) -> int {
+	return max(1, gc.cell_w / 8)
+}
+
+// Whether x is on the open/close mark of folder or file row `row`.
+changes_on_mark :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, row, x: int) -> bool {
+	c := &app.changes
+	if row < 0 || row >= len(c.rows) {
+		return false
+	}
+	r := c.rows[row]
+	if r.kind != .Folder && !nav.change_row_has_hunks(app, r) {
+		return false // a section title, a hunk, or a file with nothing to open
+	}
+	mx := pane_depth_x(gc, l, r.depth)
+	return x >= mx - gc.cell_w / 2 && x < mx + tree_geom(gc).icon_x
+}
+
+// The button at the right of the status bar (w = 0 when the window has no folder).
+changes_button :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (x, y, w, h: int) {
+	if !app.has_files {
+		return
+	}
+	// Clear of the window's rounded corner, as the sidebar button on the left.
+	w = 3 * gc.cell_w
+	return l.w - gc.cell_w - w, l.text_h, w, l.h - l.text_h
+}
+
+changes_button_label :: proc(app: ^nav.App) -> string {
+	return "Hide changes" if app.changes.shown else "Show changes"
+}
+
+CHANGES_SHORTCUT :: "⌃⇧G"
+
+// ---------------------------------------------------------------- mouse
+
+Pane_Mouse :: struct {
+	row:         int, // sidebar row under the pointer plus one; 0 when none
+	on_button:   bool, // over the status bar button
+	scroll_acc:  f64, // scrolled rows not applied yet
+	laid_rev:    int, // app.changes.rows_rev and scroll of the last layout (-1: none)
+	laid_scroll: int,
+}
+
+pane_mouse: Pane_Mouse
+
+// The sidebar takes clicks only when no panel (file picker, search, symbols, ...) is
+// open: an open panel closes on a click outside it, as before.
+@(private = "file")
+pane_takes_input :: proc(app: ^nav.App) -> bool {
+	#partial switch app.mode {
+	case .Normal, .Tree, .Changes, .Search:
+		return true
+	}
+	return false
+}
+
+// A button press. Returns true when it was for the sidebar or its button. A press
+// elsewhere while the sidebar has the keyboard takes the keyboard from it, and the
+// caller handles the press as usual.
+changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
+	app := &st.app
+	gc := &st.r.gc
+	l := st.layout
+	if bx, by, bw, bh := changes_button(app, gc, l); bw > 0 && pane_in_rect(x, y, {bx, by, bw, bh}) {
+		nav.toggle_changes_pane(app)
+		st.dirty = true
+		return true
+	}
+	if !pane_takes_input(app) {
+		return false
+	}
+	if in_changes_pane(l, x, y) {
+		if app.mode == .Search {
+			nav.close_panel(app)
+		}
+		c := &app.changes
+		row := changes_row_at(app, gc, l, x, y)
+		switch {
+		case row >= 0 && (pane_mouse.laid_rev != c.rows_rev || pane_mouse.laid_scroll != c.scroll):
+			// The rows changed since they were drawn (a refresh, a key): the press is not
+			// on what it looked like it was on. It only gives the sidebar the keyboard.
+			nav.focus_changes(app)
+		case row >= 0:
+			nav.changes_click(app, row, changes_on_mark(app, gc, l, row, x))
+		case:
+			nav.focus_changes(app) // the title, or below the rows
+		}
+		st.dirty = true
+		return true
+	}
+	if app.mode == .Changes {
+		nav.blur_changes(app)
+		st.dirty = true
+	}
+	return false
+}
+
+// Wheel or trackpad over the sidebar: scrolls it. Returns true when it was over it.
+changes_pane_scroll :: proc(st: ^State, x, y: int, lines: f64) -> bool {
+	app := &st.app
+	if !in_changes_pane(st.layout, x, y) || !pane_takes_input(app) {
+		return false
+	}
+	pane_mouse.scroll_acc += lines
+	if n := int(pane_mouse.scroll_acc); n != 0 {
+		pane_mouse.scroll_acc -= f64(n)
+		nav.changes_scroll(app, n)
+		st.dirty = true
+	}
+	return true
+}
+
+// Hover state of the sidebar rows and the button; redraws only when it changes.
+changes_pane_hover :: proc(st: ^State, x, y: int, inside: bool) {
+	app := &st.app
+	gc := &st.r.gc
+	l := st.layout
+	row := -1
+	button := false
+	if inside {
+		if pane_takes_input(app) {
+			row = changes_row_at(app, gc, l, x, y)
+		}
+		if bx, by, bw, bh := changes_button(app, gc, l); bw > 0 {
+			button = pane_in_rect(x, y, {bx, by, bw, bh})
+		}
+	}
+	if row + 1 != pane_mouse.row || button != pane_mouse.on_button {
+		pane_mouse.row = row + 1
+		pane_mouse.on_button = button
+		st.dirty = true
+	}
+}
+
+// ---------------------------------------------------------------- drawing
+
+build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	gc := &r.gc
+	c := &app.changes
+	res := c.result
+	cw, lh := gc.cell_w, gc.line_h
+	px, pw, ph := l.pane[0], l.pane[2], l.pane[3]
+	bw := pane_edge(gc)
+	push_rect(r, px, 0, pw, ph, C_PANEL)
+	push_rect(r, px, 0, bw, ph, C_BORDER)
+	inner_x := px + bw
+	right := px + pw - cw / 2 // where right-aligned text ends
+	focused := app.mode == .Changes
+	g := tree_geom(gc)
+
+	// Title: "Changes", the number of changed files, and what git is doing.
+	title_x := inner_x + g.pad
+	n := push_str(r, "Changes", title_x, 0, C_ACCENT if focused else C_FG)
+	info: string
+	info_color := C_DIM
+	switch {
+	case res == nil:
+		info = "reading…"
+	case len(res.error) > 0 && len(res.files) == 0:
+		info = ""
+	case:
+		total := res.files_in[.Staged] + res.files_in[.Unstaged] + res.files_in[.Untracked]
+		info = fmt.tprintf("%d", total)
+		if res.truncated {
+			info = fmt.tprintf("%d+", total)
+		}
+		if nav.changes_loading(app) {
+			info = fmt.tprintf("%s …", info)
+		}
+	}
+	if k := utf8.rune_count(info); k > 0 && (right - title_x) / cw >= n + 2 + k {
+		push_str(r, info, right - k * cw, 0, info_color)
+	}
+	push_rect(r, inner_x, lh - bw, pw - bw, bw, C_BORDER)
+
+	cells := (right - title_x) / cw
+	if res == nil || len(c.rows) == 0 {
+		y := lh + lh / 4
+		msg, sub: string
+		color := C_DIM
+		switch {
+		case res == nil:
+			msg = "Reading git…"
+		case res.error == nav.CHANGES_NOT_GIT:
+			msg, sub = "Not a Git repository.", "Open a folder inside a Git work tree."
+		case len(res.error) > 0:
+			msg, color = res.error, C_ERROR
+		case:
+			msg, sub = "No changes.", "The files match HEAD; no untracked files."
+		}
+		push_clipped(r, msg, title_x, y, color, cells)
+		if len(sub) > 0 {
+			push_clipped(r, sub, title_x, y + lh, C_DIM, cells)
+		}
+		return
+	}
+
+	if len(res.error) > 0 {
+		// Some of git failed (untracked files not listed): say so under the rows.
+		if y := lh + (len(c.rows) - c.scroll) * lh; y + lh <= ph {
+			push_clipped(r, res.error, title_x, y, C_ERROR, cells)
+		}
+	}
+	doc_path := app.doc.path if app.doc != nil else ""
+	end := min(c.scroll + max(c.view_rows, 1), len(c.rows))
+	for i in c.scroll ..< end {
+		row := c.rows[i]
+		y := lh + (i - c.scroll) * lh
+		hover := pane_mouse.row == i + 1
+		switch {
+		case i == c.sel && focused:
+			push_rect(r, inner_x, y, pw - bw, lh, C_SELECT)
+		case i == c.sel:
+			if hover {
+				push_rect(r, inner_x, y, pw - bw, lh, C_TREE_HOVER)
+			}
+			push_frame(r, inner_x, y, pw - bw, lh, bw, C_SELECT_DIM + {14, 18, 26, 0})
+		case hover && row.kind != .Header:
+			push_rect(r, inner_x, y, pw - bw, lh, C_TREE_HOVER)
+		}
+		if row.kind == .Header {
+			build_pane_header(r, app, row, title_x, right, y)
+			continue
+		}
+		x := pane_depth_x(gc, l, row.depth)
+		for k in 0 ..< row.depth {
+			if gx := pane_depth_x(gc, l, k); gx < x {
+				push_rect(r, gx + cw / 2, y, bw, lh, C_TREE_GUIDE)
+			}
+		}
+		selected := i == c.sel && focused
+		switch row.kind {
+		case .Header:
+		case .Folder:
+			push_rune(r, '▾' if row.open else '▸', x, y, C_FG if selected else C_CHEVRON)
+			node := nav.Tree_Node{is_dir = true}
+			push_tree_icon(r, &node, row.open, x + g.icon_x, y + (lh - g.icon_h) / 2, g.icon_w, g.icon_h)
+			push_clipped(r, row.label, x + g.name_x, y, C_PANE_FOLDER, (right - x - g.name_x) / cw)
+		case .File:
+			f := res.files[row.index]
+			if nav.change_row_has_hunks(app, row) {
+				push_rune(r, '▾' if row.open else '▸', x, y, C_FG if selected else C_CHEVRON)
+			}
+			active := f.path == doc_path
+			if active {
+				push_rect(r, inner_x, y, max(2, cw / 5), lh, C_ACCENT)
+			}
+			letter, lcolor := change_status_mark(f)
+			push_str(r, letter, x + g.icon_x + (g.icon_w - cw) / 2, y, lcolor)
+			name_color := C_FG
+			switch {
+			case active:
+				name_color = C_ACCENT
+			case !nav.change_file_openable(f):
+				name_color = C_DIM
+			}
+			counts := file_counts(f)
+			build_pane_row_text(r, row.label, counts, x + g.name_x, right, y, name_color, selected)
+		case .Hunk:
+			h := res.hunks[row.index]
+			// "≈" marks a staged hunk whose line moved under unstaged edits: it is near.
+			num := fmt.tprintf("%s%d", "" if h.exact else "≈", h.line)
+			nn := utf8.rune_count(num)
+			push_str(r, num, x + max(4 - nn, 0) * cw, y, C_DIM if h.exact else C_ACCENT) // right-aligned
+			text := strings.trim_left(h.text, " \t")
+			color := C_FG
+			if h.removed_only {
+				text = fmt.tprintf("−%s", text)
+				color = C_ERROR
+			}
+			counts := Counts{h.new_count, h.old_count, ""}
+			build_pane_row_text(r, text, counts, x + (max(nn, 4) + 1) * cw, right, y, color, selected)
+		}
+	}
+	// A thin thumb when the rows do not fit (the wheel scrolls them).
+	if total := len(c.rows); total > c.view_rows && c.view_rows > 0 {
+		track := ph - lh
+		tlen := max(track * c.view_rows / total, lh / 2)
+		start := (track - tlen) * c.scroll / max(total - c.view_rows, 1)
+		w := max(2, cw * 3 / 8)
+		push_rect(r, px + pw - w - bw, lh + start, w, tlen, C_BAR_THUMB)
+	}
+}
+
+@(private = "file")
+Counts :: struct {
+	added, removed: int,
+	tag:            string, // shown instead of the counts when there are none
+}
+
+@(private = "file")
+file_counts :: proc(f: nav.Change_File) -> Counts {
+	c := Counts{f.added, f.removed, ""}
+	if f.added == 0 && f.removed == 0 {
+		switch {
+		case f.binary:
+			c.tag = "binary"
+		case f.status == .Untracked:
+			c.tag = "new"
+		case f.status == .Renamed:
+			c.tag = "renamed"
+		case f.status == .Copied:
+			c.tag = "copied"
+		case f.mode:
+			c.tag = "mode"
+		case f.status == .Conflict:
+			c.tag = "conflict"
+		}
+	}
+	return c
+}
+
+// One letter for a file's change, and its color.
+@(private = "file")
+change_status_mark :: proc(f: nav.Change_File) -> (string, Color) {
+	switch f.status {
+	case .Modified:
+		return "M", C_ACCENT
+	case .Added:
+		return "A", C_ADD
+	case .Deleted:
+		return "D", C_ERROR
+	case .Renamed:
+		return "R", C_RENAME
+	case .Copied:
+		return "C", C_RENAME
+	case .Conflict:
+		return "!", C_ERROR
+	case .Untracked:
+		return "?", C_ADD
+	}
+	return " ", C_DIM
+}
+
+// A row's text from `x`, and its counts (+N −M) right-aligned at `right`. The counts
+// go first when the row is too narrow for both and the text keeps at least 6 cells.
+@(private = "file")
+build_pane_row_text :: proc(r: ^Renderer, text: string, counts: Counts, x, right, y: int, color: Color, selected: bool) {
+	gc := &r.gc
+	cw := gc.cell_w
+	cells := (right - x) / cw
+	plus, minus: string
+	width := 0
+	if len(counts.tag) > 0 {
+		width = utf8.rune_count(counts.tag)
+	} else if counts.added > 0 || counts.removed > 0 {
+		plus = fmt.tprintf("+%d", counts.added)
+		minus = fmt.tprintf("−%d", counts.removed)
+		width = len(plus) + 1 + utf8.rune_count(minus)
+	}
+	if width > 0 && cells - width - 1 >= 6 {
+		cx := right - width * cw
+		if len(counts.tag) > 0 {
+			push_str(r, counts.tag, cx, y, C_FG if selected else C_DIM)
+		} else {
+			push_str(r, plus, cx, y, C_ADD if counts.added > 0 else C_DIM)
+			push_str(r, minus, cx + (len(plus) + 1) * cw, y, C_ERROR if counts.removed > 0 else C_DIM)
+		}
+		cells -= width + 1
+	}
+	push_clipped(r, text, x, y, color, max(cells, 1))
+}
+
+// A section title: its name, and its file count at the right.
+@(private = "file")
+build_pane_header :: proc(r: ^Renderer, app: ^nav.App, row: nav.Change_Row, x, right, y: int) {
+	gc := &r.gc
+	cw := gc.cell_w
+	res := app.changes.result
+	name: string
+	switch row.section {
+	case .Staged:
+		name = "Staged"
+	case .Unstaged:
+		name = "Unstaged"
+	case .Untracked:
+		name = "Untracked"
+	}
+	n := push_str(r, name, x, y, C_CHEVRON)
+	files := res.files_in[row.section]
+	count := fmt.tprintf("%d", files)
+	if (right - x) / cw >= n + 2 + len(count) {
+		push_str(r, count, right - len(count) * cw, y, C_DIM)
+	}
+}
+
+// The right end of the status bar, over anything the left text drew there: the line
+// and column indicator `right`, then the button.
+build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string) {
+	gc := &r.gc
+	y := l.text_h
+	bx, _, bw, _ := changes_button(app, gc, l)
+	end := bx - gc.cell_w / 2 if bw > 0 else l.w
+	start := end - (len(right) + 1) * gc.cell_w if len(right) > 0 else end
+	if bw > 0 || len(right) > 0 {
+		cover := max(start - gc.cell_w, 0)
+		push_rect(r, cover, y, l.w - cover, l.h - y, C_STATUS)
+	}
+	if len(right) > 0 {
+		push_str(r, right, start, y, C_DIM)
+	}
+	if bw > 0 {
+		build_changes_button(r, app, l)
+	}
+}
+
+// The button: a window outline with its right pane filled while the sidebar is shown.
+build_changes_button :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	gc := &r.gc
+	bx, by, bw, bh := changes_button(app, gc, l)
+	if bw == 0 {
+		return
+	}
+	hover := pane_mouse.on_button
+	if hover {
+		inset := max(2, bh / 10)
+		push_rect(r, bx, by + inset, bw, bh - 2 * inset, C_BUTTON_HOVER)
+	}
+	color := C_FG if hover else C_DIM
+	iw := gc.cell_w * 2 - gc.cell_w / 8
+	ih := min(gc.cell_w * 3 / 2, bh - 2 * max(2, bh / 5))
+	ix := bx + (bw - iw) / 2
+	iy := by + (bh - ih) / 2
+	t := max(2, gc.cell_w / 9)
+	push_frame(r, ix, iy, iw, ih, t, color)
+	pane := iw * 2 / 5
+	if app.changes.shown {
+		push_rect(r, ix + iw - pane, iy, pane, ih, color)
+	} else {
+		push_rect(r, ix + iw - pane - t / 2, iy, t, ih, color)
+	}
+}
+
+// The tooltip above the button while the pointer is on it.
+build_changes_tooltip :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	gc := &r.gc
+	bx, by, bw, _ := changes_button(app, gc, l)
+	if bw == 0 || !pane_mouse.on_button {
+		return
+	}
+	label := changes_button_label(app)
+	cells := len(label) + 2 + utf8.rune_count(CHANGES_SHORTCUT)
+	pad := gc.cell_w
+	tw := cells * gc.cell_w + 2 * pad
+	th := gc.line_h + gc.line_h / 2
+	tx := clamp(bx + bw - tw, 0, max(l.w - tw, 0))
+	ty := by - th - gc.line_h / 4
+	push_rect(r, tx - 1, ty - 1, tw + 2, th + 2, C_BORDER)
+	push_rect(r, tx, ty, tw, th, C_TOOLTIP)
+	top := ty + (th - gc.line_h) / 2
+	n := push_str(r, label, tx + pad, top, C_FG)
+	push_str(r, CHANGES_SHORTCUT, tx + pad + (n + 2) * gc.cell_w, top, C_DIM)
+}

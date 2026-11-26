@@ -733,8 +733,12 @@ picker_event :: proc(app: ^App, ev: Event) {
 		case .Escape:
 			if app.picker_return == .Tree && app.tree_shown {
 				app.mode = .Tree
+			} else if app.picker_return == .Changes && app.changes.shown {
+				app.mode = .Changes
 			} else if app.doc != nil {
 				app.mode = .Normal
+			} else if app.tree_shown {
+				app.mode = .Tree
 			}
 		case .Backspace:
 			if len(p.query) > 0 {
