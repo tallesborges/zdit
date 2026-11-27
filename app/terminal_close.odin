@@ -15,10 +15,12 @@ import "core:time"
 // read another one's environment, so a shell is found by when it started: every pane
 // notes when it asked for its shell (pane_register), and the shells this process started
 // (its children, or the children of the /usr/bin/login wrapper libghostty uses on
-// macOS) are matched to the panes in that order. A shell is taken only when exactly one
-// started between its pane's request and the next pane's (libghostty starts a shell
-// about 0.2 s after the request: two tabs opened faster than that stay unmatched); a
-// pane without its shell counts as busy. A shell is busy when:
+// macOS) are matched to the panes. libghostty starts a shell some time after the request
+// (about 0.2 s), so shells of panes opened close together can start in either order. A
+// shell is given to a pane only when no other pane can own it: it is the one pane still
+// without a shell that asked before the shell started (shells_assign). Two tabs opened
+// faster than their shells start stay unmatched until one of them closes; a pane without
+// its shell counts as busy. A match is kept. A shell is busy when:
 //   - libghostty says closing needs a confirmation (ghostty_surface_needs_confirm_quit:
 //     the cursor is not at a prompt, so a command runs in the foreground; with the
 //     user's confirm-close-surface = always, always), or
@@ -148,56 +150,80 @@ pane_unregister :: proc(p: ^Term_Pane) {
 	}
 }
 
-// Matches the panes without a shell to the shells that started after them (see the
-// top of this file). Cheap enough to run on each Cmd-W.
+// Matches the panes without a shell to the shells nobody has yet (see the top of this
+// file). Cheap enough to run on each Cmd-W.
 @(private = "file")
 panes_match :: proc() {
 	sync.mutex_lock(&registry.mutex)
 	defer sync.mutex_unlock(&registry.mutex)
-	Started :: struct {
-		pid:   posix.pid_t,
-		start: i64,
-	}
 	claimed := make(map[posix.pid_t]bool, 16, context.temp_allocator)
-	waiting := false
+	waiting := make([dynamic]^Term_Pane, context.temp_allocator)
 	for p in registry.panes {
 		if p.shell_pid != 0 {
 			claimed[posix.pid_t(p.shell_pid)] = true
-		} else {
-			waiting = true
+		} else if p.surface == nil || !ghostty_surface_process_exited(p.surface) {
+			append(&waiting, p) // a pane whose shell ended starts no other
 		}
 	}
-	if !waiting {
+	if len(waiting) == 0 {
 		return
 	}
-	free_shells := make([dynamic]Started, context.temp_allocator)
+	free_shells := make([dynamic]Started_Shell, context.temp_allocator)
 	for s in started_shells() {
 		if s in claimed {
 			continue
 		}
 		if start, _, ok := proc_start(s); ok {
-			append(&free_shells, Started{s, start})
+			append(&free_shells, Started_Shell{s, start})
 		}
 	}
-	panes := slice.clone(registry.panes[:], context.temp_allocator)
-	slice.sort_by(panes, proc(a, b: ^Term_Pane) -> bool {return a.opened_ns < b.opened_ns})
-	for p, i in panes {
-		if p.shell_pid != 0 {
-			continue
+	asked := make([]i64, len(waiting), context.temp_allocator)
+	for p, i in waiting {
+		asked[i] = p.opened_ns
+	}
+	for si, i in shells_assign(asked, free_shells[:]) {
+		if si >= 0 {
+			waiting[i].shell_pid = i32(free_shells[si].pid)
 		}
-		until := panes[i + 1].opened_ns if i + 1 < len(panes) else max(i64)
-		found: posix.pid_t
-		n := 0
-		for s in free_shells {
-			if s.start >= p.opened_ns - SHELL_CLOCK_SLACK && s.start < until - SHELL_CLOCK_SLACK {
-				found = s.pid
-				n += 1
+	}
+}
+
+Started_Shell :: struct {
+	pid:   posix.pid_t,
+	start: i64, // Unix time, ns
+}
+
+// For each pane still without a shell (`asked`: when it asked for one), the index of its
+// shell in `shells` (the shells no pane has), or -1 when that is not certain. Each shell
+// belongs to one of these panes and starts after its pane asked, in any order. So a
+// shell is a pane's only when that pane is the one left that asked before the shell
+// started; each match can make another certain. A pane whose shell has not started, or
+// shares its candidates with another pane, gets -1 (temp allocator).
+shells_assign :: proc(asked: []i64, shells: []Started_Shell) -> []int {
+	out := make([]int, len(asked), context.temp_allocator)
+	slice.fill(out, -1)
+	taken := make([]bool, len(shells), context.temp_allocator)
+	for changed := true; changed; {
+		changed = false
+		for s, si in shells {
+			if taken[si] {
+				continue
+			}
+			owner, n := -1, 0
+			for a, i in asked {
+				if out[i] < 0 && a - SHELL_CLOCK_SLACK <= s.start {
+					owner = i
+					n += 1
+				}
+			}
+			if n == 1 {
+				out[owner] = si
+				taken[si] = true
+				changed = true
 			}
 		}
-		if n == 1 {
-			p.shell_pid = i32(found)
-		}
 	}
+	return out
 }
 
 // Process start times have microseconds and the request time is taken just before;
