@@ -65,6 +65,8 @@ State :: struct {
 	// Cmd-J and the status bar's terminal button. nil: terminal_show. Tests record the
 	// call instead (no window).
 	toggle:    proc(st: ^State),
+	// Cmd-D (split: true) and Cmd-N. nil: terminal_new_tab. Tests record the call.
+	split_tab: proc(st: ^State, split: bool),
 	unfocused: bool, // the window was shown without taking focus (timings, self-tests)
 }
 
@@ -481,18 +483,28 @@ Projects: a window holds several projects, as in Zed; one is shown. The button a
        self-tests, --measure, --shot, and --bench do not. Local folders only.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
-       panel. The shell (the login shell,
-       in the folder) starts the first time and keeps running, with its jobs, while the
-       panel is hidden. Ctrl-` + "`" + ` moves the keyboard to the terminal and back to the code
-       (with the panel hidden: shows it). A click picks the pane; drag the line above
-       the panel to resize it. In the terminal, keys go to the shell (Cmd-C copies its
-       selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
-       panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P (the
-       command palette), Cmd-Shift-O, Cmd-T, Cmd-O, Cmd-Option-O, Cmd-Shift-F,
-       Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and Cmd-/ give the keyboard to the code and
-       open their view there. When the shell exits, the panel closes and the
-       next Cmd-J starts a new shell. Settings: the Ghostty config, then
-       ~/Library/Application Support/zdit/ghostty (or $ZDIT_GHOSTTY_CONFIG).
+       panel. The shell (the login shell, in the folder) starts the first time and
+       keeps running, with its jobs, while the panel is hidden. Ctrl-` + "`" + ` moves the
+       keyboard to the terminal and back to the code (with the panel hidden: shows it).
+       A click picks the pane; drag the line above the panel to resize it.
+       With the panel shown, Cmd-N starts a new shell in a new tab, and Cmd-D splits
+       the terminal right: a second group of tabs beside the first (two groups at
+       most; the window needs 400 points for it). Cmd-N adds to the group that has the
+       keyboard. With more than one shell each group has a tab bar (the shell's title,
+       else "Terminal N"; the shown tab underlined, in the accent color while it has
+       the keyboard); a click on a tab shows it, a click on a shell gives it the
+       keyboard. Hidden tabs and the hidden panel keep their shells and jobs running.
+       In the terminal, keys go to the shown shell of that group (Cmd-C copies its
+       selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
+       Cmd-D, Cmd-W (hides the panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
+       Cmd-Shift-[; Cmd-P (the command palette), Cmd-Shift-O, Cmd-T, Cmd-O,
+       Cmd-Option-O, Cmd-Shift-F, Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and
+       Cmd-/ give the keyboard to the code and open their view there. When a shell
+       exits its tab closes (its group too when it was the last one there); with the
+       last shell the panel closes and the next Cmd-J starts a new one. Each project
+       of the window has its own panel, tabs, and shells. Settings: the Ghostty
+       config, then ~/Library/Application Support/zdit/ghostty (or
+       $ZDIT_GHOSTTY_CONFIG).
 
   --line N[:COL]  with a file: put the cursor on line N (screen column COL), centered
               unless --top is given
@@ -980,6 +992,14 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 				terminal_show(st, true)
 			} else {
 				terminal_keys(st, !st.term.keys)
+			}
+		}
+	case .Terminal_Split, .Terminal_New_Tab:
+		if !repeat {
+			if st.split_tab != nil {
+				st.split_tab(st, act == .Terminal_Split)
+			} else {
+				terminal_new_tab(st, act == .Terminal_Split)
 			}
 		}
 	}

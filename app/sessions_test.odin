@@ -20,7 +20,7 @@ import nav "../navcore"
 // hidden project is freed there.
 
 @(private = "file")
-sess_type :: proc(term: ^Terminal, line: string) {
+sess_type :: proc(term: ^Term_Pane, line: string) {
 	ghostty_surface_text(term.surface, strings.clone_to_cstring(line, context.temp_allocator), uintptr(len(line)))
 	for action in ([]G_Key_Action{.Press, .Release}) {
 		if forward_track(term, 36, action != .Release) {
@@ -52,14 +52,15 @@ sess_start_shell :: proc(t: ^testing.T, st: ^State) -> bool {
 	if why := terminal_start(term); !testing.expectf(t, why == "", "start: %s", why) {
 		return false
 	}
-	term.view = msgSend(^NS.View, NS.View.alloc(), "initWithFrame:", NS.Rect{{0, 0}, {400, 200}})
 	term.divider = NS.View.alloc()->initWithFrame({})
-	if why := terminal_open(term, 2, "/bin/sh"); !testing.expectf(t, why == "", "open: %s", why) {
+	p := pane_new(term) // its view is in no window
+	if why := terminal_open(term, p, 2, "/bin/sh"); !testing.expectf(t, why == "", "open: %s", why) {
 		return false
 	}
+	terminal_add_pane(term, 0, p)
 	term.shown, term.keys = true, true
-	terminal_set_visible(term, true)
-	terminal_set_size(term, 800, 400, 2)
+	terminal_set_visible(p, true)
+	terminal_set_size(p, 800, 400, 2)
 	return true
 }
 
@@ -125,7 +126,7 @@ test_session_terminals :: proc(t: ^testing.T) {
 	file :: proc(dir, name: string) -> string {
 		return fmt.tprintf("%s/%s", dir, name)
 	}
-	sess_type(&st.term, `echo "$$" > pid; pwd -P > pwd`)
+	sess_type(terminal_active(&st.term), `echo "$$" > pid; pwd -P > pwd`)
 	a_pid_text, ok := sess_wait_file(st, file(a_dir, "pid"), 10)
 	if !testing.expect(t, ok) {
 		return
@@ -137,12 +138,13 @@ test_session_terminals :: proc(t: ^testing.T) {
 	project_open_here(st, b_dir)
 	beta := st.sess
 	testing.expect(t, beta != alpha && len(st.sessions) == 2)
-	testing.expect(t, !alpha.term.visible && !alpha.term.focused && alpha.term.shown) // hidden, remembered
+	a_sh := terminal_active(&alpha.term)
+	testing.expect(t, !a_sh.visible && !a_sh.focused && alpha.term.shown) // hidden, remembered
 	if !sess_start_shell(t, st) {
 		return
 	}
-	testing.expect(t, beta.term.app != alpha.term.app && beta.term.surface != alpha.term.surface)
-	sess_type(&st.term, `echo "$$" > pid; pwd -P > pwd`)
+	testing.expect(t, beta.term.app != alpha.term.app && terminal_active(&beta.term) != a_sh)
+	sess_type(terminal_active(&st.term), `echo "$$" > pid; pwd -P > pwd`)
 	b_pid_text, _ := sess_wait_file(st, file(b_dir, "pid"), 10)
 	b_pwd, _ := sess_wait_file(st, file(b_dir, "pwd"), 2)
 	testing.expect_value(t, b_pwd, b_dir)
@@ -150,15 +152,15 @@ test_session_terminals :: proc(t: ^testing.T) {
 
 	// A job in alpha goes on while beta is shown.
 	session_activate(st, alpha)
-	testing.expect(t, st.term.visible && st.term.shown && !beta.term.visible)
-	sess_type(&st.term, "(sleep 0.4; echo done > job) &")
+	testing.expect(t, terminal_active(&st.term).visible && st.term.shown && !terminal_active(&beta.term).visible)
+	sess_type(terminal_active(&st.term), "(sleep 0.4; echo done > job) &")
 	time.sleep(50 * time.Millisecond)
 	terminal_tick(&st.term)
 	session_activate(st, beta)
 	job, jok := sess_wait_file(st, file(a_dir, "job"), 8)
 	testing.expect(t, jok && job == "done")
 	// Typed text reaches beta's shell only.
-	sess_type(&st.term, "echo beta-only > typed")
+	sess_type(terminal_active(&st.term), "echo beta-only > typed")
 	typed, _ := sess_wait_file(st, file(b_dir, "typed"), 5)
 	testing.expect_value(t, typed, "beta-only")
 	testing.expect(t, !os.exists(file(a_dir, "typed")))
@@ -168,7 +170,7 @@ test_session_terminals :: proc(t: ^testing.T) {
 		session_activate(st, beta)
 	}
 	session_activate(st, alpha)
-	sess_type(&st.term, `echo "$$" > pid2`)
+	sess_type(terminal_active(&st.term), `echo "$$" > pid2`)
 	a_pid2, _ := sess_wait_file(st, file(a_dir, "pid2"), 5)
 	testing.expect_value(t, a_pid2, a_pid_text)
 
@@ -177,14 +179,14 @@ test_session_terminals :: proc(t: ^testing.T) {
 	testing.expect(t, !project_close(st, a_dir))
 	testing.expect_value(t, ask_log.asked, 1)
 	testing.expect(t, strings.contains(ask_log.title, "alpha") && strings.contains(ask_log.title, "terminal"))
-	testing.expect(t, len(st.sessions) == 2 && st.sess == alpha && alpha.term.surface != nil)
+	testing.expect(t, len(st.sessions) == 2 && st.sess == alpha && terminal_active(&alpha.term) != nil)
 	a_pid, _ := strconv.parse_int(a_pid_text)
 	b_pid, _ := strconv.parse_int(b_pid_text)
 	testing.expect(t, posix.kill(posix.pid_t(a_pid), .NONE) == .OK)
 	// Close Project: alpha's shell ends; beta is shown, its shell untouched.
 	ask_log.answer = true
 	testing.expect(t, project_close(st, a_dir))
-	testing.expect(t, len(st.sessions) == 1 && st.sess == beta && st.term.visible)
+	testing.expect(t, len(st.sessions) == 1 && st.sess == beta && terminal_active(&st.term).visible)
 	start := time.tick_now()
 	for time.duration_seconds(time.tick_since(start)) < 5 && posix.kill(posix.pid_t(a_pid), .NONE) == .OK {
 		terminal_tick(&st.term)
@@ -201,15 +203,15 @@ test_session_terminals :: proc(t: ^testing.T) {
 		return
 	}
 	session_activate(st, beta)
-	sess_type(&beta.term, "true")
-	sess_type(&gamma.term, "exit")
+	sess_type(terminal_active(&beta.term), "true")
+	sess_type(terminal_active(&gamma.term), "exit")
 	start = time.tick_now()
-	for time.duration_seconds(time.tick_since(start)) < 5 && gamma.term.surface != nil {
+	for time.duration_seconds(time.tick_since(start)) < 5 && gamma.term.ngroups > 0 {
 		terminal_tick(&st.term)
 		sessions_background(st)
 		time.sleep(10 * time.Millisecond)
 	}
-	testing.expectf(t, gamma.term.surface == nil && !gamma.term.shown, "surface %v exited %v closed %v wake %v", gamma.term.surface, gamma.term.surface != nil && ghostty_surface_process_exited(gamma.term.surface), gamma.term.closed, gamma.term.wake_pending)
+	testing.expect(t, gamma.term.ngroups == 0 && !gamma.term.shown)
 	session_activate(st, gamma)
 	testing.expect(t, !st.term.shown && !st.term.keys)
 	// No shell left there: closing it asks nothing.

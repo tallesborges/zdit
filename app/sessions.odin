@@ -96,24 +96,14 @@ session_activate :: proc(st: ^State, s: ^Session) {
 	}
 	old := &st.term
 	old.drag = false
-	old.hover = .None
-	terminal_release_buttons(old)
-	terminal_set_visible(old, false)
-	if old.view != nil {
-		msgSend(nil, old.view, "setHidden:", NS.BOOL(true))
-	}
-	if old.divider != nil {
-		msgSend(nil, old.divider, "setHidden:", NS.BOOL(true))
-	}
+	old.hover, old.hover_pane = .None, nil
+	terminal_release_all(old)
+	terminal_park(old)
 	st.sess = s
 	t := &st.term
-	if t.shown && (t.surface == nil || t.view == nil) {
-		t.shown, t.keys = false, false // its shell exited while it was hidden
-	}
-	if t.shown {
-		msgSend(nil, t.view, "setHidden:", NS.BOOL(false))
-		msgSend(nil, t.divider, "setHidden:", NS.BOOL(false))
-		terminal_set_visible(t, true)
+	terminal_reap(t) // shells that ended while it was hidden
+	if t.shown && t.ngroups == 0 {
+		t.shown, t.keys = false, false
 	}
 	panes_layout(st)
 	terminal_keys(st, t.keys)
@@ -157,7 +147,7 @@ project_close :: proc(st: ^State, root: string) -> bool {
 		return false
 	}
 	t := &s.term
-	if t.surface != nil && !ghostty_surface_process_exited(t.surface) {
+	if terminal_running(t) {
 		ask := st.ask if st.ask != nil else ask_alert
 		title := fmt.tprintf("Close %s and stop its terminal?", name)
 		info := "Its shell is still running. Closing the project ends the shell and every job in it (for example lazygit or zdx). Files are not changed."
@@ -199,10 +189,9 @@ sessions_background :: proc(st: ^State) {
 		if sync.atomic_load(&t.wake_pending) {
 			terminal_tick(t)
 		}
-		// libghostty may not ask to close a hidden surface whose shell ended; ask it.
-		closed := sync.atomic_exchange(&t.closed, false)
-		if t.surface != nil && (closed || t.shown) && ghostty_surface_process_exited(t.surface) {
-			terminal_free(t)
+		// libghostty may not ask to close a hidden surface whose shell ended: each
+		// hidden shell is asked (terminal_reap).
+		if terminal_reap(t) > 0 && t.ngroups == 0 {
 			t.shown, t.keys = false, false
 		}
 	}

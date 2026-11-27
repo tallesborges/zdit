@@ -167,6 +167,8 @@ Key_Action :: enum u8 {
 	New_Window,
 	Terminal_Toggle,
 	Terminal_Focus,
+	Terminal_Split, // Cmd-D: a new shell in a split at the right (app)
+	Terminal_New_Tab, // Cmd-N: a new shell in a new tab (app)
 	Projects_Open, // the project list
 	Project_New_Window, // the project list: the selected folder in a new window (app)
 	Project_Close, // the project list: close the selected project of this window (app)
@@ -467,6 +469,8 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit, group = .Tabs},
 	{keys = {"Cmd-J"}, does = "show or hide the terminal (the shell stays)", ctx = EVERYWHERE, act = .Terminal_Toggle, also = "bottom dock Zed", group = .Terminal},
 	{keys = {"Ctrl-`"}, does = "keyboard to the terminal, or back to the code", ctx = EVERYWHERE, act = .Terminal_Focus, also = "focus toggle Zed", group = .Terminal},
+	{keys = {"Cmd-D"}, does = "split the terminal right: a new shell beside it (two at most)", ctx = EVERYWHERE, act = .Terminal_Split, also = "split pane side by side shell Zed", group = .Terminal},
+	{keys = {"Cmd-N"}, does = "a new shell in a new terminal tab", ctx = EVERYWHERE, act = .Terminal_New_Tab, also = "new tab shell console Zed", group = .Terminal},
 }
 
 // A key typed before another: g, z, d, [, ], Space; and Space h, a group after Space.
@@ -648,8 +652,8 @@ global_action :: proc(spec: string) -> Key_Action {
 }
 
 // The event a global action sends to handle_event; ok is false for the actions the app
-// runs itself (Close, Quit, Copy, New_Window, Terminal_Toggle, Terminal_Focus, and the
-// project list's Project_New_Window and Project_Close).
+// runs itself (Close, Quit, Copy, New_Window, the Terminal_ actions, and the project
+// list's Project_New_Window and Project_Close).
 global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 	#partial switch act {
 	case .Palette_Toggle:

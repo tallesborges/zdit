@@ -11,13 +11,18 @@ import NS "core:sys/darwin/Foundation"
 
 import nav "../navcore"
 
-// The terminal pane: one libghostty shell in a panel under the navigator, as wide as the
-// window. Cmd-J shows or hides it; Ctrl-` moves the keyboard between it and the
-// navigator. The shell starts in the project root the first time the panel opens, and it
-// stays, with its jobs, while the panel is hidden. When the shell exits the panel closes;
-// the next Cmd-J starts a new shell. libghostty owns the PTY, the emulation, and the
-// drawing (in its own layer in Terminal.view); zdit's loop gives it keys, mouse events,
-// focus, and its size. Nothing of libghostty runs before the first Cmd-J.
+// The terminal panel: libghostty shells under the navigator, as wide as the window.
+// Cmd-J shows or hides it; Ctrl-` moves the keyboard between it and the navigator. The
+// first shell starts in the project root the first time the panel opens. With the
+// terminal shown, Cmd-N adds a shell in a new tab of the focused group, and Cmd-D splits
+// it right: a second group of tabs beside the first (two at most, no other directions).
+// A click on a tab shows it; a click on a shell gives it the keyboard. While there is
+// more than one shell, each group has a tab bar. Shells stay, with their jobs, while the
+// panel is hidden (Cmd-J, Cmd-W); a shell that exits closes its tab, a group without
+// tabs goes, and the panel closes with the last shell (the next Cmd-J starts a new one).
+// libghostty owns the PTYs, the emulation, and the drawing (in its own layer in each
+// shell's view); zdit's loop gives it keys, mouse events, focus, and sizes. All shells of
+// a panel share one libghostty app. Nothing of libghostty runs before the first Cmd-J.
 // Ported from zmux (GhosttyHost.swift, TerminalView.swift) through the zdterm spike.
 
 TERMINAL_WAKE_EVENT :: 14 // ApplicationDefined subtype: libghostty asked for a tick
@@ -27,33 +32,60 @@ TERM_DIVIDER_SLOP :: 4.0 // points on each side of it that start a drag
 TERM_MIN :: 80.0 // points
 NAV_MIN :: 200.0 // points kept for the navigator: a docked result list needs rows
 TERM_SPLIT :: 0.4 // the terminal's share of the window height at first
+TERM_GROUPS_MAX :: 2 // Cmd-D: one split, right
+TERM_GROUP_MIN :: 200.0 // points: a split needs this much width for each group
+TERM_TABBAR_H :: 24.0 // points: a group's tab bar (shown with more than one shell)
+TERM_SPLIT_LINE :: 1.0 // points: the line between two groups
+TERM_TAB_MIN :: 64.0 // points: a tab's width
+TERM_TAB_MAX :: 180.0
 
 KEY_GRAVE :: 50 // the ` key (US position)
+
+// One shell: its libghostty surface and view, and what was told to libghostty about it.
+Term_Pane :: struct {
+	term:        ^Terminal, // the panel it belongs to
+	surface:     G_Surface, // nil: not started, or freed
+	view:        ^NS.View, // libghostty's view (it makes it layer-hosting)
+	number:      int, // the tab's name when the shell set no title: "Terminal 2"
+	title:       string, // the shell's title (owned, heap allocator), "" until it sets one
+	visible:     bool,
+	focused:     bool,
+	last_px:     [2]int,
+	last_scale:  f64,
+	forwarded:   [256]bool, // key codes whose press (or modifier) went to this surface
+	buttons:     bit_set[G_Mouse_Button], // pressed here, not released yet
+	mouse_shape: c.int,
+	closed:      bool, // atomic: close_surface_cb (the shell exited, or a key binding)
+	confirm:     Terminal_Confirm, // a clipboard request waiting for the user
+}
+
+// Tabs side by side with others: one shell shown, the others kept running.
+Term_Group :: struct {
+	tabs:   [dynamic]^Term_Pane,
+	active: int,
+	bar:    ^NS.View, // its tab bar (ZditTermTabBar)
+}
 
 Terminal :: struct {
 	app:            G_App, // nil until the first Cmd-J
 	config:         G_Config,
-	surface:        G_Surface, // nil: no shell (not started yet, or it exited)
-	view:           ^NS.View, // libghostty's view (it makes it layer-hosting)
+	groups:         [TERM_GROUPS_MAX]Term_Group,
+	ngroups:        int,
+	focus:          int, // the focused group: its active tab gets the keys
+	opened:         int, // shells started (for the tab numbers)
+	split_line:     ^NS.View, // between two groups
 	divider:        ^NS.View,
-	dir:            string, // the project root: where the shell starts
+	dir:            string, // the project root: where shells start
 	shown:          bool, // the panel is on screen
 	keys:           bool, // the terminal has the keyboard; else the navigator
 	split:          f64, // the terminal's share of the content height
 	drag:           bool, // the divider is being dragged
-	// What libghostty was told last.
-	visible:        bool,
-	focused:        bool,
-	app_focused:    bool,
-	last_px:        [2]int,
-	last_scale:     f64,
-	forwarded:      [256]bool, // key codes whose press (or modifier) went to the surface
+	app_focused:    bool, // what libghostty was told last
 	key_owner:      [256]Key_Owner, // the pane that took each held key's press
-	buttons:        bit_set[G_Mouse_Button], // pressed in the terminal, not released yet
 	hover:          Terminal_Hover, // what the pointer is over
-	mouse_shape:    c.int,
-	closed:         bool, // atomic: close_surface_cb (the shell exited, or a key binding)
-	confirm:        Terminal_Confirm, // a clipboard request waiting for the user
+	hover_pane:     ^Term_Pane, // with .Terminal: which shell
+	mouse_pane:     ^Term_Pane, // the shell a mouse button went down in (drags and releases go there)
+	bars_dirty:     bool, // a title changed: redraw the tab bars
 	wake_pending:   bool, // atomic: one wake in the queue at a time
 	notify:         proc(), // wakes the main loop; nil in tests (they tick by hand)
 	no_user_config: bool, // tests: zdit's settings only
@@ -76,8 +108,9 @@ Terminal_Confirm :: struct {
 
 Terminal_Hover :: enum u8 {
 	None, // the navigator, or outside
-	Terminal,
+	Terminal, // a shell (hover_pane)
 	Divider,
+	Tabs, // a tab bar
 }
 
 @(objc_class = "NSWorkspace")
@@ -129,11 +162,19 @@ ghostty_argv := [1]cstring{"zdit"}
 @(private = "file")
 ghostty_inited: bool // ghostty_init ran (once per process)
 
+// ghostty_init and ghostty_app_new run one at a time: ghostty_app_new reads the keyboard
+// layout (Text Input Sources), which aborts when two threads do it at once (tests start
+// terminals on several threads; the app only on the main thread).
+@(private = "file")
+ghostty_start_mutex: sync.Mutex
+
 // Makes the libghostty app. "" on success, else why not.
 terminal_start :: proc(t: ^Terminal) -> string {
 	if t.app != nil {
 		return ""
 	}
+	sync.mutex_lock(&ghostty_start_mutex)
+	defer sync.mutex_unlock(&ghostty_start_mutex)
 	res := terminal_resources_dir(exe_dir())
 	if !ghostty_inited {
 		// Our own resources win over a GHOSTTY_RESOURCES_DIR from the launcher (another
@@ -186,11 +227,21 @@ terminal_start :: proc(t: ^Terminal) -> string {
 			if target.tag != G_TARGET_SURFACE || target.surface == nil || t == nil {
 				return false
 			}
+			p := (^Term_Pane)(ghostty_surface_userdata(target.surface))
+			if p == nil {
+				return false
+			}
 			switch action.tag {
+			case G_ACTION_SET_TITLE:
+				// The tab's name (the shell's title: the command, the folder).
+				delete(p.title, runtime.heap_allocator())
+				p.title = strings.clone_from_cstring(action.u.set_title, runtime.heap_allocator()) if action.u.set_title != nil else ""
+				t.bars_dirty = true
+				return true
 			case G_ACTION_MOUSE_SHAPE:
-				t.mouse_shape = action.u.mouse_shape
-				if t.hover == .Terminal {
-					terminal_cursor(t)
+				p.mouse_shape = action.u.mouse_shape
+				if t.hover == .Terminal && t.hover_pane == p {
+					terminal_cursor(p)
 				}
 				return true
 			case G_ACTION_OPEN_URL:
@@ -211,39 +262,39 @@ terminal_start :: proc(t: ^Terminal) -> string {
 			}
 			return false
 		},
-		// The clipboard and close callbacks get the surface's userdata; it is the
-		// ^Terminal too (terminal_open).
+		// The clipboard and close callbacks get the surface's userdata: its ^Term_Pane
+		// (terminal_open).
 		read_clipboard_cb = proc "c" (userdata: rawptr, loc: c.int, state: rawptr) -> bool {
 			context = runtime.default_context()
-			t := (^Terminal)(userdata)
+			p := (^Term_Pane)(userdata)
 			NS.scoped_autoreleasepool()
 			pb := pasteboard()
-			if pb == nil || t.surface == nil {
+			if pb == nil || p.surface == nil {
 				return false
 			}
 			s := intrinsics.objc_send(^NS.String, pb, "stringForType:", NS.AT(PASTEBOARD_TEXT))
 			if s == nil {
 				return false
 			}
-			ghostty_surface_complete_clipboard_request(t.surface, s->UTF8String(), state, false)
+			ghostty_surface_complete_clipboard_request(p.surface, s->UTF8String(), state, false)
 			return true
 		},
 		confirm_read_clipboard_cb = proc "c" (userdata: rawptr, text: cstring, state: rawptr, req: c.int) {
 			// Ghostty asks before an unsafe paste or a program's clipboard read. The main
-			// loop asks the user (terminal_confirm); one request at a time, as Ghostty's
-			// app: another one meanwhile gets nothing.
-			t := (^Terminal)(userdata)
-			if t.surface == nil {
+			// loop asks the user (terminal_confirm); one request at a time per shell, as
+			// Ghostty's app: another one meanwhile gets nothing.
+			p := (^Term_Pane)(userdata)
+			if p.surface == nil {
 				return
 			}
-			if t.confirm.state != nil || text == nil {
-				ghostty_surface_complete_clipboard_request(t.surface, "", state, true)
+			if p.confirm.state != nil || text == nil {
+				ghostty_surface_complete_clipboard_request(p.surface, "", state, true)
 				return
 			}
 			context = runtime.default_context()
-			t.confirm = {state, strings.clone_from_cstring(text, runtime.heap_allocator()), req}
-			if t.notify != nil {
-				t.notify()
+			p.confirm = {state, strings.clone_from_cstring(text, runtime.heap_allocator()), req}
+			if p.term.notify != nil {
+				p.term.notify()
 			}
 		},
 		write_clipboard_cb = proc "c" (userdata: rawptr, loc: c.int, content: [^]G_Clipboard_Content, count: c.size_t, confirm: bool) {
@@ -263,11 +314,11 @@ terminal_start :: proc(t: ^Terminal) -> string {
 		close_surface_cb = proc "c" (userdata: rawptr, process_alive: bool) {
 			// process_alive is Ghostty's "needs confirm", false at a shell prompt too:
 			// terminal_loop asks ghostty_surface_process_exited instead.
-			t := (^Terminal)(userdata)
-			sync.atomic_store(&t.closed, true)
-			if t.notify != nil {
+			p := (^Term_Pane)(userdata)
+			sync.atomic_store(&p.closed, true)
+			if p.term.notify != nil {
 				context = runtime.default_context()
-				t.notify()
+				p.term.notify()
 			}
 		},
 	}
@@ -288,13 +339,23 @@ terminal_tick :: proc(t: ^Terminal) {
 	}
 }
 
-// Starts a shell in t.dir in t.view, which must exist. command: "" for the user's login
-// shell. "" on success, else why not.
-terminal_open :: proc(t: ^Terminal, scale: f64, command := "") -> string {
+// A new shell's place: a pane with its own view (libghostty's layer in it), not started.
+pane_new :: proc(t: ^Terminal) -> ^Term_Pane {
+	p := new(Term_Pane)
+	p.term = t
+	t.opened += 1
+	p.number = t.opened
+	p.view = terminal_view_new(p)
+	return p
+}
+
+// Starts a shell in t.dir in p.view. command: "" for the user's login shell. "" on
+// success, else why not.
+terminal_open :: proc(t: ^Terminal, p: ^Term_Pane, scale: f64, command := "") -> string {
 	cfg := ghostty_surface_config_new()
-	cfg.userdata = t
+	cfg.userdata = p
 	cfg.platform_tag = G_PLATFORM_MACOS
-	cfg.nsview = t.view
+	cfg.nsview = p.view
 	cfg.scale_factor = scale
 	if len(t.dir) > 0 {
 		cfg.working_directory = strings.clone_to_cstring(t.dir, context.temp_allocator)
@@ -302,46 +363,155 @@ terminal_open :: proc(t: ^Terminal, scale: f64, command := "") -> string {
 	if len(command) > 0 {
 		cfg.command = strings.clone_to_cstring(command, context.temp_allocator)
 	}
-	t.surface = ghostty_surface_new(t.app, &cfg)
-	if t.surface == nil {
+	p.surface = ghostty_surface_new(t.app, &cfg)
+	if p.surface == nil {
 		return "the shell did not start (ghostty_surface_new)"
 	}
-	sync.atomic_store(&t.closed, false)
+	sync.atomic_store(&p.closed, false)
 	// A new surface starts visible and focused in libghostty; say what is true.
-	t.visible, t.focused = false, false
-	ghostty_surface_set_occlusion(t.surface, false)
-	ghostty_surface_set_focus(t.surface, false)
-	t.last_px, t.last_scale = {}, 0
-	t.forwarded = {}
-	t.buttons = {}
+	p.visible, p.focused = false, false
+	ghostty_surface_set_occlusion(p.surface, false)
+	ghostty_surface_set_focus(p.surface, false)
+	p.last_px, p.last_scale = {}, 0
+	p.forwarded = {}
+	p.buttons = {}
 	return ""
 }
 
-// Ends the shell and drops its view: libghostty's layer in it keeps a pointer to the
-// freed renderer, so a new shell gets a new view (as zmux makes a view per surface).
+// Ends the shell and drops its view and the pane: libghostty's layer in the view keeps a
+// pointer to the freed renderer, so a new shell gets a new view (as zmux makes a view
+// per surface).
+pane_free :: proc(p: ^Term_Pane) {
+	if p.confirm.state != nil {
+		if p.surface != nil {
+			ghostty_surface_complete_clipboard_request(p.surface, "", p.confirm.state, true)
+		}
+		delete(p.confirm.text, runtime.heap_allocator())
+		p.confirm = {}
+	}
+	if p.surface != nil {
+		ghostty_surface_free(p.surface)
+		p.surface = nil
+	}
+	if p.view != nil {
+		msgSend(nil, p.view, "removeFromSuperview")
+		p.view->release()
+		p.view = nil
+	}
+	delete(p.title, runtime.heap_allocator())
+	t := p.term
+	if t.hover_pane == p {
+		t.hover_pane = nil
+		if t.hover == .Terminal {
+			t.hover = .None
+		}
+	}
+	if t.mouse_pane == p {
+		t.mouse_pane = nil
+	}
+	free(p)
+}
+
+// The shell that gets the keys: the focused group's active tab; nil when there is none.
+terminal_active :: proc(t: ^Terminal) -> ^Term_Pane {
+	if t.focus < 0 || t.focus >= t.ngroups {
+		return nil
+	}
+	g := &t.groups[t.focus]
+	if g.active < 0 || g.active >= len(g.tabs) {
+		return nil
+	}
+	return g.tabs[g.active]
+}
+
+// How many shells the panel has.
+terminal_count :: proc(t: ^Terminal) -> int {
+	n := 0
+	for g in t.groups[:t.ngroups] {
+		n += len(g.tabs)
+	}
+	return n
+}
+
+// Whether one of the panel's shells still runs (closing it would end the shell).
+terminal_running :: proc(t: ^Terminal) -> bool {
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			if p.surface != nil && !ghostty_surface_process_exited(p.surface) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Adds pane `p` as the active tab of group `gi` (a new group when gi == ngroups).
+terminal_add_pane :: proc(t: ^Terminal, gi: int, p: ^Term_Pane) {
+	if gi >= t.ngroups {
+		t.ngroups = gi + 1
+	}
+	g := &t.groups[gi]
+	append(&g.tabs, p)
+	g.active = len(g.tabs) - 1
+	t.focus = gi
+	t.bars_dirty = true
+}
+
+// Takes pane `p` out of its group and frees it. A group without tabs goes; the other
+// group then takes its place. The next tab (else the previous) becomes active.
+terminal_remove_pane :: proc(t: ^Terminal, p: ^Term_Pane) {
+	for gi in 0 ..< t.ngroups {
+		g := &t.groups[gi]
+		for q, k in g.tabs {
+			if q != p {
+				continue
+			}
+			ordered_remove(&g.tabs, k)
+			pane_free(p)
+			if len(g.tabs) > 0 {
+				if g.active > k || g.active >= len(g.tabs) {
+					g.active = max(g.active - 1, 0)
+				}
+			} else {
+				delete(g.tabs)
+				bar := g.bar
+				for j in gi ..< t.ngroups - 1 {
+					t.groups[j] = t.groups[j + 1]
+				}
+				t.groups[t.ngroups - 1] = {}
+				t.ngroups -= 1
+				if bar != nil {
+					msgSend(nil, bar, "removeFromSuperview")
+					bar->release()
+				}
+				if t.focus >= gi {
+					t.focus = max(t.focus - 1, 0)
+				}
+			}
+			t.focus = clamp(t.focus, 0, max(t.ngroups - 1, 0))
+			t.bars_dirty = true
+			return
+		}
+	}
+}
+
+// Ends every shell of the panel and drops their views and tab bars.
 terminal_free :: proc(t: ^Terminal) {
-	if t.confirm.state != nil {
-		delete(t.confirm.text, runtime.heap_allocator())
-		t.confirm = {}
+	// Every group has a tab (an empty one goes), so this ends.
+	for t.ngroups > 0 {
+		g := &t.groups[t.ngroups - 1]
+		terminal_remove_pane(t, g.tabs[len(g.tabs) - 1])
 	}
-	if t.surface != nil {
-		ghostty_surface_free(t.surface)
-		t.surface = nil
-	}
-	if t.view != nil {
-		msgSend(nil, t.view, "removeFromSuperview")
-		t.view->release()
-		t.view = nil
-	}
-	t.forwarded = {}
-	t.buttons = {}
-	t.hover = .None
-	t.visible, t.focused = false, false
-	sync.atomic_store(&t.closed, false)
+	t.hover, t.hover_pane, t.mouse_pane = .None, nil, nil
 }
 
 terminal_destroy :: proc(t: ^Terminal) {
 	terminal_free(t)
+	if t.split_line != nil {
+		msgSend(nil, t.split_line, "removeFromSuperview")
+		t.split_line->release()
+		t.split_line = nil
+	}
 	if t.app != nil {
 		ghostty_app_free(t.app)
 		t.app = nil
@@ -354,82 +524,85 @@ terminal_destroy :: proc(t: ^Terminal) {
 
 // Sends the view's size in device pixels and the scale, when they changed and the
 // surface is visible (zmux: TerminalView.flushGeometry).
-terminal_sync_geometry :: proc(t: ^Terminal) {
-	if !t.visible || t.surface == nil || t.view == nil {
+terminal_sync_geometry :: proc(p: ^Term_Pane) {
+	if !p.visible || p.surface == nil || p.view == nil {
 		return
 	}
-	window := intrinsics.objc_send(^NS.Window, t.view, "window")
+	window := intrinsics.objc_send(^NS.Window, p.view, "window")
 	if window == nil {
 		return
 	}
 	scale := f64(window->backingScaleFactor())
-	size := intrinsics.objc_send(NS.Size, t.view, "convertSizeToBacking:", t.view->bounds().size)
-	terminal_set_size(t, int(size.width), int(size.height), scale)
+	size := intrinsics.objc_send(NS.Size, p.view, "convertSizeToBacking:", p.view->bounds().size)
+	terminal_set_size(p, int(size.width), int(size.height), scale)
 }
 
-terminal_set_size :: proc(t: ^Terminal, w, h: int, scale: f64) {
+terminal_set_size :: proc(p: ^Term_Pane, w, h: int, scale: f64) {
 	px := [2]int{w, h}
-	if t.surface == nil || px.x < 1 || px.y < 1 || (px == t.last_px && scale == t.last_scale) {
+	if p.surface == nil || px.x < 1 || px.y < 1 || (px == p.last_px && scale == p.last_scale) {
 		return
 	}
-	t.last_px, t.last_scale = px, scale
-	if t.view != nil {
-		if layer := t.view->layer(); layer != nil {
+	p.last_px, p.last_scale = px, scale
+	if p.view != nil {
+		if layer := p.view->layer(); layer != nil {
 			intrinsics.objc_send(nil, layer, "setContentsScale:", NS.Float(scale))
 		}
 	}
-	ghostty_surface_set_content_scale(t.surface, scale, scale)
-	ghostty_surface_set_size(t.surface, u32(px.x), u32(px.y))
+	ghostty_surface_set_content_scale(p.surface, scale, scale)
+	ghostty_surface_set_size(p.surface, u32(px.x), u32(px.y))
 }
 
 // Hidden keeps the surface, the PTY, and the shell; libghostty only stops drawing
 // (ghostty_surface_set_occlusion takes "visible").
-terminal_set_visible :: proc(t: ^Terminal, visible: bool) {
-	if t.surface == nil || t.visible == visible {
+terminal_set_visible :: proc(p: ^Term_Pane, visible: bool) {
+	if p.surface == nil || p.visible == visible {
 		return
 	}
-	t.visible = visible
-	ghostty_surface_set_occlusion(t.surface, visible)
+	p.visible = visible
+	ghostty_surface_set_occlusion(p.surface, visible)
 	if visible {
-		terminal_sync_geometry(t)
+		terminal_sync_geometry(p)
 	} else {
-		terminal_set_focused(t, false)
+		terminal_set_focused(p, false)
 	}
 }
 
-terminal_set_focused :: proc(t: ^Terminal, focused: bool) {
-	if t.surface == nil || t.focused == focused {
+terminal_set_focused :: proc(p: ^Term_Pane, focused: bool) {
+	if p.surface == nil || p.focused == focused {
 		return
 	}
-	t.focused = focused
-	ghostty_surface_set_focus(t.surface, focused)
+	p.focused = focused
+	ghostty_surface_set_focus(p.surface, focused)
 }
 
-// ---------------------------------------------------------------- the view
+// ---------------------------------------------------------------- the views
 
 // An NSView subclass with only: a flipped coordinate system (libghostty takes mouse
 // points from the top left, as zmux), and the new size sent from setFrameSize:, so the
 // grid follows a live window resize (AppKit runs its own loop then, not zdit's).
 @(private = "file")
-terminal_view_new :: proc(t: ^Terminal) -> ^NS.View {
+terminal_view_new :: proc(p: ^Term_Pane) -> ^NS.View {
+	// Tests make views from several threads: the class is registered once.
+	sync.mutex_lock(&view_class_mutex)
+	defer sync.mutex_unlock(&view_class_mutex)
 	cls := NS.objc_lookUpClass("ZditTerminalView")
 	if cls == nil {
 		cls = NS.objc_allocateClassPair(NS.objc_lookUpClass("NSView"), "ZditTerminalView", 0)
-		NS.class_addIvar(cls, "zdit_terminal", size_of(rawptr), 3, "^v")
+		NS.class_addIvar(cls, "zdit_pane", size_of(rawptr), 3, "^v")
 		set_frame_size :: proc "c" (self: NS.id, cmd: NS.SEL, size: NS.Size) {
 			super := cast(proc "c" (_: NS.id, _: NS.SEL, _: NS.Size))NS.class_getMethodImplementation(NS.objc_lookUpClass("NSView"), cmd)
 			super(self, cmd, size)
 			context = runtime.default_context()
-			if t := terminal_of(self); t != nil {
-				terminal_sync_geometry(t)
+			if p := pane_of(self); p != nil {
+				terminal_sync_geometry(p)
 			}
 		}
 		backing_changed :: proc "c" (self: NS.id, cmd: NS.SEL) {
 			super := cast(proc "c" (_: NS.id, _: NS.SEL))NS.class_getMethodImplementation(NS.objc_lookUpClass("NSView"), cmd)
 			super(self, cmd)
 			context = runtime.default_context()
-			if t := terminal_of(self); t != nil {
-				terminal_sync_geometry(t)
+			if p := pane_of(self); p != nil {
+				terminal_sync_geometry(p)
 			}
 		}
 		is_flipped :: proc "c" (self: NS.id, cmd: NS.SEL) -> NS.BOOL {
@@ -441,15 +614,123 @@ terminal_view_new :: proc(t: ^Terminal) -> ^NS.View {
 		NS.objc_registerClassPair(cls)
 	}
 	v := intrinsics.objc_send(^NS.View, (^NS.Object)(NS.class_createInstance(cls, 0)), "initWithFrame:", NS.Rect{{0, 0}, {100, 100}})
-	NS.object_setInstanceVariable(v, "zdit_terminal", t)
+	NS.object_setInstanceVariable(v, "zdit_pane", p)
 	return v
 }
 
 @(private = "file")
-terminal_of :: proc "contextless" (view: NS.id) -> ^Terminal {
+view_class_mutex: sync.Mutex
+
+@(private = "file")
+pane_of :: proc "contextless" (view: NS.id) -> ^Term_Pane {
 	p: rawptr
-	NS.object_getInstanceVariable(view, "zdit_terminal", &p)
-	return (^Terminal)(p)
+	NS.object_getInstanceVariable(view, "zdit_pane", &p)
+	return (^Term_Pane)(p)
+}
+
+// A group's tab bar: a flipped view that draws the group's tabs (term_tabs_draw) when
+// AppKit asks. Clicks are zdit's (terminal_mouse_event).
+@(private = "file")
+tab_bar_new :: proc(t: ^Terminal) -> ^NS.View {
+	sync.mutex_lock(&view_class_mutex)
+	defer sync.mutex_unlock(&view_class_mutex)
+	cls := NS.objc_lookUpClass("ZditTermTabBar")
+	if cls == nil {
+		cls = NS.objc_allocateClassPair(NS.objc_lookUpClass("NSView"), "ZditTermTabBar", 0)
+		NS.class_addIvar(cls, "zdit_term", size_of(rawptr), 3, "^v")
+		draw :: proc "c" (self: NS.id, cmd: NS.SEL, dirty: NS.Rect) {
+			context = runtime.default_context()
+			p: rawptr
+			NS.object_getInstanceVariable(self, "zdit_term", &p)
+			if t := (^Terminal)(p); t != nil {
+				for g, gi in t.groups[:t.ngroups] {
+					if g.bar == (^NS.View)(self) {
+						term_tabs_draw(t, gi, f64(msgSend(NS.Rect, (^NS.View)(self), "bounds").size.width))
+					}
+				}
+			}
+		}
+		is_flipped :: proc "c" (self: NS.id, cmd: NS.SEL) -> NS.BOOL {
+			return true
+		}
+		NS.class_addMethod(cls, NS.sel_registerName("drawRect:"), cast(NS.IMP)draw, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}")
+		NS.class_addMethod(cls, NS.sel_registerName("isFlipped"), cast(NS.IMP)is_flipped, "B@:")
+		NS.objc_registerClassPair(cls)
+	}
+	v := intrinsics.objc_send(^NS.View, (^NS.Object)(NS.class_createInstance(cls, 0)), "initWithFrame:", NS.Rect{{0, 0}, {100, TERM_TABBAR_H}})
+	NS.object_setInstanceVariable(v, "zdit_term", t)
+	return v
+}
+
+// The width of each of `n` tabs in a bar `w` points wide.
+term_tab_width :: proc(w: f64, n: int) -> f64 {
+	if n <= 0 {
+		return 0
+	}
+	return clamp(w / f64(n), min(TERM_TAB_MIN, w / f64(n)), TERM_TAB_MAX)
+}
+
+// The tab under x (points from the bar's left edge), or -1.
+term_tab_at :: proc(w: f64, n: int, x: f64) -> int {
+	tw := term_tab_width(w, n)
+	if tw <= 0 || x < 0 {
+		return -1
+	}
+	i := int(x / tw)
+	return i if i < n else -1
+}
+
+// A tab's name: the shell's title, else "Terminal N".
+term_tab_name :: proc(p: ^Term_Pane) -> string {
+	return p.title if len(p.title) > 0 else fmt.tprintf("Terminal %d", p.number)
+}
+
+C_TERM_TAB_TEXT :: Color{150, 156, 168, 255}
+
+@(objc_class = "NSMutableParagraphStyle")
+NSMutableParagraphStyle :: struct {
+	using _: NS.Object,
+}
+
+// Draws group gi's tabs into the current graphics context (its bar's drawRect:): each
+// tab's name, the active one on the code background with a line under it (the accent
+// while the group has the keyboard), lines between tabs.
+@(private = "file")
+term_tabs_draw :: proc(t: ^Terminal, gi: int, w: f64) {
+	ns_color :: proc(c: Color) -> ^NS.Color {
+		return NS.Color.colorWithSRGBRed(NS.Float(c.r) / 255, NS.Float(c.g) / 255, NS.Float(c.b) / 255, 1)
+	}
+	fill :: proc(c: Color, r: NS.Rect) {
+		msgSend(nil, ns_color(c), "setFill")
+		msgSend(nil, msgSend(^NS.Object, NSBezierPath, "bezierPathWithRect:", r), "fill")
+	}
+	g := &t.groups[gi]
+	fill(C_PANEL, {{0, 0}, {NS.Float(w), TERM_TABBAR_H}})
+	fill(C_BORDER, {{0, TERM_TABBAR_H - 1}, {NS.Float(w), 1}})
+	n := len(g.tabs)
+	tw := term_tab_width(w, n)
+	font := msgSend(^NS.Object, NSFont, "systemFontOfSize:", NS.Float(11))
+	for p, i in g.tabs {
+		x := f64(i) * tw
+		active := i == g.active
+		if active {
+			fill(C_BG, {{NS.Float(x), 0}, {NS.Float(tw), TERM_TABBAR_H}})
+			focused := t.keys && gi == t.focus
+			fill(C_ACCENT if focused else C_DIM, {{NS.Float(x), TERM_TABBAR_H - 2}, {NS.Float(tw), 2}})
+		}
+		if i > 0 {
+			fill(C_BORDER, {{NS.Float(x), 4}, {1, TERM_TABBAR_H - 8}})
+		}
+		name := NS.String.alloc()->initWithOdinString(term_tab_name(p))
+		defer name->release()
+		para := msgSend(^NS.Object, msgSend(^NS.Object, NSMutableParagraphStyle, "alloc"), "init")
+		defer msgSend(nil, para, "release")
+		msgSend(nil, para, "setLineBreakMode:", NS.UInteger(4)) // NSLineBreakByTruncatingTail
+		keys := [3]^NS.Object{NS.AT("NSFont"), NS.AT("NSColor"), NS.AT("NSParagraphStyle")}
+		vals := [3]^NS.Object{font, ns_color(C_FG if active else C_TERM_TAB_TEXT), para}
+		all := NS.Dictionary.dictionaryWithObjects(raw_data(vals[:]), raw_data(keys[:]), 3)
+		msgSend(nil, name, "drawInRect:withAttributes:", NS.Rect{{NS.Float(x + 10), 5}, {NS.Float(max(tw - 20, 1)), TERM_TABBAR_H - 8}}, all)
+	}
 }
 
 // Pointer moves over the terminal and the divider (the navigator's own tracking area
@@ -498,23 +779,95 @@ terminal_height :: proc(split, h: f64) -> f64 {
 	return clamp(split * h, TERM_MIN, most)
 }
 
-// Frames the navigator, the divider, and the terminal in the content view (points, y up).
+// Where the panel's parts go in a content area w x h points (y up), for `ngroups`
+// groups, with tab bars or not.
+Term_Frames :: struct {
+	nav:     NS.Rect,
+	divider: NS.Rect,
+	split:   NS.Rect, // the line between two groups (zero with one)
+	bars:    [TERM_GROUPS_MAX]NS.Rect, // each group's tab bar (zero height without bars)
+	panes:   [TERM_GROUPS_MAX]NS.Rect, // each group's shown shell
+}
+
+term_frames :: proc(w, h, split: f64, ngroups: int, bars: bool) -> (f: Term_Frames) {
+	th := terminal_height(split, h)
+	f.nav = rect(0, th + TERM_DIVIDER, w, max(h - th - TERM_DIVIDER, 1))
+	f.divider = rect(0, th, w, TERM_DIVIDER)
+	n := clamp(ngroups, 1, TERM_GROUPS_MAX)
+	bar_h := TERM_TABBAR_H if bars else 0
+	line := TERM_SPLIT_LINE if n > 1 else 0
+	gw := max((w - line) / f64(n), 1)
+	for i in 0 ..< n {
+		x := f64(i) * (gw + line)
+		f.bars[i] = rect(x, th - bar_h, gw, bar_h)
+		f.panes[i] = rect(x, 0, gw, max(th - bar_h, 1))
+	}
+	if n > 1 {
+		f.split = rect(gw, 0, line, th)
+	}
+	return
+}
+
+@(private = "file")
+rect :: proc(x, y, w, h: f64) -> NS.Rect {
+	return {{NS.Float(x), NS.Float(y)}, {NS.Float(w), NS.Float(h)}}
+}
+
+// Frames the navigator, the divider, the groups' tab bars and shown shells, and the line
+// between the groups in the content view (points, y up). The other tabs' views are
+// hidden, and so is everything of the panel while it is hidden. Called on each change
+// and by the container during a live resize.
 panes_layout :: proc(st: ^State) {
 	t := &st.term
-	content := st.window->contentView()
+	shown := t.shown && t.ngroups > 0
+	// Which shells libghostty draws: the shown one of each group (also without a window).
+	for g in t.groups[:t.ngroups] {
+		for p, k in g.tabs {
+			terminal_set_visible(p, shown && k == g.active)
+		}
+	}
+	content := st.window->contentView() if st.window != nil else nil
 	if content == nil || st.view == nil {
 		return
 	}
 	b := content->bounds()
 	w, h := f64(b.size.width), f64(b.size.height)
-	if !t.shown || t.view == nil {
+	bars := terminal_count(t) > 1
+	f := term_frames(w, h, t.split, t.ngroups, bars)
+	if !shown {
 		set_frame(st.view, 0, 0, w, h)
-		return
+	} else {
+		msgSend(nil, st.view, "setFrame:", f.nav)
+		msgSend(nil, t.divider, "setFrame:", f.divider)
 	}
-	th := terminal_height(t.split, h)
-	set_frame(t.view, 0, 0, w, th)
-	set_frame(t.divider, 0, th, w, TERM_DIVIDER)
-	set_frame(st.view, 0, th + TERM_DIVIDER, w, max(h - th - TERM_DIVIDER, 1))
+	if t.divider != nil {
+		msgSend(nil, t.divider, "setHidden:", NS.BOOL(!shown))
+	}
+	if t.split_line != nil {
+		msgSend(nil, t.split_line, "setHidden:", NS.BOOL(!shown || t.ngroups < 2))
+		if shown && t.ngroups > 1 {
+			msgSend(nil, t.split_line, "setFrame:", f.split)
+		}
+	}
+	for &g, gi in t.groups[:t.ngroups] {
+		if g.bar != nil {
+			msgSend(nil, g.bar, "setHidden:", NS.BOOL(!shown || !bars))
+			if shown && bars {
+				msgSend(nil, g.bar, "setFrame:", f.bars[gi])
+				msgSend(nil, g.bar, "setNeedsDisplay:", NS.BOOL(true))
+			}
+		}
+		for p, k in g.tabs {
+			on := shown && k == g.active
+			if p.view != nil {
+				if on {
+					msgSend(nil, p.view, "setFrame:", f.panes[gi])
+				}
+				msgSend(nil, p.view, "setHidden:", NS.BOOL(!on))
+			}
+		}
+	}
+	t.bars_dirty = false
 }
 
 @(private = "file")
@@ -527,47 +880,53 @@ set_layer_color :: proc(v: ^NS.View, c: Color) {
 	msgSend(nil, v->layer(), "setBackgroundColor:", msgSend(rawptr, color, "CGColor"))
 }
 
-// The divider shows where the keyboard is: the accent while the terminal has it.
+// The divider shows where the keyboard is: the accent while the terminal has it. The tab
+// bars mark the focused group's tab the same way.
 @(private = "file")
 divider_sync :: proc(st: ^State) {
 	t := &st.term
 	if t.divider != nil {
 		set_layer_color(t.divider, C_ACCENT if t.keys else C_BORDER)
 	}
+	for g in t.groups[:t.ngroups] {
+		if g.bar != nil {
+			msgSend(nil, g.bar, "setNeedsDisplay:", NS.BOOL(true))
+		}
+	}
 }
 
 // ---------------------------------------------------------------- the panel
 
-// Shows or hides the panel. Showing starts libghostty and the shell when there is none
-// and gives the terminal the keyboard; hiding gives it to the navigator and keeps the
-// shell.
-terminal_show :: proc(st: ^State, shown: bool) {
+// Hides every view of the panel and stops drawing its shells, keeping them and its state
+// (shown, groups, tabs): another project of the window is shown (sessions.odin).
+terminal_park :: proc(t: ^Terminal) {
+	for v in ([]^NS.View{t.divider, t.split_line}) {
+		if v != nil {
+			msgSend(nil, v, "setHidden:", NS.BOOL(true))
+		}
+	}
+	for g in t.groups[:t.ngroups] {
+		if g.bar != nil {
+			msgSend(nil, g.bar, "setHidden:", NS.BOOL(true))
+		}
+		for p in g.tabs {
+			terminal_set_visible(p, false)
+			if p.view != nil {
+				msgSend(nil, p.view, "setHidden:", NS.BOOL(true))
+			}
+		}
+	}
+}
+
+// Makes the panel's views that do not belong to a shell: the divider and the line
+// between groups. False when libghostty did not start (the message says why).
+@(private = "file")
+terminal_prepare :: proc(st: ^State) -> bool {
 	t := &st.term
-	st.dirty = true
-	if !shown {
-		if !t.shown {
-			return
-		}
-		t.shown = false
-		t.drag = false
-		t.hover = .None
-		terminal_release_buttons(t)
-		if t.view != nil {
-			msgSend(nil, t.view, "setHidden:", NS.BOOL(true))
-		}
-		msgSend(nil, t.divider, "setHidden:", NS.BOOL(true))
-		terminal_set_visible(t, false)
-		terminal_keys(st, false)
-		panes_layout(st)
-		return
-	}
-	if t.surface != nil && ghostty_surface_process_exited(t.surface) {
-		terminal_free(t) // a shell that ended while the panel was hidden
-	}
 	if t.app == nil {
 		if why := terminal_start(t); len(why) > 0 {
 			nav.set_message(&st.app, "terminal: %s", why)
-			return
+			return false
 		}
 	}
 	content := st.window->contentView()
@@ -577,27 +936,133 @@ terminal_show :: proc(st: ^State, shown: bool) {
 		content->addSubview(t.divider)
 		track_mouse(t.divider)
 	}
-	if t.view == nil {
-		t.view = terminal_view_new(t)
-		content->addSubview(t.view)
-		track_mouse(t.view)
+	if t.split_line == nil {
+		t.split_line = NS.View.alloc()->initWithFrame({})
+		t.split_line->setWantsLayer(true)
+		set_layer_color(t.split_line, C_BORDER)
+		msgSend(nil, t.split_line, "setHidden:", NS.BOOL(true))
+		content->addSubview(t.split_line)
 	}
 	if t.split <= 0 {
 		t.split = TERM_SPLIT
 	}
-	t.shown = true
-	msgSend(nil, t.view, "setHidden:", NS.BOOL(false))
-	msgSend(nil, t.divider, "setHidden:", NS.BOOL(false))
-	panes_layout(st)
-	if t.surface == nil {
-		if why := terminal_open(t, f64(st.window->backingScaleFactor())); len(why) > 0 {
+	return true
+}
+
+// Starts a shell in a new tab of group gi (a new group when gi == ngroups) and shows it.
+// "" on success, else why not (nothing changed then).
+@(private = "file")
+terminal_add_shell :: proc(st: ^State, gi: int) -> string {
+	t := &st.term
+	content := st.window->contentView()
+	p := pane_new(t)
+	content->addSubview(p.view)
+	track_mouse(p.view)
+	msgSend(nil, p.view, "setHidden:", NS.BOOL(true))
+	scale := f64(st.window->backingScaleFactor()) if st.window != nil else 2
+	if why := terminal_open(t, p, scale); len(why) > 0 {
+		t.opened -= 1
+		pane_free(p)
+		return why
+	}
+	if t.groups[gi].bar == nil {
+		t.groups[gi].bar = tab_bar_new(t)
+		content->addSubview(t.groups[gi].bar)
+		track_mouse(t.groups[gi].bar)
+	}
+	terminal_add_pane(t, gi, p)
+	return ""
+}
+
+// Shows or hides the panel. Showing starts libghostty and the first shell when there is
+// none and gives the terminal the keyboard; hiding gives it to the navigator and keeps
+// the shells.
+terminal_show :: proc(st: ^State, shown: bool) {
+	t := &st.term
+	st.dirty = true
+	if !shown {
+		if !t.shown {
+			return
+		}
+		t.shown = false
+		t.drag = false
+		t.hover, t.hover_pane = .None, nil
+		terminal_release_all(t)
+		terminal_keys(st, false)
+		panes_layout(st)
+		return
+	}
+	terminal_reap(t) // shells that ended while the panel was hidden
+	if !terminal_prepare(st) {
+		return
+	}
+	if t.ngroups == 0 {
+		if why := terminal_add_shell(st, 0); len(why) > 0 {
 			nav.set_message(&st.app, "terminal: %s", why)
-			terminal_show(st, false)
 			return
 		}
 	}
-	terminal_set_visible(t, true)
+	t.shown = true
+	panes_layout(st)
 	terminal_keys(st, true)
+}
+
+// Cmd-N: a new shell in a new tab of the focused group. Cmd-D: a new shell in a group of
+// its own at the right (two groups at most; the window must have room for both). Only
+// with the panel shown; the new shell gets the keyboard.
+terminal_new_tab :: proc(st: ^State, split: bool) {
+	t := &st.term
+	st.dirty = true
+	if !t.shown || t.ngroups == 0 {
+		nav.set_message(&st.app, "%s: Cmd-J shows the terminal first", "split" if split else "new terminal tab")
+		return
+	}
+	gi := t.focus
+	if split {
+		w := max(f64) // no window (tests): room enough
+		if st.window != nil {
+			w = f64(st.window->contentView()->bounds().size.width)
+		}
+		if why := terminal_split_refused(t.ngroups, w); len(why) > 0 {
+			nav.set_message(&st.app, "%s", why)
+			return
+		}
+		gi = t.ngroups
+	}
+	if why := terminal_add_shell(st, gi); len(why) > 0 {
+		nav.set_message(&st.app, "terminal: %s", why)
+		return
+	}
+	panes_layout(st)
+	terminal_keys(st, true)
+	terminal_sync_focus(st)
+}
+
+// Why Cmd-D cannot split a panel of `ngroups` groups in a window `w` points wide; ""
+// when it can.
+terminal_split_refused :: proc(ngroups: int, w: f64) -> string {
+	if ngroups >= TERM_GROUPS_MAX {
+		return "the terminal is split in two already: Cmd-N adds a tab"
+	}
+	if w < 2 * TERM_GROUP_MIN + TERM_SPLIT_LINE {
+		return "the window is too narrow to split the terminal"
+	}
+	return ""
+}
+
+// Shows tab k of group gi and gives that group the keyboard (a click on the tab).
+terminal_select :: proc(st: ^State, gi, k: int) {
+	t := &st.term
+	if gi < 0 || gi >= t.ngroups || k < 0 || k >= len(t.groups[gi].tabs) {
+		return
+	}
+	t.groups[gi].active = k
+	t.focus = gi
+	panes_layout(st)
+	terminal_keys(st, true)
+	terminal_sync_focus(st)
+	divider_sync(st)
+	st.dirty = true
 }
 
 // Cmd-J: shows the panel (and gives the terminal the keyboard), or hides it.
@@ -613,7 +1078,8 @@ terminal_toggle :: proc(st: ^State) {
 // closes the navigator's open list, input, or Cmd-/ list, as Esc does.
 terminal_keys :: proc(st: ^State, want: bool) {
 	t := &st.term
-	keys := want && t.shown && t.surface != nil
+	active := terminal_active(t)
+	keys := want && t.shown && active != nil && active.surface != nil
 	if keys && !t.keys {
 		nav.prefix_clear(&st.app) // a count, g, Space, ... waits no more
 		for _ in 0 ..< 4 {
@@ -631,8 +1097,9 @@ terminal_keys :: proc(st: ^State, want: bool) {
 }
 
 // libghostty's focus follows the app, the key window, and who has the keyboard (zmux:
-// keep first responder, the selected pane, Ghostty focus, and occlusion in step).
-// Self-tests do not take focus from the user, so they skip the window check.
+// keep first responder, the selected pane, Ghostty focus, and occlusion in step): only
+// the focused group's shown shell is focused. Self-tests do not take focus from the
+// user, so they skip the window check.
 terminal_sync_focus :: proc(st: ^State) {
 	t := &st.term
 	if t.app == nil {
@@ -643,13 +1110,42 @@ terminal_sync_focus :: proc(st: ^State) {
 		t.app_focused = active
 		ghostty_app_set_focus(t.app, active)
 	}
-	key := bool(msgSend(NS.BOOL, st.window, "isKeyWindow"))
+	key := st.window != nil && bool(msgSend(NS.BOOL, st.window, "isKeyWindow"))
 	window_ok := (active && key) || st.unfocused
-	terminal_set_focused(t, t.keys && t.shown && window_ok)
+	focused := terminal_active(t)
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			terminal_set_focused(p, p == focused && t.keys && t.shown && window_ok)
+		}
+	}
 }
 
-// Runs once per pass of the main loop: ticks libghostty when it asked, frees a shell that
-// exited, and keeps focus in step.
+// Frees the shells that exited (or that libghostty asked to close and that no longer
+// run). Returns how many went.
+terminal_reap :: proc(t: ^Terminal) -> int {
+	n := 0
+	for again := true; again; {
+		again = false
+		for g in t.groups[:t.ngroups] {
+			for p in g.tabs {
+				closed := sync.atomic_exchange(&p.closed, false)
+				if p.surface == nil || ((closed || !p.visible) && ghostty_surface_process_exited(p.surface)) {
+					terminal_remove_pane(t, p)
+					n += 1
+					again = true
+					break
+				}
+			}
+			if again {
+				break
+			}
+		}
+	}
+	return n
+}
+
+// Runs once per pass of the main loop: ticks libghostty when it asked, closes the tabs
+// whose shell exited (the panel with the last one), and keeps focus in step.
 terminal_loop :: proc(st: ^State) {
 	t := &st.term
 	if t.app == nil {
@@ -658,20 +1154,38 @@ terminal_loop :: proc(st: ^State) {
 	if sync.atomic_load(&t.wake_pending) {
 		terminal_tick(t)
 	}
-	if sync.atomic_load(&t.closed) {
-		sync.atomic_store(&t.closed, false)
-		if t.surface != nil && !ghostty_surface_process_exited(t.surface) {
-			// A Ghostty key binding asked to close a running shell: hide it instead.
-			terminal_show(st, false)
-		} else {
-			terminal_free(t)
-			terminal_show(st, false)
+	// A shown shell that exited: ghostty asks to close it (closed); a running one it
+	// asks for through a key binding: that hides the panel instead.
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			if sync.atomic_load(&p.closed) && p.surface != nil && !ghostty_surface_process_exited(p.surface) {
+				sync.atomic_store(&p.closed, false)
+				terminal_show(st, false)
+			}
+		}
+	}
+	if gone := terminal_reap(t); gone > 0 {
+		if t.ngroups == 0 {
+			if t.shown {
+				terminal_show(st, false)
+			}
 			nav.set_message(&st.app, "The shell exited. Cmd-J starts a new one.")
+		} else {
+			panes_layout(st)
+			terminal_keys(st, t.keys)
 		}
 		st.dirty = true
 	}
-	if t.confirm.state != nil {
-		terminal_confirm(t)
+	if t.bars_dirty {
+		t.bars_dirty = false
+		divider_sync(st)
+	}
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			if p.confirm.state != nil {
+				terminal_confirm(p)
+			}
+		}
 	}
 	terminal_sync_focus(st)
 }
@@ -686,15 +1200,15 @@ G_CLIPBOARD_REQUEST_OSC_52_READ :: c.int(1)
 
 // Asks the user about the waiting clipboard request (a modal alert), then answers it.
 @(private = "file")
-terminal_confirm :: proc(t: ^Terminal) {
+terminal_confirm :: proc(p: ^Term_Pane) {
 	NS.scoped_autoreleasepool()
 	title, info, yes, no: string
-	if t.confirm.req == G_CLIPBOARD_REQUEST_OSC_52_READ {
+	if p.confirm.req == G_CLIPBOARD_REQUEST_OSC_52_READ {
 		title = "A program in the terminal wants to read the clipboard."
 		info = "Allow it only when you trust the program; it gets the text you copied."
 		yes, no = "Allow", "Deny"
 	} else {
-		text := t.confirm.text
+		text := p.confirm.text
 		if len(text) > 400 {
 			text = fmt.tprintf("%s…", text[:400])
 		}
@@ -716,16 +1230,16 @@ terminal_confirm :: proc(t: ^Terminal) {
 		ns->release()
 	}
 	FIRST_BUTTON :: 1000 // NSAlertFirstButtonReturn
-	terminal_confirm_done(t, msgSend(NS.Integer, alert, "runModal") == FIRST_BUTTON)
+	terminal_confirm_done(p, msgSend(NS.Integer, alert, "runModal") == FIRST_BUTTON)
 }
 
 // Answers the waiting request: the text when allowed, else nothing (as Ghostty's app).
-terminal_confirm_done :: proc(t: ^Terminal, allow: bool) {
-	cf := t.confirm
-	t.confirm = {}
-	if t.surface != nil && cf.state != nil {
+terminal_confirm_done :: proc(p: ^Term_Pane, allow: bool) {
+	cf := p.confirm
+	p.confirm = {}
+	if p.surface != nil && cf.state != nil {
 		text := strings.clone_to_cstring(cf.text if allow else "", context.temp_allocator)
-		ghostty_surface_complete_clipboard_request(t.surface, text, cf.state, true)
+		ghostty_surface_complete_clipboard_request(p.surface, text, cf.state, true)
 	}
 	delete(cf.text, runtime.heap_allocator())
 }
@@ -745,7 +1259,7 @@ Terminal_Route :: enum u8 {
 // Cmd-Option-P only means something in a list.
 terminal_route :: proc(act: nav.Key_Action) -> Terminal_Route {
 	#partial switch act {
-	case .Terminal_Toggle, .Terminal_Focus, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global:
+	case .Terminal_Toggle, .Terminal_Focus, .Terminal_Split, .Terminal_New_Tab, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global:
 		return .App
 	case .Palette_Toggle, .Files_Open, .Symbols, .Project_Symbols, .Project_Types, .Grep_Open, .Changes_Open, .History_Open, .Reveal_Toggle, .Keys_Toggle, .Projects_Open:
 		return .Navigator
@@ -763,7 +1277,9 @@ terminal_key_down :: proc(st: ^State, ev: ^NS.Event) {
 	act := nav.global_action(spec)
 	switch terminal_route(act) {
 	case .Shell:
-		terminal_key(&st.term, ev, .Repeat if ev->isARepeat() else .Press)
+		if p := terminal_active(&st.term); p != nil {
+			terminal_key(p, ev, .Repeat if ev->isARepeat() else .Press)
+		}
 	case .App:
 		run_global(st, act, ev->isARepeat())
 	case .Navigator:
@@ -781,27 +1297,27 @@ terminal_key_down :: proc(st: ^State, ev: ^NS.Event) {
 // zmux: TerminalView.sendKey (press, repeat, and release share it). A release goes to the
 // surface only when its press did, also after the keyboard moved. Main thread only:
 // AppKit reads the keyboard layout there for charactersByApplyingModifiers.
-terminal_key :: proc(t: ^Terminal, ev: ^NS.Event, action: G_Key_Action) {
-	if t.surface == nil {
+terminal_key :: proc(p: ^Term_Pane, ev: ^NS.Event, action: G_Key_Action) {
+	if p.surface == nil {
 		return
 	}
 	code := ev->keyCode()
-	if !forward_track(t, code, action != .Release) {
+	if !forward_track(p, code, action != .Release) {
 		return
 	}
 	mods := g_mods(ev->modifierFlags()) | sided_mods(transmute(NS.UInteger)ev->modifierFlags())
-	translation := ns_flags(ghostty_surface_key_translation_mods(t.surface, mods))
+	translation := ns_flags(ghostty_surface_key_translation_mods(p.surface, mods))
 	unshifted: rune
 	for r in chars_with(ev, {}) {
 		unshifted = r
 		break
 	}
 	text, _ := terminal_text(ev, translation)
-	terminal_send_key(t, action, code, mods, g_mods(translation - {.Control, .Command}), unshifted, text)
+	terminal_send_key(p, action, code, mods, g_mods(translation - {.Control, .Command}), unshifted, text)
 }
 
 // One key to libghostty; text "" for none.
-terminal_send_key :: proc(t: ^Terminal, action: G_Key_Action, code: u16, mods, consumed: G_Mods, unshifted: rune, text: string) {
+terminal_send_key :: proc(p: ^Term_Pane, action: G_Key_Action, code: u16, mods, consumed: G_Mods, unshifted: rune, text: string) {
 	input := G_Key {
 		action              = action,
 		mods                = mods,
@@ -812,7 +1328,7 @@ terminal_send_key :: proc(t: ^Terminal, action: G_Key_Action, code: u16, mods, c
 	if len(text) > 0 {
 		input.text = strings.clone_to_cstring(text, context.temp_allocator)
 	}
-	_ = ghostty_surface_key(t.surface, input)
+	_ = ghostty_surface_key(p.surface, input)
 }
 
 // A held key repeats only in the pane that took its press: after Cmd-W hides the
@@ -829,39 +1345,40 @@ key_owner_take :: proc(t: ^Terminal, code: u16, repeat: bool) -> bool {
 	return t.key_owner[code] == .None || t.key_owner[code] == pane
 }
 
-// A key went up: the release to the surface if its press went there.
+// A key went up: the release to the shell its press went to (any tab or group).
 terminal_key_up :: proc(t: ^Terminal, ev: ^NS.Event) {
 	if code := ev->keyCode(); int(code) < len(t.key_owner) {
 		t.key_owner[code] = .None
 	}
-	terminal_key(t, ev, .Release)
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			terminal_key(p, ev, .Release)
+		}
+	}
 }
 
 // Records a press (true) or checks and clears a release; false: drop the release.
-forward_track :: proc(t: ^Terminal, code: u16, press: bool) -> bool {
-	if int(code) >= len(t.forwarded) {
+forward_track :: proc(p: ^Term_Pane, code: u16, press: bool) -> bool {
+	if int(code) >= len(p.forwarded) {
 		return press
 	}
 	if press {
-		t.forwarded[code] = true
+		p.forwarded[code] = true
 		return true
 	}
-	was := t.forwarded[code]
-	t.forwarded[code] = false
+	was := p.forwarded[code]
+	p.forwarded[code] = false
 	return was
 }
 
 // A modifier key alone (FlagsChanged), as Ghostty's SurfaceView.flagsChanged: a press or
 // release of that key, without text. Goes to the surface while the terminal has the
-// keyboard; a release also when its press went there.
+// keyboard (its shown shell); a release to the shell its press went to.
 terminal_flags :: proc(t: ^Terminal, ev: ^NS.Event, has_keys: bool) {
-	if t.surface == nil {
-		return
-	}
 	code := ev->keyCode()
 	flags := transmute(NS.UInteger)ev->modifierFlags()
 	press, ok := modifier_press(code, flags)
-	if !ok || (!has_keys && press) || !forward_track(t, code, press) {
+	if !ok || (!has_keys && press) {
 		return
 	}
 	input := G_Key {
@@ -869,7 +1386,19 @@ terminal_flags :: proc(t: ^Terminal, ev: ^NS.Event, has_keys: bool) {
 		mods    = g_mods(ev->modifierFlags()) | sided_mods(flags),
 		keycode = u32(code),
 	}
-	_ = ghostty_surface_key(t.surface, input)
+	if press {
+		if p := terminal_active(t); p != nil && p.surface != nil && forward_track(p, code, true) {
+			_ = ghostty_surface_key(p.surface, input)
+		}
+		return
+	}
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			if p.surface != nil && forward_track(p, code, false) {
+				_ = ghostty_surface_key(p.surface, input)
+			}
+		}
+	}
 }
 
 // NX_DEVICE*KEYMASK bits of NSEvent.modifierFlags: which side of a modifier is down.
@@ -972,10 +1501,10 @@ terminal_text :: proc(ev: ^NS.Event, translation: NS.EventModifierFlags) -> (str
 
 // ---------------------------------------------------------------- mouse
 
-// The pointer over the terminal, from libghostty's shape.
+// The pointer over a shell, from libghostty's shape.
 @(private = "file")
-terminal_cursor :: proc(t: ^Terminal) {
-	switch t.mouse_shape {
+terminal_cursor :: proc(p: ^Term_Pane) {
+	switch p.mouse_shape {
 	case G_MOUSE_SHAPE_TEXT:
 		NS.Cursor.IBeamCursor()->set()
 	case G_MOUSE_SHAPE_POINTER:
@@ -993,18 +1522,46 @@ in_frame :: proc(v: ^NS.View, p: NS.Point, pad: f64 = 0) -> bool {
 	return x >= f64(f.origin.x) && x < f64(f.origin.x + f.size.width) && y >= f64(f.origin.y) - pad && y < f64(f.origin.y + f.size.height) + pad
 }
 
-// Mouse events for the terminal and the divider, before the navigator's mouse_event.
-// True: the event was the terminal's (the navigator does not see it). A drag that
-// started in the navigator stays the navigator's.
+// What is under a point of the content view (points, y up): a shown shell (and its
+// group), or a tab bar (its group, and the tab: -1 past the last one).
+Term_Hit :: struct {
+	pane:    ^Term_Pane,
+	group:   int, // the shell's group; -1 when none
+	bar:     int, // the tab bar's group; -1 when none
+	bar_tab: int,
+}
+
+terminal_hit :: proc(t: ^Terminal, p: NS.Point) -> (h: Term_Hit) {
+	h.group, h.bar, h.bar_tab = -1, -1, -1
+	for &g, gi in t.groups[:t.ngroups] {
+		if g.bar != nil && !bool(msgSend(NS.BOOL, g.bar, "isHidden")) && in_frame(g.bar, p) {
+			f := msgSend(NS.Rect, g.bar, "frame")
+			h.bar = gi
+			h.bar_tab = term_tab_at(f64(f.size.width), len(g.tabs), f64(p.x - f.origin.x))
+		}
+		if g.active < len(g.tabs) {
+			a := g.tabs[g.active]
+			if a.view != nil && a.surface != nil && in_frame(a.view, p) {
+				h.pane, h.group = a, gi
+			}
+		}
+	}
+	return
+}
+
+// Mouse events for the terminal, its tab bars, and the divider, before the navigator's
+// mouse_event. True: the event was the terminal's (the navigator does not see it). A
+// drag that started in the navigator stays the navigator's; one that started in a shell
+// stays that shell's.
 terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 	t := &st.term
-	if !t.shown || t.view == nil || ev->window() != st.window || mouse.drag != .None {
+	if !t.shown || t.ngroups == 0 || t.divider == nil || ev->window() != st.window || mouse.drag != .None {
 		return false
 	}
 	content := st.window->contentView()
 	p := msgSend(NS.Point, content, "convertPoint:fromView:", ev->locationInWindow(), NS.id(nil))
-	live := t.surface != nil
-	over_term := live && in_frame(t.view, p)
+	hit := terminal_hit(t, p)
+	over_term := hit.pane != nil
 	over_div := in_frame(t.divider, p, TERM_DIVIDER_SLOP)
 	#partial switch ev->type() {
 	case .LeftMouseDown:
@@ -1012,9 +1569,21 @@ terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 			t.drag = true
 			return true
 		}
+		if hit.bar >= 0 {
+			// A tab: shows it. The bar past the tabs: gives that group the keyboard.
+			tab := hit.bar_tab if hit.bar_tab >= 0 else t.groups[hit.bar].active
+			terminal_select(st, hit.bar, tab)
+			return true
+		}
 		if over_term {
+			if hit.group != t.focus {
+				t.focus = hit.group
+				divider_sync(st)
+			}
 			terminal_keys(st, true)
-			terminal_mouse_button(t, ev, .Press, .Left)
+			terminal_mouse_button(hit.pane, ev, .Press, .Left)
+			t.mouse_pane = hit.pane
+			st.dirty = true
 			return true
 		}
 		if t.keys && in_frame(st.view, p) {
@@ -1031,8 +1600,8 @@ terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 			}
 			return true
 		}
-		if live && .Left in t.buttons {
-			terminal_mouse_pos(t, ev)
+		if mp := t.mouse_pane; mp != nil && .Left in mp.buttons {
+			terminal_mouse_pos(mp, ev)
 			return true
 		}
 		return false
@@ -1041,40 +1610,49 @@ terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 			t.drag = false
 			return true
 		}
-		if .Left in t.buttons {
-			terminal_mouse_button(t, ev, .Release, .Left)
+		if mp := t.mouse_pane; mp != nil && .Left in mp.buttons {
+			terminal_mouse_button(mp, ev, .Release, .Left)
 			return true
 		}
 		return false
 	case .RightMouseDown, .OtherMouseDown:
 		if over_term {
-			terminal_mouse_button(t, ev, .Press, mouse_button_of(ev))
+			terminal_mouse_button(hit.pane, ev, .Press, mouse_button_of(ev))
+			t.mouse_pane = hit.pane
 			return true
 		}
 	case .RightMouseUp, .OtherMouseUp:
 		// The release goes where the press went, wherever the pointer is now.
-		if b := mouse_button_of(ev); b in t.buttons {
-			terminal_mouse_button(t, ev, .Release, b)
+		if mp := t.mouse_pane; mp != nil && mouse_button_of(ev) in mp.buttons {
+			terminal_mouse_button(mp, ev, .Release, mouse_button_of(ev))
 			return true
 		}
 	case .RightMouseDragged, .OtherMouseDragged:
-		if live && mouse_button_of(ev) in t.buttons {
-			terminal_mouse_pos(t, ev)
+		if mp := t.mouse_pane; mp != nil && mouse_button_of(ev) in mp.buttons {
+			terminal_mouse_pos(mp, ev)
 			return true
 		}
 	case .MouseMoved, .MouseEntered, .MouseExited:
 		if t.drag {
 			return true
 		}
-		hover := Terminal_Hover.Divider if over_div else .Terminal if over_term else .None
+		hover := Terminal_Hover.None
+		switch {
+		case over_div:
+			hover = .Divider
+		case over_term:
+			hover = .Terminal
+		case hit.bar >= 0:
+			hover = .Tabs
+		}
 		if hover != .None && t.hover == .None {
 			mouse_leave(st)
 		}
-		if t.hover == .Terminal && hover != .Terminal && live {
-			ghostty_surface_mouse_pos(t.surface, -1, -1, g_mods(ev->modifierFlags()))
+		if old := t.hover_pane; t.hover == .Terminal && old != nil && old != hit.pane && old.surface != nil {
+			ghostty_surface_mouse_pos(old.surface, -1, -1, g_mods(ev->modifierFlags()))
 		}
-		was := t.hover
-		t.hover = hover
+		was, was_pane := t.hover, t.hover_pane
+		t.hover, t.hover_pane = hover, hit.pane
 		switch hover {
 		case .Divider:
 			if was != .Divider {
@@ -1083,9 +1661,15 @@ terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 			}
 			return true
 		case .Terminal:
-			terminal_mouse_pos(t, ev)
-			if was != .Terminal {
-				terminal_cursor(t)
+			terminal_mouse_pos(hit.pane, ev)
+			if was != .Terminal || was_pane != hit.pane {
+				terminal_cursor(hit.pane)
+			}
+			return true
+		case .Tabs:
+			if was != .Tabs {
+				NS.Cursor.arrowCursor()->set()
+				mouse.cursor = -1
 			}
 			return true
 		case .None:
@@ -1095,7 +1679,7 @@ terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 		if over_term {
 			mods: c.int = 1 if ev->hasPreciseScrollingDeltas() else 0
 			mods |= momentum(ev->momentumPhase()) << 1
-			ghostty_surface_mouse_scroll(t.surface, f64(ev->scrollingDeltaX()), f64(ev->scrollingDeltaY()), mods)
+			ghostty_surface_mouse_scroll(hit.pane.surface, f64(ev->scrollingDeltaX()), f64(ev->scrollingDeltaY()), mods)
 			return true
 		}
 	}
@@ -1103,33 +1687,46 @@ terminal_mouse_event :: proc(st: ^State, ev: ^NS.Event) -> bool {
 }
 
 @(private = "file")
-terminal_mouse_pos :: proc(t: ^Terminal, ev: ^NS.Event) {
-	p := msgSend(NS.Point, t.view, "convertPoint:fromView:", ev->locationInWindow(), NS.id(nil))
-	ghostty_surface_mouse_pos(t.surface, f64(p.x), f64(p.y), g_mods(ev->modifierFlags()))
+terminal_mouse_pos :: proc(p: ^Term_Pane, ev: ^NS.Event) {
+	if p.surface == nil || p.view == nil {
+		return
+	}
+	pt := msgSend(NS.Point, p.view, "convertPoint:fromView:", ev->locationInWindow(), NS.id(nil))
+	ghostty_surface_mouse_pos(p.surface, f64(pt.x), f64(pt.y), g_mods(ev->modifierFlags()))
 }
 
 @(private = "file")
-terminal_mouse_button :: proc(t: ^Terminal, ev: ^NS.Event, state: G_Mouse_State, button: G_Mouse_Button) {
+terminal_mouse_button :: proc(p: ^Term_Pane, ev: ^NS.Event, state: G_Mouse_State, button: G_Mouse_Button) {
 	if state == .Press {
-		t.buttons += {button}
+		p.buttons += {button}
 	} else {
-		t.buttons -= {button}
+		p.buttons -= {button}
 	}
-	if t.surface == nil {
+	if p.surface == nil {
 		return
 	}
-	terminal_mouse_pos(t, ev)
-	_ = ghostty_surface_mouse_button(t.surface, state, button, g_mods(ev->modifierFlags()))
+	terminal_mouse_pos(p, ev)
+	_ = ghostty_surface_mouse_button(p.surface, state, button, g_mods(ev->modifierFlags()))
 }
 
-// Releases the buttons pressed in the terminal (the panel hides with one held down).
-terminal_release_buttons :: proc(t: ^Terminal) {
-	if t.surface != nil {
-		for b in t.buttons {
-			_ = ghostty_surface_mouse_button(t.surface, .Release, b, 0)
+// Releases the buttons pressed in a shell (the panel hides with one held down).
+terminal_release_buttons :: proc(p: ^Term_Pane) {
+	if p.surface != nil {
+		for b in p.buttons {
+			_ = ghostty_surface_mouse_button(p.surface, .Release, b, 0)
 		}
 	}
-	t.buttons = {}
+	p.buttons = {}
+}
+
+// The same for every shell of the panel.
+terminal_release_all :: proc(t: ^Terminal) {
+	for g in t.groups[:t.ngroups] {
+		for p in g.tabs {
+			terminal_release_buttons(p)
+		}
+	}
+	t.mouse_pane = nil
 }
 
 // NSEventPhase bits to ghostty_input_mouse_momentum_e (zmux: mouseMomentum).

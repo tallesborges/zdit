@@ -55,6 +55,7 @@ G_Mouse_Button :: enum c.int {
 }
 
 // ghostty_action_tag_e values the pane handles.
+G_ACTION_SET_TITLE :: c.int(32)
 G_ACTION_MOUSE_SHAPE :: c.int(36)
 G_ACTION_OPEN_URL :: c.int(55)
 
@@ -103,6 +104,7 @@ G_Action :: struct {
 	tag: c.int,
 	u:   struct #raw_union {
 		mouse_shape: c.int,
+		set_title:   cstring, // ghostty_action_set_title_s
 		open_url:    struct {
 			kind: c.int,
 			url:  [^]u8,
@@ -162,6 +164,7 @@ foreign ghostty {
 	ghostty_surface_config_new :: proc() -> G_Surface_Config ---
 	ghostty_surface_new :: proc(app: G_App, cfg: ^G_Surface_Config) -> G_Surface ---
 	ghostty_surface_free :: proc(s: G_Surface) ---
+	ghostty_surface_userdata :: proc(s: G_Surface) -> rawptr ---
 	ghostty_surface_set_content_scale :: proc(s: G_Surface, x, y: f64) ---
 	ghostty_surface_set_focus :: proc(s: G_Surface, focused: bool) ---
 	ghostty_surface_set_occlusion :: proc(s: G_Surface, visible: bool) ---
