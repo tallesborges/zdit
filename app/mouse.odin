@@ -10,7 +10,8 @@ import nav "../navcore"
 
 Drag :: enum u8 {
 	None,
-	Divider, // resizing the sidebar
+	Divider, // resizing the folder tree
+	Pane_Divider, // resizing the Git sidebar (its left edge)
 	Code, // selecting text
 	Bar, // moving a scroll bar thumb (drag_bar)
 }
@@ -20,6 +21,7 @@ Mouse :: struct {
 	tree_row:      int, // tree row under the pointer plus one; 0 when none
 	on_button:     bool, // over the "ignored" button in the sidebar header
 	on_divider:    bool,
+	on_pane_divider: bool, // over the Git sidebar's left edge
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	on_terminal:   bool, // over the terminal button, right of it
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
@@ -161,6 +163,31 @@ on_divider :: proc(st: ^State, x, y: int) -> bool {
 	return l.side_w > 0 && y < l.text_h && x >= l.side_w - slop && x <= l.side_w + slop / 2
 }
 
+// The Git sidebar's left edge, as the tree's right edge: a little either side of it. Not
+// over the code's scroll bar next to it, nor while a list or the / input has the
+// keyboard over it.
+@(private = "file")
+on_pane_divider :: proc(st: ^State, x, y: int) -> bool {
+	l := &st.layout
+	if l.pane[2] == 0 || y < 0 || y >= l.text_h || panel_open(&st.app) {
+		return false
+	}
+	slop := divider_slop(&st.r.gc)
+	edge := l.pane[0]
+	if x < edge - slop / 2 || x > edge + slop {
+		return false
+	}
+	if x < edge {
+		if kind, _ := bar_at(st, x, y); kind != .None {
+			return false
+		}
+		if y < l.text_y {
+			return false // the tab strip's end
+		}
+	}
+	return true
+}
+
 // The tree row at a point, or -1.
 @(private = "file")
 tree_row_at :: proc(st: ^State, x, y: int) -> int {
@@ -212,6 +239,11 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 	}
 	if bx, by, bw, bh := terminal_button(app, gc, l^); bw > 0 && in_rect(x, y, {bx, by, bw, bh}) {
 		terminal_button_press(st) // as Cmd-J, from any mode
+		return
+	}
+	if on_pane_divider(st, x, y) {
+		mouse.drag = .Pane_Divider
+		st.dirty = true
 		return
 	}
 	if changes_pane_mouse_down(st, x, y, clicks) {
@@ -298,7 +330,7 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 	}
 }
 
-@(private = "file")
+@(private) // package: app tests drive it without a window
 mouse_dragged :: proc(st: ^State, x, y: int) {
 	app := &st.app
 	l := &st.layout
@@ -317,6 +349,14 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 		cols := clamp((x - gc.cell_w / 4) / gc.cell_w, 12, max(12, st.px_w / gc.cell_w - 30))
 		if cols != app.tree_cols {
 			app.tree_cols = cols
+			st.dirty = true
+		}
+	case .Pane_Divider:
+		// The width from the window's right edge to the pointer, as for the tree.
+		tree_cols := l.side_cols if l.side_w > 0 else 0
+		cols := nav.changes_drag_cols(st.px_w / gc.cell_w, tree_cols, (st.px_w - x - gc.cell_w / 4) / gc.cell_w)
+		if cols != app.changes.cols {
+			app.changes.cols = cols
 			st.dirty = true
 		}
 	case .Code:
@@ -405,10 +445,15 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	app := &st.app
 	l := &st.layout
 	gc := &st.r.gc
-	changes_pane_hover(st, x, y, inside && mouse.drag == .None)
+	pane_divider := inside && mouse.drag == .None && on_pane_divider(st, x, y)
+	changes_pane_hover(st, x, y, inside && mouse.drag == .None && !pane_divider)
 	in_panel := inside && panel_open(app) && in_rect(x, y, l.panel)
 	row := tree_row_at(st, x, y) if inside && !in_panel && mouse.drag == .None else -1
 	divider := inside && !in_panel && mouse.drag == .None && on_divider(st, x, y)
+	if pane_divider != mouse.on_pane_divider {
+		mouse.on_pane_divider = pane_divider
+		st.dirty = true
+	}
 	button := false
 	if inside && l.side_w > 0 && y >= 0 && y < gc.line_h {
 		bx, bw := ignored_button(app, gc, l^)
@@ -425,7 +470,7 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	if inside && !in_panel && mouse.drag == .None {
 		bar, _ = bar_at(st, x, y)
 	}
-	if bar != .None {
+	if bar != .None || pane_divider {
 		row = -1
 	}
 	if bar != mouse.on_bar {
@@ -433,7 +478,7 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		st.dirty = true
 	}
 	tpart, ttab := Tab_Part.None, -1
-	if inside && !in_panel && mouse.drag == .None && !divider && y >= 0 && y < l.text_y && x >= l.code_x {
+	if inside && !in_panel && mouse.drag == .None && !divider && !pane_divider && y >= 0 && y < l.text_y && x >= l.code_x {
 		tpart, ttab = tab_part_at(tab_strip(app, gc, l^), x, y)
 	}
 	if tpart != mouse.on_tab_part || ttab + 1 != mouse.on_tab {
@@ -451,7 +496,7 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	}
 	cursor := 0
 	switch {
-	case mouse.drag == .Divider || divider:
+	case mouse.drag == .Divider || divider || mouse.drag == .Pane_Divider || pane_divider:
 		cursor = 2
 	case mouse.drag == .Code:
 		cursor = 1

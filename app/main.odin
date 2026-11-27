@@ -252,8 +252,8 @@ Tree:  j/k or arrows move, Enter opens a file or toggles a folder, l/h expand/co
        as usual, and Esc puts the selection back where f was typed. Names match
        without ASCII case. Leaving the tree ends either one.
 Mouse: click a folder to open or close it, a file or a tab to show it; the wheel or
-       trackpad scrolls the pane under the pointer; drag the tree's right edge to
-       resize it. In the code, click moves the cursor, drag selects (as v), double-click
+       trackpad scrolls the pane under the pointer; drag the tree's right edge or the Git
+       sidebar's left edge to resize it. In the code, click moves the cursor, drag selects (as v), double-click
        selects a word, triple-click a line, Shift-click extends; y or Cmd-C copies.
        The button at the left of the status bar shows or hides the tree (as Cmd-B);
        the >_ button next to it shows or hides the terminal (as Cmd-J; underlined
@@ -279,7 +279,10 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        HEAD), Unstaged (working tree vs index), and Untracked files, grouped by folder,
        with +added -removed lines. Cmd-0 or Ctrl-Shift-G shows it and gives it the
        keyboard (again: hides it); the button at the right of the status bar shows or
-       hides it.
+       hides it. Drag its left edge to resize it: Changes and History share the width,
+       it stays when the sidebar is hidden and shown again (until zdit quits), and it
+       leaves at least 30 cells of code (a narrower window: the sidebar covers the
+       code). Until it is dragged the width follows the window.
        j/k or arrows choose, l/h or Right/Left open and close a folder or file (an
        open file lists its hunks), Enter or a click jumps to the file or hunk in the
        working tree (a removal: the line before it) and the sidebar stays; Ctrl-O goes

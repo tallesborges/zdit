@@ -16,13 +16,20 @@ import "core:strings"
 // without hiding the sidebar. Read-only: nothing here stages or commits.
 
 // Width of the sidebar in cells, and whether it must cover the code instead of taking
-// room from it (a window too narrow for the tree, the sidebar, and some code).
+// room from it (a window too narrow for the tree, the sidebar, and some code). Dragging
+// its left edge (app/mouse.odin) sets Changes.cols for both tabs, kept while zdit runs.
 CHANGES_PANE_MIN :: 18
-CHANGES_PANE_MAX :: 48
+CHANGES_PANE_MAX :: 48 // the automatic width's limit
+CHANGES_PANE_DRAG_MAX :: 160 // the dragged width's limit
 CHANGES_CODE_MIN :: 30 // cells of code kept when the sidebar takes its room
 
-changes_pane_cols :: proc(window_cols, tree_cols: int) -> (cols: int, overlay: bool) {
+// `user_cols`: the width set by dragging the sidebar's left edge (Changes.cols), or 0 for
+// the automatic one. Either way the window must leave CHANGES_CODE_MIN cells of code.
+changes_pane_cols :: proc(window_cols, tree_cols: int, user_cols := 0) -> (cols: int, overlay: bool) {
 	want := clamp(window_cols / 4, 24, CHANGES_PANE_MAX)
+	if user_cols > 0 {
+		want = clamp(user_cols, CHANGES_PANE_MIN, CHANGES_PANE_DRAG_MAX)
+	}
 	room := window_cols - tree_cols - CHANGES_CODE_MIN
 	switch {
 	case room >= want:
@@ -31,6 +38,18 @@ changes_pane_cols :: proc(window_cols, tree_cols: int) -> (cols: int, overlay: b
 		return room, false
 	}
 	return clamp(window_cols - 4, 1, want), true
+}
+
+// The width a drag of the sidebar's left edge asks for (`cols` cells from the window's
+// right edge): at least CHANGES_PANE_MIN, at most what leaves CHANGES_CODE_MIN cells of
+// code next to it. A window too narrow for that (the sidebar covers the code) allows up
+// to 4 cells less than the window.
+changes_drag_cols :: proc(window_cols, tree_cols, cols: int) -> int {
+	room := window_cols - tree_cols - CHANGES_CODE_MIN
+	if room < CHANGES_PANE_MIN {
+		room = window_cols - 4
+	}
+	return clamp(cols, CHANGES_PANE_MIN, clamp(room, CHANGES_PANE_MIN, CHANGES_PANE_DRAG_MAX))
 }
 
 // Cmd-0, Ctrl-Shift-G: shows the Changes tab of the sidebar and gives it the keyboard;

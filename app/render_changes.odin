@@ -27,7 +27,7 @@ layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: i
 	}
 	cw := gc.cell_w
 	tree_cols := l.side_cols if l.side_w > 0 else 0
-	cols, overlay := nav.changes_pane_cols(l.w / cw, tree_cols)
+	cols, overlay := nav.changes_pane_cols(l.w / cw, tree_cols, app.changes.cols)
 	pw := min(cols * cw + cw / 2, l.w)
 	l.pane = {l.w - pw, 0, pw, l.text_h}
 	if !overlay {
@@ -316,7 +316,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	px, pw, ph := l.pane[0], l.pane[2], l.pane[3]
 	bw := pane_edge(gc)
 	push_rect(r, px, 0, pw, ph, C_PANEL)
-	push_rect(r, px, 0, bw, ph, C_BORDER)
+	push_rect(r, px, 0, bw, ph, C_SELECT if mouse.on_pane_divider || mouse.drag == .Pane_Divider else C_BORDER)
 	inner_x := px + bw
 	right := px + pw - cw / 2 // where right-aligned text ends
 	focused := app.mode == .Changes
