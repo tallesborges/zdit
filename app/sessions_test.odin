@@ -77,6 +77,8 @@ ask_log: Ask_Log
 @(test)
 test_session_terminals :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
+	shell_test_lock()
+	defer shell_test_unlock()
 	if len(terminal_resources_dir(exe_dir())) == 0 {
 		fmt.eprintln("test_session_terminals: no build/share/zdit (tools/ghostty.sh), skipped")
 		return

@@ -171,6 +171,7 @@ foreign ghostty {
 	ghostty_surface_set_size :: proc(s: G_Surface, w, h: u32) ---
 	ghostty_surface_size :: proc(s: G_Surface) -> G_Surface_Size ---
 	ghostty_surface_process_exited :: proc(s: G_Surface) -> bool ---
+	ghostty_surface_needs_confirm_quit :: proc(s: G_Surface) -> bool ---
 	ghostty_surface_key_translation_mods :: proc(s: G_Surface, mods: G_Mods) -> G_Mods ---
 	ghostty_surface_key :: proc(s: G_Surface, key: G_Key) -> bool ---
 	ghostty_surface_text :: proc(s: G_Surface, text: cstring, len: uintptr) ---

@@ -53,6 +53,8 @@ alive :: proc(pid_text: string) -> bool {
 @(test)
 test_terminal_tabs :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
+	shell_test_lock()
+	defer shell_test_unlock()
 	if len(terminal_resources_dir(exe_dir())) == 0 {
 		fmt.eprintln("test_terminal_tabs: no build/share/zdit (tools/ghostty.sh), skipped")
 		return

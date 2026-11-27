@@ -18,7 +18,7 @@ test_terminal_route :: proc(t: ^testing.T) {
 	testing.expect_value(t, terminal_route(.None), Terminal_Route.Shell) // plain keys, Ctrl-C, ...
 	testing.expect_value(t, terminal_route(.Copy), Terminal_Route.Shell) // Cmd-C: the shell's selection
 	testing.expect_value(t, terminal_route(.Preview_Toggle), Terminal_Route.Shell)
-	testing.expect_value(t, terminal_route(.Close), Terminal_Route.Hide)
+	testing.expect_value(t, terminal_route(.Close), Terminal_Route.Close_Tab)
 	for act in ([]nav.Key_Action{.Terminal_Toggle, .Terminal_Focus, .Terminal_Split, .Terminal_New_Tab, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global}) {
 		testing.expectf(t, terminal_route(act) == .App, "%v", act)
 	}
@@ -161,6 +161,8 @@ wait_closed :: proc(term: ^Terminal, p: ^Term_Pane, secs: f64) -> bool {
 @(test)
 test_terminal_shell :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
+	shell_test_lock()
+	defer shell_test_unlock()
 	if len(terminal_resources_dir(exe_dir())) == 0 {
 		fmt.eprintln("test_terminal_shell: no build/share/zdit (tools/ghostty.sh), skipped")
 		return

@@ -462,7 +462,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
 	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global, group = .Tabs},
-	{keys = {"Cmd-W"}, does = "close the panel, else the tab", ctx = EVERYWHERE, act = .Close, group = .Tabs},
+	{keys = {"Cmd-W"}, does = "close the panel, else the tab (in the terminal: its shell's tab)", ctx = EVERYWHERE, act = .Close, also = "shell terminal tab", group = .Tabs},
 	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
 	{keys = {"Cmd-Option-N"}, does = "projects: switch, add a recent one, or open one in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace window JetBrains Zed", group = .Tabs},
 	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},

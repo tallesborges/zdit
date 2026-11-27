@@ -494,9 +494,15 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        else "Terminal N"; the shown tab underlined, in the accent color while it has
        the keyboard); a click on a tab shows it, a click on a shell gives it the
        keyboard. Hidden tabs and the hidden panel keep their shells and jobs running.
+       Cmd-W in the terminal closes the shown tab and ends its shell (the next tab of
+       the group is shown; with the last shell the panel closes). It asks first when
+       something may still run there: a command in the foreground, a job in the
+       background or stopped, or a shell zdit cannot match to its tab (two tabs opened
+       within a fraction of a second); Cancel keeps it all. Cmd-J hides without ending
+       anything. Other tabs and projects are not touched.
        In the terminal, keys go to the shown shell of that group (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
-       Cmd-D, Cmd-W (hides the panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
+       Cmd-D, Cmd-W, Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
        Cmd-Shift-[; Cmd-P (the command palette), Cmd-Shift-O, Cmd-T, Cmd-O,
        Cmd-Option-O, Cmd-Shift-F, Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and
        Cmd-/ give the keyboard to the code and open their view there. When a shell
@@ -1022,7 +1028,7 @@ palette_after :: proc(st: ^State) {
 			terminal_keys(st, true)
 		}
 		if act == .Close && app_only {
-			terminal_show(st, false)
+			terminal_close_tab(st) // as Cmd-W in the terminal
 			return
 		}
 	}

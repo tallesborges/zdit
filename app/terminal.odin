@@ -18,8 +18,10 @@ import nav "../navcore"
 // it right: a second group of tabs beside the first (two at most, no other directions).
 // A click on a tab shows it; a click on a shell gives it the keyboard. While there is
 // more than one shell, each group has a tab bar. Shells stay, with their jobs, while the
-// panel is hidden (Cmd-J, Cmd-W); a shell that exits closes its tab, a group without
-// tabs goes, and the panel closes with the last shell (the next Cmd-J starts a new one).
+// panel is hidden (Cmd-J). Cmd-W closes the shown tab (terminal_close_tab; it asks
+// first while something runs there). A shell that exits closes its tab too; a group
+// without tabs goes, and the panel closes with the last shell (the next Cmd-J starts a
+// new one).
 // libghostty owns the PTYs, the emulation, and the drawing (in its own layer in each
 // shell's view); zdit's loop gives it keys, mouse events, focus, and sizes. All shells of
 // a panel share one libghostty app. Nothing of libghostty runs before the first Cmd-J.
@@ -47,6 +49,8 @@ Term_Pane :: struct {
 	surface:     G_Surface, // nil: not started, or freed
 	view:        ^NS.View, // libghostty's view (it makes it layer-hosting)
 	number:      int, // the tab's name when the shell set no title: "Terminal 2"
+	opened_ns:   i64, // when its shell was asked for (terminal_close.odin finds the shell by it)
+	shell_pid:   i32, // its shell's process, once found; 0 before
 	title:       string, // the shell's title (owned, heap allocator), "" until it sets one
 	visible:     bool,
 	focused:     bool,
@@ -363,6 +367,7 @@ terminal_open :: proc(t: ^Terminal, p: ^Term_Pane, scale: f64, command := "") ->
 	if len(command) > 0 {
 		cfg.command = strings.clone_to_cstring(command, context.temp_allocator)
 	}
+	pane_register(p) // before the shell can start: its start time comes after this
 	p.surface = ghostty_surface_new(t.app, &cfg)
 	if p.surface == nil {
 		return "the shell did not start (ghostty_surface_new)"
@@ -399,6 +404,7 @@ pane_free :: proc(p: ^Term_Pane) {
 		p.view = nil
 	}
 	delete(p.title, runtime.heap_allocator())
+	pane_unregister(p)
 	t := p.term
 	if t.hover_pane == p {
 		t.hover_pane = nil
@@ -1050,6 +1056,42 @@ terminal_split_refused :: proc(ngroups: int, w: f64) -> string {
 	return ""
 }
 
+// Cmd-W in the terminal: closes the shown tab of the focused group, as an `exit` there
+// would. When its shell runs something (pane_busy), asks first; Cancel keeps it all.
+// The group's next tab is shown; a group without tabs goes; with the last shell the
+// panel closes and the keyboard goes to the code. Other tabs, groups, and projects are
+// not touched. Returns true when the tab was closed.
+terminal_close_tab :: proc(st: ^State) -> bool {
+	t := &st.term
+	p := terminal_active(t)
+	st.dirty = true
+	if p == nil || !t.shown {
+		return false
+	}
+	name := term_tab_name(p)
+	if why := pane_busy(p); len(why) > 0 {
+		ask := st.ask if st.ask != nil else ask_alert
+		title := fmt.tprintf("Close %s and stop what runs there?", name)
+		info := fmt.tprintf("%s Closing the tab ends the shell and every job in it. Cmd-J hides the terminal and keeps it running.", why)
+		if !ask(title, info, "Close Tab") {
+			nav.set_message(&st.app, "%s stays open", name)
+			return false
+		}
+	}
+	terminal_release_buttons(p)
+	terminal_remove_pane(t, p)
+	if t.ngroups == 0 {
+		terminal_show(st, false)
+		nav.set_message(&st.app, "%s closed: the last shell. Cmd-J starts a new one.", name)
+		return true
+	}
+	panes_layout(st)
+	terminal_keys(st, true)
+	terminal_sync_focus(st)
+	nav.set_message(&st.app, "%s closed (%d %s left)", name, terminal_count(t), "shell" if terminal_count(t) == 1 else "shells")
+	return true
+}
+
 // Shows tab k of group gi and gives that group the keyboard (a click on the tab).
 terminal_select :: proc(st: ^State, gi, k: int) {
 	t := &st.term
@@ -1251,7 +1293,7 @@ Terminal_Route :: enum u8 {
 	Shell, // to libghostty (Cmd-C, Cmd-V, Cmd-K, ... and every key without a zdit action)
 	App, // a zdit shortcut; the terminal keeps the keyboard
 	Navigator, // a zdit shortcut that opens something in the navigator: it gets the keyboard
-	Hide, // Cmd-W: hide the panel; the shell stays
+	Close_Tab, // Cmd-W: close the shown shell's tab (asks first while something runs there)
 }
 
 // The zdit shortcuts that still work in the terminal: the terminal's own, and the ones
@@ -1264,7 +1306,7 @@ terminal_route :: proc(act: nav.Key_Action) -> Terminal_Route {
 	case .Palette_Toggle, .Files_Open, .Symbols, .Project_Symbols, .Project_Types, .Grep_Open, .Changes_Open, .History_Open, .Reveal_Toggle, .Keys_Toggle, .Projects_Open:
 		return .Navigator
 	case .Close:
-		return .Hide
+		return .Close_Tab
 	}
 	return .Shell
 }
@@ -1286,9 +1328,9 @@ terminal_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		terminal_keys(st, false)
 		st.term.palette_from = act == .Palette_Toggle
 		run_global(st, act, ev->isARepeat())
-	case .Hide:
+	case .Close_Tab:
 		if !ev->isARepeat() {
-			terminal_show(st, false)
+			terminal_close_tab(st)
 		}
 	}
 	st.dirty = st.dirty || act != .None
