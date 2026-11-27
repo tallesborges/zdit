@@ -239,6 +239,9 @@ Binding :: struct {
 	text:  Key_Text, // typing into the view's input; `keys` is empty
 	also:  string, // more words to search for (other names, the editor it comes from)
 	group: Key_Group,
+	// A key of the terminal panel while it has the keyboard (the app handles it: its
+	// leader, app/terminal_leader.odin); listed so it can be found, never run here.
+	terminal: bool,
 }
 
 // In table order within a group (key_sheet): what the Space overview and the Cmd-/
@@ -471,6 +474,9 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-`"}, does = "keyboard to the terminal, or back to the code", ctx = EVERYWHERE, act = .Terminal_Focus, also = "focus toggle Zed", group = .Terminal},
 	{keys = {"Cmd-D"}, does = "split the terminal right: a new shell beside it (two at most)", ctx = EVERYWHERE, act = .Terminal_Split, also = "split pane side by side shell Zed", group = .Terminal},
 	{keys = {"Cmd-N"}, does = "a new shell in a new terminal tab", ctx = EVERYWHERE, act = .Terminal_New_Tab, also = "new tab shell console Zed", group = .Terminal},
+	{keys = {"Ctrl-B h"}, does = "in the terminal: the group at the left gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split left zmux tmux", group = .Terminal, terminal = true},
+	{keys = {"Ctrl-B l"}, does = "in the terminal: the group at the right gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split right zmux tmux", group = .Terminal, terminal = true},
+	{keys = {"Ctrl-B Ctrl-B"}, does = "in the terminal: one Ctrl-B to the shell", ctx = EVERYWHERE, also = "leader prefix literal send zmux tmux", group = .Terminal, terminal = true},
 }
 
 // A key typed before another: g, z, d, [, ], Space; and Space h, a group after Space.

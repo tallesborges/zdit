@@ -94,6 +94,7 @@ Terminal :: struct {
 	notify:         proc(), // wakes the main loop; nil in tests (they tick by hand)
 	no_user_config: bool, // tests: zdit's settings only
 	palette_from:   bool, // the Cmd-P palette was opened from the terminal (palette_after)
+	leader:         Leader, // Ctrl-B, then h / l (terminal_leader.odin)
 }
 
 Key_Owner :: enum u8 {
@@ -906,6 +907,7 @@ divider_sync :: proc(st: ^State) {
 // Hides every view of the panel and stops drawing its shells, keeping them and its state
 // (shown, groups, tabs): another project of the window is shown (sessions.odin).
 terminal_park :: proc(t: ^Terminal) {
+	t.leader.armed, t.leader.pane = false, nil
 	for v in ([]^NS.View{t.divider, t.split_line}) {
 		if v != nil {
 			msgSend(nil, v, "setHidden:", NS.BOOL(true))
@@ -1098,6 +1100,7 @@ terminal_select :: proc(st: ^State, gi, k: int) {
 	if gi < 0 || gi >= t.ngroups || k < 0 || k >= len(t.groups[gi].tabs) {
 		return
 	}
+	leader_cancel(st)
 	t.groups[gi].active = k
 	t.focus = gi
 	panes_layout(st)
@@ -1133,6 +1136,9 @@ terminal_keys :: proc(st: ^State, want: bool) {
 	if keys != t.keys {
 		t.keys = keys
 		st.dirty = true
+	}
+	if !keys {
+		leader_cancel(st)
 	}
 	divider_sync(st)
 	terminal_sync_focus(st)
@@ -1222,6 +1228,7 @@ terminal_loop :: proc(st: ^State) {
 		t.bars_dirty = false
 		divider_sync(st)
 	}
+	leader_check(st)
 	for g in t.groups[:t.ngroups] {
 		for p in g.tabs {
 			if p.confirm.state != nil {
@@ -1314,8 +1321,12 @@ terminal_route :: proc(act: nav.Key_Action) -> Terminal_Route {
 // A key press while the terminal has the keyboard.
 terminal_key_down :: proc(st: ^State, ev: ^NS.Event) {
 	flags := ev->modifierFlags()
+	chars := ev->charactersIgnoringModifiers()->odinString()
+	if terminal_leader(st, ev->keyCode(), chars, flags, ev->isARepeat()) {
+		return
+	}
 	buf: [48]u8
-	spec := global_spec(.Command in flags, .Control in flags, .Option in flags, .Shift in flags, ev->keyCode(), ev->charactersIgnoringModifiers()->odinString(), buf[:])
+	spec := global_spec(.Command in flags, .Control in flags, .Option in flags, .Shift in flags, ev->keyCode(), chars, buf[:])
 	act := nav.global_action(spec)
 	switch terminal_route(act) {
 	case .Shell:
@@ -1392,6 +1403,7 @@ terminal_key_up :: proc(t: ^Terminal, ev: ^NS.Event) {
 	if code := ev->keyCode(); int(code) < len(t.key_owner) {
 		t.key_owner[code] = .None
 	}
+	leader_key_up(t, ev->keyCode())
 	for g in t.groups[:t.ngroups] {
 		for p in g.tabs {
 			terminal_key(p, ev, .Release)

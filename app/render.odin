@@ -148,6 +148,7 @@ Renderer :: struct {
 	frames:        []Frame_Record,
 	frame_count:   int,
 	term_shown:    bool, // the terminal panel is open: its status bar button is active
+	leader_hint:   string, // the terminal leader waits for its key: what it takes ("" else)
 }
 
 frames_global: []Frame_Record
@@ -343,6 +344,11 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if bx, _, bw, _ := terminal_button(app, gc, l); bw > 0 {
 		build_terminal_button(r, app, l)
 		x = bx + bw + gc.cell_w / 2
+	}
+	if len(r.leader_hint) > 0 {
+		// The terminal leader (Ctrl-B) waits: what it takes, in the accent color.
+		push_ui_clipped(r, r.leader_hint, x, y, C_ACCENT, max(l.w - x - gc.cell_w, gc.cell_w))
+		return
 	}
 	if q := nav.side_query(app); app.mode == .Changes && q.typing && !app.keys.open && !app.projects.open {
 		// The sidebar's / or f text, typed here.

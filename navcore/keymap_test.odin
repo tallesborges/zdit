@@ -56,6 +56,13 @@ test_keymap_table_rules :: proc(t: ^testing.T) {
 			continue
 		}
 		testing.expectf(t, len(b.keys) > 0, "binding %d (%s): no keys", i, b.does)
+		if b.terminal {
+			// The terminal's leader keys: "Ctrl-B" and one more key; nothing runs them here.
+			for k in b.keys {
+				testing.expectf(t, strings.has_prefix(k, "Ctrl-B ") && b.act == .None, "%s: not a terminal leader key", k)
+			}
+			continue
+		}
 		for k in b.keys {
 			switch {
 			case is_global_spec(k):
@@ -1282,7 +1289,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 4, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

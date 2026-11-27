@@ -500,6 +500,12 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        background or stopped, or a shell zdit cannot match to its tab (two tabs opened
        within a fraction of a second); Cancel keeps it all. Cmd-J hides without ending
        anything. Other tabs and projects are not touched.
+       Ctrl-B is the terminal's leader, as in zmux: press it, release, then h or l to
+       give the keyboard to the group at the left or right (each keeps its shown tab;
+       nothing is split or opened). Ctrl-B Ctrl-B sends one Ctrl-B to the shell; Esc
+       cancels; any other key cancels and goes to the shell as usual. While it waits
+       (2 s at most) the status bar says what it takes. Plain Ctrl-H and Ctrl-L go to
+       the shell as before. In the code, Ctrl-B is unchanged.
        In the terminal, keys go to the shown shell of that group (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
        Cmd-D, Cmd-W, Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
@@ -793,6 +799,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			if sd, sok := nav.history_stats_wait(&st.app); sok && (!ok || sd < d) {
 				d, ok = sd, true
 			}
+			if ld, lok := leader_wait(st); lok && (!ok || ld < d) {
+				d, ok = ld, true // the terminal leader's timeout: its hint goes
+			}
 			if ok {
 				wait = NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(time.duration_seconds(d)) + 0.002)
 			}
@@ -844,6 +853,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
 			st.layout = l
 			st.r.term_shown = st.term.shown
+			st.r.leader_hint = LEADER_HINT if leader_waiting(st) else ""
 			render(&st.r, st.layer, &st.app, l, st.input_t, st.handled_t)
 			chrome_sync(st)
 			st.dirty = false
