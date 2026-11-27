@@ -1,10 +1,14 @@
 #!/bin/sh
-# Usage: ./build.sh [debug|test|install|observer|deps]
+# Usage: ./build.sh [debug|test|install|app|observer|deps]
 #   (none)    optimized build at build/zdit
 #   debug     debug build at build/zdit
 #   test      run the syntax, navcore, and headless app tests
 #   install   optimized build, then copy it to ~/.local/bin/zdit and the terminal's
-#             resources to ~/.local/share/zdit
+#             resources to ~/.local/share/zdit, then do `app`
+#   app       make the macOS app /Applications/zdit.app (ZDIT_APP_DIR to change the
+#             folder) from the installed ~/.local/bin/zdit, so app launchers and
+#             Spotlight find zdit. Opened with no folder, it opens the newest recent
+#             project that still exists, else the home folder. No rebuild.
 #   observer  ScreenCaptureKit frame observer for tools/measure.py
 #   deps      fetch pinned Tree-sitter sources and build build/libzdit_ts.a, and build
 #             the pinned libghostty
@@ -85,6 +89,84 @@ LIST
 	rm -f "$obj/list.new"
 }
 
+# The macOS app: the installed program and the terminal's resources copied into a bundle
+# (the program finds them at <bin>/../share/zdit), with a small start script. Apps that
+# start from Finder, the Dock, or an app launcher get / as the working folder and no
+# arguments, so the script picks the folder. The bundle is built as zdit.app in a
+# temporary folder, which app launchers do not list (a zdit.app.new next to the target
+# showed up in a launcher), and moved into place only when it is complete. The old app
+# stays until then and comes back if the move fails.
+app_bundle() {
+	bin=$HOME/.local/bin/zdit
+	share=$HOME/.local/share/zdit
+	[ -x "$bin" ] && [ -d "$share" ] || { echo "error: $bin is not installed; run $0 install" >&2; exit 1; }
+	dest=${ZDIT_APP_DIR:-/Applications}/zdit.app
+	stage=$(mktemp -d "${TMPDIR:-/tmp}/zdit-app.XXXXXX")
+	trap 'rm -rf "$stage"' EXIT
+	tmp=$stage/zdit.app
+	mkdir -p "$tmp/Contents/MacOS" "$tmp/Contents/Resources" "$tmp/Contents/share"
+	cp "$bin" "$tmp/Contents/MacOS/zdit-bin"
+	cp -R "$share" "$tmp/Contents/share/zdit"
+	cat > "$tmp/Contents/MacOS/zdit" <<'SCRIPT'
+#!/bin/sh
+# With no arguments: the newest recent project that still exists, else the home folder.
+bin=$(dirname "$0")/zdit-bin
+[ $# -gt 0 ] && exec "$bin" "$@"
+dir=$HOME
+list=${ZDIT_RECENT_PROJECTS:-$HOME/Library/Application Support/zdit/recent-projects}
+if [ -f "$list" ]; then
+	while IFS= read -r line; do
+		case $line in /*) [ -d "$line" ] && { dir=$line; break; } ;; esac
+	done < "$list"
+fi
+cd "$dir" && exec "$bin" -- "$dir"
+SCRIPT
+	chmod +x "$tmp/Contents/MacOS/zdit"
+	icons=$stage/zdit.iconset
+	mkdir -p "$icons"
+	for s in 16 32 128 256 512; do
+		sips -z $s $s app/icon.png --out "$icons/icon_${s}x${s}.png" > /dev/null
+		if [ $s -lt 512 ]; then
+			sips -z $((s * 2)) $((s * 2)) app/icon.png --out "$icons/icon_${s}x${s}@2x.png" > /dev/null
+		fi
+	done
+	iconutil -c icns "$icons" -o "$tmp/Contents/Resources/zdit.icns"
+	cat > "$tmp/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>dev.talles.zdit</string>
+	<key>CFBundleName</key><string>zdit</string>
+	<key>CFBundleDisplayName</key><string>zdit</string>
+	<key>CFBundleExecutable</key><string>zdit</string>
+	<key>CFBundleIconFile</key><string>zdit</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>0.1</string>
+	<key>CFBundleVersion</key><string>1</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+	plutil -lint -s "$tmp/Contents/Info.plist"
+	mkdir -p "$(dirname "$dest")" "$stage/old"
+	if [ -e "$dest" ]; then
+		mv "$dest" "$stage/old/zdit.app"
+	fi
+	if ! mv "$tmp" "$dest"; then
+		rm -rf "$dest"
+		if [ -e "$stage/old/zdit.app" ]; then
+			mv "$stage/old/zdit.app" "$dest"
+		fi
+		echo "error: could not move the new app to $dest; the old one is back" >&2
+		exit 1
+	fi
+	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
+	echo "installed the macOS app $dest"
+}
+
 build() {
 	ts_lib
 	tools/ghostty.sh
@@ -112,6 +194,10 @@ case "${1:-}" in
 		rm -rf "$HOME/.local/share/zdit"
 		mv "$HOME/.local/share/zdit.new" "$HOME/.local/share/zdit"
 		echo "installed $HOME/.local/bin/zdit and $HOME/.local/share/zdit"
+		app_bundle
+		;;
+	app)
+		app_bundle
 		;;
 	observer)
 		swiftc -O tools/frame_observer.swift -o build/frame-observer
@@ -124,7 +210,7 @@ case "${1:-}" in
 		build -o:speed
 		;;
 	*)
-		echo "usage: $0 [debug|test|install|observer|deps]" >&2
+		echo "usage: $0 [debug|test|install|app|observer|deps]" >&2
 		exit 2
 		;;
 esac
