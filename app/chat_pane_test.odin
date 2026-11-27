@@ -44,7 +44,7 @@ Fake :: struct {
 fake_reply :: proc(op, kind, id: string) -> string {
 	switch op {
 	case "status":
-		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","code_selections"],"settled":true,"threads":[]}}`
+		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread"],"settled":true,"threads":[]}}`
 	case "update_thread":
 		return `{"reply":"thread_updated","model_label":"mode:fast → p:tiny"}`
 	case "catalog":
@@ -372,8 +372,8 @@ test_chat_pane :: proc(t: ^testing.T) {
 	sync.mutex_lock(&f.mutex)
 	sent := strings.clone(f.submits[len(f.submits) - 1], context.temp_allocator) if len(f.submits) > 0 else ""
 	sync.mutex_unlock(&f.mutex)
-	testing.expect(t, strings.contains(sent, `"text":"what is it?"`), sent)
-	testing.expect(t, strings.contains(sent, `"selections":[{"path":"src/main.odin","start":{"line":3,"column":1},"end":{"line":3,"column":4},"text":"mai"}]`), sent)
+	block := "what is it?\n\n<zdit-selection v=\"1\" path=\"src/main.odin\" start=\"3:1\" end=\"3:4\" bytes=\"3\">\n```odin\nmai\n```\n</zdit-selection>"
+	testing.expect(t, strings.contains(sent, fmt.tprintf(`"text":%s,`, nav.jq(block))), sent)
 	// The message shows its reference; Ctrl-E shows the saved text.
 	handle_key(st, key_event("\x05", "e", 14, {.Control}))
 	nav.app_tick(app)

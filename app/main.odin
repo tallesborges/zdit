@@ -510,12 +510,13 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        input as path:line:column-range (partial lines are kept as selected); a click
        opens that place, × or Backspace on an empty message drops it; select more and
        Cmd-L again to attach another (from the code: the pane must not have the
-       keyboard). Enter sends the question with the exact text taken. The engine saves
-       each selection with the message (an engine with the code_selections capability;
-       an older one refuses before sending) and the model gets the text after the
-       question. In the transcript a message shows each as ▸ path:range: a click on
-       it opens the file there, a click on ▸ (or Ctrl-E for all) shows the saved text,
-       also when the file changed since.
+       keyboard). Enter sends the question with the exact text taken, in the message's
+       own text: after the question, one <zdit-selection v="1" ...> block per selection
+       holding the path, the range, and the text in a fenced code block (the format is
+       documented in navcore/selection_text.odin), so the model, the ZDX terminal chat,
+       and other surfaces see it as written. In zdit's transcript a message shows each
+       valid block as ▸ path:range: a click on it opens the file there, a click on ▸
+       (or Ctrl-E for all) shows the saved text, also when the file changed since.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell, in the folder) starts the first time and

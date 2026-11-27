@@ -200,7 +200,6 @@ Chat :: struct {
 	input:      [dynamic]u8,
 	cur:        int,
 	draft:      [dynamic]Code_Sel,
-	can_select: bool, // the engine takes selections (capability code_selections)
 	has_pending: bool, // a message waits for the subscription
 	pending_sels: [dynamic]Code_Sel, // its selections
 	sel_rows:   [dynamic]Chat_Sel_Row,
@@ -358,9 +357,6 @@ chat_send :: proc(app: ^App) {
 	switch {
 	case len(text) == 0 && len(c.draft) == 0:
 		return
-	case len(c.draft) > 0 && !c.can_select && len(c.caps_error) == 0:
-		chat_set_status(c, "the ZDX engine service does not take code selections yet; update and restart it", true)
-		return
 	case len(c.refused) > 0:
 		chat_set_status(c, fmt.tprintf("this thread cannot be continued here: %s (Cmd-N: a new one)", c.refused), true)
 		return
@@ -403,7 +399,9 @@ chat_flush :: proc(app: ^App) {
 		}
 		return
 	}
-	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(c.pending)}, {"images", "[]"}, {"selections", code_sels_json(c.pending_sels[:])}, {"follow", jq("none")}, {"delivery", jq("queue")})
+	// The attached code goes in the message's own text (selection_text.odin).
+	text := sel_text_compose(c.pending, c.pending_sels[:])
+	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(text)}, {"images", "[]"}, {"follow", jq("none")}, {"delivery", jq("queue")})
 	pre := ""
 	if !c.saved && len(c.models.pending) > 0 {
 		// A model picked before the first message is stored with the thread's root, so
@@ -411,9 +409,10 @@ chat_flush :: proc(app: ^App) {
 		pre = engine_request("update_thread", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"config_root", jq(c.root)}, {"model", jq(c.models.pending)})
 	}
 	chat_job(app, .Submit, line, pre = pre)
-	if !c.saved && !c.titled && c.can_title && len(c.pending) > 0 {
+	if !c.saved && !c.titled && c.can_title {
 		c.titled = true
-		chat_job(app, .Title_Gen, engine_request("generate", {"kind", jq("title")}, {"root", jq(c.root)}, {"text", jq(c.pending)}, {"thread_id", jq(c.thread_id)}), timeout = CHAT_TITLE_TIMEOUT)
+		title_text := c.pending if len(c.pending) > 0 else text
+		chat_job(app, .Title_Gen, engine_request("generate", {"kind", jq("title")}, {"root", jq(c.root)}, {"text", jq(title_text)}, {"thread_id", jq(c.thread_id)}), timeout = CHAT_TITLE_TIMEOUT)
 	}
 	delete(c.pending)
 	c.pending = ""
@@ -834,7 +833,6 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 			}
 		}
 		c.can_title = has(have, "generate") && has(have, "update_thread")
-		c.can_select = has(have, "code_selections")
 		delete(c.caps_error)
 		c.caps_error = ""
 		c.caps_ok = len(missing) == 0
@@ -1059,17 +1057,12 @@ chat_items_from_view :: proc(activity: json.Array) -> (items: [dynamic]Chat_Item
 			}
 			who := jstr(a, "speaker")
 			it := Chat_Item{kind = kind, who = strings.clone(who if len(who) > 0 else ("You" if kind == .User else "ZDX")), time = strings.clone(jstr(a, "time"))}
-			append(&it.text, ..transmute([]u8)strings.trim_right_space(jstr(a, "text")))
-			for js in jarr(a, "selections") {
-				append(&it.sels, Code_Sel {
-					path       = strings.clone(jstr(js, "path")),
-					start_line = int(jint(jget(js, "start"), "line")),
-					start_col  = int(jint(jget(js, "start"), "column")),
-					end_line   = int(jint(jget(js, "end"), "line")),
-					end_col    = int(jint(jget(js, "end"), "column")),
-					text       = strings.clone(jstr(js, "text")),
-				})
+			msg := strings.trim_right_space(jstr(a, "text"))
+			if kind == .User {
+				// The attached code (selection_text.odin): folded out of the text.
+				msg, it.sels = sel_text_parse(msg)
 			}
+			append(&it.text, ..transmute([]u8)msg)
 			for art in jarr(a, "artifacts") {
 				s := fmt.tprintf("\n\nattachment: `%s`", jstr(art, "path"))
 				append(&it.text, ..transmute([]u8)s)
@@ -1216,8 +1209,8 @@ chat_build_doc :: proc(app: ^App) {
 				append(&c.sel_rows, Chat_Sel_Row{at, head_end, i, k})
 				append(&sel_links, Chat_Link{start = ref_at, end = head_end, path = sel.path, line = sel.start_line, col = sel.start_col})
 				if open {
-					fence := code_fence(sel.text)
-					line(c, &b, .Excerpt, fmt.tprintf("%s%s", fence, fence_lang(sel.path)))
+					fence := sel_fence(sel.text)
+					line(c, &b, .Excerpt, fmt.tprintf("%s%s", fence, sel_fence_lang(sel.path)))
 					excerpt := strings.trim_suffix(sel.text, "\n")
 					for l in strings.split_lines_iterator(&excerpt) {
 						line(c, &b, .Excerpt, l)
@@ -2042,21 +2035,6 @@ code_sels_free :: proc(sels: ^[dynamic]Code_Sel) {
 	clear(sels)
 }
 
-// The `selections` field of a submit (zdx: core/code_selection.rs).
-@(private = "file")
-code_sels_json :: proc(sels: []Code_Sel) -> string {
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_byte(&b, '[')
-	for sel, i in sels {
-		if i > 0 {
-			strings.write_byte(&b, ',')
-		}
-		fmt.sbprintf(&b, `{{"path":%s,"start":{{"line":%d,"column":%d}},"end":{{"line":%d,"column":%d}},"text":%s}}`, jq(sel.path), sel.start_line, sel.start_col, sel.end_line, sel.end_col, jq(sel.text))
-	}
-	strings.write_byte(&b, ']')
-	return strings.to_string(b)
-}
-
 // Removes attachment `i` of the message being typed.
 chat_draft_remove :: proc(c: ^Chat, i: int) {
 	if i < 0 || i >= len(c.draft) {
@@ -2112,29 +2090,4 @@ chat_sel_row_at :: proc(c: ^Chat, pos: int) -> (Chat_Sel_Row, bool) {
 		}
 	}
 	return {}, false
-}
-
-// A fence of backticks longer than any run in `text` (at least three).
-@(private = "file")
-code_fence :: proc(text: string) -> string {
-	longest, run := 0, 0
-	for i in 0 ..< len(text) {
-		if text[i] == '`' {
-			run += 1
-			longest = max(longest, run)
-		} else {
-			run = 0
-		}
-	}
-	return strings.repeat("`", max(3, longest + 1), context.temp_allocator)
-}
-
-// The fence's info string: the file's extension, so the block gets its colors.
-@(private = "file")
-fence_lang :: proc(path: string) -> string {
-	base := path[strings.last_index_byte(path, '/') + 1:]
-	if dot := strings.last_index_byte(base, '.'); dot > 0 {
-		return base[dot + 1:]
-	}
-	return ""
 }

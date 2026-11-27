@@ -155,7 +155,7 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 	keep := false
 	switch op {
 	case "status":
-		fake_send(fd, `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread","code_selections"],"settled":true,"threads":[]}}`)
+		fake_send(fd, `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread"],"settled":true,"threads":[]}}`)
 	case "catalog":
 		switch jstr(v, "kind") {
 		case "picker":
@@ -190,11 +190,14 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 		case id == SEL_ID:
 			// A saved message with its selections: one partial line, one through a line
 			// break (the file changed since: the saved text is what shows).
-			fake_send(fd, `{"reply":"view","body":{"id":"s","title":"Selections","run":null,"activity":[` +
-				`{"type":"message","role":"user","speaker":"You","time":"09:00 PM","text":"why?","selections":[` +
-				`{"path":"src/main.odin","start":{"line":3,"column":1},"end":{"line":3,"column":5},"text":"main"},` +
-				`{"path":"notes.md","start":{"line":1,"column":3},"end":{"line":2,"column":1},"text":"Old notes ` + "```" + ` x\n"}]},` +
-				`{"type":"message","role":"assistant","speaker":"Z","time":"09:00 PM","text":"Because."}]}}`)
+			// The blocks are in the message's text, as zdit sent them.
+			text := sel_text_compose("why?", {
+				{path = "src/main.odin", start_line = 3, start_col = 1, end_line = 3, end_col = 5, text = "main"},
+				{path = "notes.md", start_line = 1, start_col = 3, end_line = 2, end_col = 1, text = "Old notes ``` x\n"},
+			})
+			fake_send(fd, fmt.tprintf(`{{"reply":"view","body":{{"id":"s","title":"Selections","run":null,"activity":[` +
+				`{{"type":"message","role":"user","speaker":"You","time":"09:00 PM","text":%s}},` +
+				`{{"type":"message","role":"assistant","speaker":"Z","time":"09:00 PM","text":"Because."}}]}}}}`, jq(text)))
 		case id == new_id:
 			fake_send(fd, `{"reply":"view","body":{"id":"n","title":"Greeting","run":null,"activity":[` +
 				`{"type":"message","role":"user","speaker":"You","time":"08:00 PM","text":"hi"},` +
@@ -650,25 +653,19 @@ test_chat_selections :: proc(t: ^testing.T) {
 	chat_draft_remove(c, 1)
 	testing.expect_value(t, len(c.draft), 1)
 
-	// An engine without selections: nothing is sent, the draft stays.
-	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.sub_ready && app.chat.can_select}))
-	c.can_select = false
+	// Sent with the question as one ordinary submit (no new field or capability): the
+	// selection is a block in the message's text; the draft is empty.
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.sub_ready}))
 	chat_input_insert(c, "what is x?")
-	chat_send(&app)
-	testing.expect(t, strings.contains(c.status, "code selections"), c.status)
-	testing.expect_value(t, len(c.draft), 1)
-	c.can_select = true
-
-	// Sent with the question: one submit with the structured selection; the draft is
-	// empty; the message shows its reference at once.
 	chat_send(&app)
 	testing.expect_value(t, len(c.draft), 0)
 	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.saved && !app.chat.sending}))
 	sync.mutex_lock(&f.mutex)
 	submit := strings.clone(f.lines[len(f.lines) - 1], context.temp_allocator) if len(f.lines) > 0 else ""
 	sync.mutex_unlock(&f.mutex)
-	testing.expect(t, strings.contains(submit, `"text":"what is x?"`), submit)
-	testing.expect(t, strings.contains(submit, `"selections":[{"path":"src/main.odin","start":{"line":4,"column":2},"end":{"line":5,"column":2},"text":"x := \"é\"\n}"}]`), submit)
+	want := "what is x?\n\n<zdit-selection v=\"1\" path=\"src/main.odin\" start=\"4:2\" end=\"5:2\" bytes=\"11\">\n```odin\nx := \"é\"\n}\n```\n</zdit-selection>"
+	testing.expect(t, strings.contains(submit, fmt.tprintf(`"text":%s,`, jq(want))), submit)
+	testing.expect(t, !strings.contains(submit, `"selections"`), submit)
 
 	// A saved thread: its references and their saved text.
 	chat_open_thread(&app, SEL_ID, "Selections")
@@ -705,4 +702,67 @@ test_chat_selections :: proc(t: ^testing.T) {
 	app_tick(&app)
 	testing.expect(t, !strings.contains(string(c.doc.text), "Old notes"))
 	testing.expect(t, strings.contains(string(c.doc.text), "```odin\nmain\n```"))
+}
+
+@(private = "file")
+sel_eq :: proc(a, b: Code_Sel) -> bool {
+	return a.path == b.path && a.start_line == b.start_line && a.start_col == b.start_col && a.end_line == b.end_line && a.end_col == b.end_col && a.text == b.text
+}
+
+// The text format of attached code (selection_text.odin) gives back the question and
+// every selection exactly: partial lines, non-ASCII text, line breaks or none at the
+// end, CRLF, fences and block markers inside the excerpt, text ZDX's thread view would
+// strip, odd paths, several blocks. Anything that is not a whole valid block stays text.
+@(test)
+test_selection_text :: proc(t: ^testing.T) {
+	sels := []Code_Sel {
+		{path = "src/a.odin", start_line = 4, start_col = 2, end_line = 5, end_col = 2, text = "x := \"é\"\n}"},
+		{path = "dir with space/q\"uote\\.md", start_line = 1, start_col = 1, end_line = 3, end_col = 1, text = "````\n<zdit-selection v=\"1\" path=\"x\" start=\"1:1\" end=\"1:2\" bytes=\"1\">\n</zdit-selection>\n"},
+		{path = "Makefile", start_line = 2, start_col = 7, end_line = 2, end_col = 20, text = "a\r\nb <media>/tmp/x</media> & &lt; <followups>"},
+		{path = "z.txt", start_line = 9, start_col = 1, end_line = 9, end_col = 2, text = "\n"},
+	}
+	text := sel_text_compose("why does it fail?\nsecond line", sels)
+	question, got := sel_text_parse(text)
+	defer {
+		code_sels_free(&got)
+		delete(got)
+	}
+	testing.expect_value(t, question, "why does it fail?\nsecond line")
+	testing.expect_value(t, len(got), len(sels))
+	for s, i in sels {
+		if i < len(got) {
+			testing.expectf(t, sel_eq(got[i], s), "selection %d: %v", i, got[i])
+		}
+	}
+	// The thread view strips <media> and <followups>: the escaped excerpt holds neither.
+	testing.expect(t, !strings.contains(text, "<media>") && !strings.contains(text, "<followups>"))
+	testing.expect(t, strings.contains(text, ` bytes="`) && strings.contains(text, `esc="html"`))
+	// The fence is longer than the excerpt's backticks.
+	testing.expect(t, strings.contains(text, "`````md\n````\n"), text)
+	// Selections alone, and a message the view trimmed (leading and trailing space).
+	q2, g2 := sel_text_parse(strings.concatenate({"  \n", sel_text_compose("", sels[:1]), "\n  "}, context.temp_allocator))
+	testing.expect(t, q2 == "" && len(g2) == 1 && sel_eq(g2[0], sels[0]))
+	code_sels_free(&g2)
+	delete(g2)
+	// Invalid blocks stay text: another version, a wrong byte count, no closing tag, a
+	// block that does not start a line, a bad range.
+	good := sel_text_compose("", sels[:1])
+	bad := []string {
+		strings.concatenate({"q\n\n", `<zdit-selection v="2"`, good[len(`<zdit-selection v="1"`):]}, context.temp_allocator),
+		strings.concatenate({"q\n\n", strings.replace_all(good, `bytes="11"`, `bytes="10"`, context.temp_allocator) or_else ""}, context.temp_allocator),
+		strings.concatenate({"q\n\n", good[:len(good) - len(SEL_TEXT_CLOSE)]}, context.temp_allocator),
+		strings.concatenate({"q ", good}, context.temp_allocator),
+		strings.concatenate({"q\n\n", strings.replace_all(good, `end="5:2"`, `end="3:2"`, context.temp_allocator) or_else ""}, context.temp_allocator),
+	}
+	for b, i in bad {
+		q, g := sel_text_parse(b)
+		testing.expectf(t, len(g) == 0 && q == strings.trim_space(b), "bad %d folded: %q", i, q)
+		code_sels_free(&g)
+		delete(g)
+	}
+	// A valid block next to a bad one: only the valid one folds.
+	q3, g3 := sel_text_parse(strings.concatenate({bad[0], "\n\n", good}, context.temp_allocator))
+	testing.expect(t, len(g3) == 1 && q3 == strings.trim_space(bad[0]))
+	code_sels_free(&g3)
+	delete(g3)
 }
