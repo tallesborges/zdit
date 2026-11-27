@@ -63,6 +63,7 @@ chrome_init :: proc(st: ^State) {
 	chrome_title_update(st)
 	if st.app.has_files {
 		chrome_ax_init(st)
+		switcher_init(st)
 	}
 }
 
@@ -348,12 +349,17 @@ chrome_tick :: proc(st: ^State) {
 		chrome.ax_term_pressed = false
 		terminal_button_press(st)
 	}
+	if switcher.pressed {
+		switcher.pressed = false
+		switcher_click(st)
+	}
 }
 
 // Keeps the title, and the accessibility label and frame, in step with the frame just
 // drawn. Cheap when nothing changed.
 chrome_sync :: proc(st: ^State) {
 	chrome_title_update(st)
+	switcher_sync(st)
 	el := chrome.ax_button
 	if el == nil {
 		return

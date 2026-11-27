@@ -36,6 +36,7 @@ Key_Context :: enum u8 {
 	Project_Uses, // gR
 	Keys, // the Cmd-/ list
 	Palette, // the Cmd-P command palette
+	Projects, // the recent projects list (projects.odin)
 }
 
 Key_Contexts :: bit_set[Key_Context]
@@ -60,6 +61,7 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Project_Uses    = "gR list",
 	.Keys            = "keys",
 	.Palette         = "commands",
+	.Projects        = "recent projects",
 }
 
 @(private)
@@ -136,6 +138,7 @@ Key_Action :: enum u8 {
 	New_Window,
 	Terminal_Toggle,
 	Terminal_Focus,
+	Projects_Open, // the recent projects list
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -375,6 +378,15 @@ BINDINGS := [?]Binding {
 	{keys = {"PgUp"}, does = "page up", ctx = {.Palette}, group = .Move},
 	{keys = {"Enter"}, does = "run the command in the view", ctx = {.Palette}, group = .Lists},
 	{keys = {"Esc"}, does = "close; the view is as it was", ctx = {.Palette}, group = .Lists},
+	// The recent projects list.
+	{label = "type", does = "filter the projects by name or path (Space too)", ctx = {.Projects}, text = .Letters_And_Space, also = "query search letters", group = .Lists},
+	{keys = {"Backspace"}, does = "delete the last letter", ctx = {.Projects}, group = .Lists},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = {.Projects}, group = .Move},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Projects}, group = .Move},
+	{keys = {"PgDn"}, does = "page down", ctx = {.Projects}, group = .Move},
+	{keys = {"PgUp"}, does = "page up", ctx = {.Projects}, group = .Move},
+	{keys = {"Enter"}, does = "open it in a new window (Open Folder…: choose a folder)", ctx = {.Projects}, also = "launch switch", group = .Lists},
+	{keys = {"Esc"}, does = "close; this window is as it was", ctx = {.Projects}, group = .Lists},
 	// Space, where it is a prefix.
 	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
@@ -391,6 +403,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global, group = .Tabs},
 	{keys = {"Cmd-W"}, does = "close the panel, else the tab", ctx = EVERYWHERE, act = .Close, group = .Tabs},
 	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
+	{keys = {"Cmd-Option-N"}, does = "open a recent project in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace JetBrains Zed", group = .Tabs},
 	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit, group = .Tabs},
 	{keys = {"Cmd-J"}, does = "show or hide the terminal (the shell stays)", ctx = EVERYWHERE, act = .Terminal_Toggle, also = "bottom dock Zed", group = .Terminal},
@@ -466,6 +479,9 @@ key_group_prefix :: proc(ctx: Key_Context, p: Key_Prefix, r: rune) -> Key_Prefix
 
 // The view that has the keyboard.
 key_context :: proc(app: ^App) -> Key_Context {
+	if app.projects.open {
+		return .Projects
+	}
 	if app.keys.open {
 		return .Palette if app.keys.run else .Keys
 	}
@@ -589,6 +605,8 @@ global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 		return .Preview_Toggle, true
 	case .Keys_Toggle:
 		return .Keys, true
+	case .Projects_Open:
+		return .Projects, true
 	}
 	return {}, false
 }

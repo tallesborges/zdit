@@ -49,6 +49,7 @@ Key :: enum {
 	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
 	Keys, // Cmd-/: the list of keys (keys.odin)
 	Palette, // Cmd-P: the command palette (keys.odin)
+	Projects, // Cmd-Option-N: the recent projects (projects.odin)
 }
 
 Event :: union {
@@ -137,6 +138,7 @@ App :: struct {
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
 	keys:         Keys_Screen, // the Cmd-/ list (keys.odin)
+	projects:     Projects, // the recent projects list (projects.odin)
 	hint:         Key_Hint, // the which-key hint after a prefix (keymap.odin)
 	// Puts text on the clipboard; set by the UI. Returns false on failure.
 	copy:         proc(text: string) -> bool,
@@ -249,10 +251,23 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer visual_check(app)
 	defer preview_check(app)
 	ev := ev
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
+	if app.projects.open {
+		// The project list has the keyboard. A global shortcut closes it, then runs (its
+		// own key only closes it).
+		if k, is_key := ev.(Key); is_key && k in GLOBAL {
+			projects_close(app)
+			if k == .Projects {
+				return
+			}
+		} else {
+			projects_event(app, ev)
+			return
+		}
+	}
 	if app.keys.open {
 		// The Cmd-/ list or the palette has the keyboard. A global shortcut closes it,
 		// then runs (its own key only closes it: Cmd-/ the list, Cmd-P the palette).
-		GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
 		if k, is_key := ev.(Key); is_key && k in GLOBAL {
 			run := app.keys.run
 			keys_close(app)
@@ -288,6 +303,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 	if k, ok := ev.(Key); ok && k == .Palette {
 		prefix_clear(app)
 		palette_open(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Projects {
+		projects_open(app)
 		return
 	}
 	if k, ok := ev.(Key); ok {
@@ -431,7 +450,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			} else {
 				app.search_hidden = len(app.last_search) > 0
 			}
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette:
+		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {
@@ -1030,6 +1049,7 @@ pop_rune :: proc(buf: ^[dynamic]u8) {
 app_destroy :: proc(app: ^App) {
 	delete(app.tabs)
 	keys_destroy(&app.keys)
+	projects_destroy(&app.projects)
 	watcher_stop(&app.watcher)
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)

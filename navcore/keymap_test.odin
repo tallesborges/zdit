@@ -209,6 +209,9 @@ Probe_State :: struct {
 	keys_open:     bool,
 	keys_q:        string,
 	keys_sel:      int,
+	proj_open:     bool,
+	proj_q:        string,
+	proj_sel:      int,
 	jump_pos:      int,
 	jumps:         int,
 	review:        Review_Motion,
@@ -259,6 +262,9 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		keys_open = app.keys.open,
 		keys_q = strings.clone(string(app.keys.query[:]), a),
 		keys_sel = app.keys.sel,
+		proj_open = app.projects.open,
+		proj_q = strings.clone(string(app.projects.query[:]), a),
+		proj_sel = app.projects.sel,
 		jump_pos = app.jump_pos,
 		jumps = len(app.jumps),
 		review = app.review.pending,
@@ -272,6 +278,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 @(private = "file")
 close_all :: proc(app: ^App) {
 	keys_close(app)
+	projects_close(app)
 	tree_query_end(&app.tree)
 	for _ in 0 ..< 4 {
 		if app.mode == .Normal || app.mode == .Tree {
@@ -504,6 +511,17 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		set_text(&app.keys.query, "e")
 		keys_refilter(app)
 		keys_move(app, 2) // a key in the middle: Up and Down both move
+	case .Projects:
+		// Four folders that match "o" (the list keeps them as listed), the second
+		// selected: Up and Down both move.
+		prep_reader(app)
+		projects_open(app)
+		for p in ([]string{"/x/one", "/x/two", "/x/four", "/x/oak", "/x/sun"}) {
+			append(&app.projects.all, strings.clone(p))
+		}
+		set_text(&app.projects.query, "o")
+		projects_refilter(app)
+		projects_move(app, 1)
 	case .Palette:
 		// From the reader; Enter runs "next tab" (the only tab: a message).
 		prep_reader(app)
@@ -617,7 +635,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	for k in Key {
 		if k not_in GLOBAL {
 			append(&events, k)
@@ -628,7 +646,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .History, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette}
+	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .History, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -1154,7 +1172,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 9, Terminal 2, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 2, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

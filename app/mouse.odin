@@ -81,6 +81,20 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 	case .LeftMouseDown, .LeftMouseUp, .MouseMoved, .MouseExited, .ScrollWheel:
 		mouse.events += 1 // not drags: AppKit coalesces them
 	}
+	if st.app.projects.open {
+		// The project list is over everything: a click on a row opens it, elsewhere in
+		// the view closes the list. A click in the title bar is left to the switcher
+		// (again: closes it). The wheel and other buttons do nothing while it is open.
+		#partial switch ev->type() {
+		case .LeftMouseDown:
+			if x, y, inside := mouse_pos(st, ev); inside {
+				projects_click(st, x, y)
+			}
+			return
+		case .OtherMouseDown, .OtherMouseUp, .LeftMouseDragged, .ScrollWheel:
+			return
+		}
+	}
 	if st.app.keys.open {
 		// The Cmd-/ list is over everything: a click closes it and does nothing else; the
 		// wheel and other buttons are ignored while it is open. In the Cmd-P palette a
@@ -559,6 +573,24 @@ palette_click :: proc(st: ^State, x, y: int) {
 	if row := panel_row_at(st, x, y); row >= 0 {
 		if i := ks.scroll + row; i < len(ks.rows) && ks.rows[i].binding >= 0 {
 			ks.sel = i
+			nav.handle_event(&st.app, nav.Key.Enter)
+		}
+	}
+}
+
+// A click while the list is open: on a row it opens it (as Enter), outside the panel it
+// closes the list (as Esc).
+@(private) // package: app tests drive it without a window
+projects_click :: proc(st: ^State, x, y: int) {
+	ps := &st.app.projects
+	st.dirty = true
+	if !in_rect(x, y, st.layout.panel) {
+		nav.handle_event(&st.app, nav.Key.Escape)
+		return
+	}
+	if row := panel_row_at(st, x, y); row >= 0 {
+		if i := ps.scroll + row; i < len(ps.rows) {
+			ps.sel = i
 			nav.handle_event(&st.app, nav.Key.Enter)
 		}
 	}

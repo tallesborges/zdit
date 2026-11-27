@@ -310,7 +310,8 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if l.pane[2] > 0 {
 		build_changes_pane(r, app, l)
 	}
-	defer build_keys_screen(r, app, l) // runs last: the Cmd-/ list is over everything
+	defer build_projects_screen(r, app, l) // runs last: the project list is over everything
+	defer build_keys_screen(r, app, l)
 	defer build_key_hint(r, app, l)
 	defer build_sidebar_tooltip(r, app, l) // over the panels
 	defer build_terminal_tooltip(r, app, l)

@@ -196,6 +196,10 @@ reveal_toggle :: proc(app: ^App) {
 // input) the way Esc does. Returns false when no panel has focus, so the caller can close
 // the window instead.
 close_panel :: proc(app: ^App) -> bool {
+	if app.projects.open {
+		projects_close(app)
+		return true
+	}
 	if app.keys.open {
 		keys_close(app)
 		return true

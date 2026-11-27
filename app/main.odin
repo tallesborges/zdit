@@ -47,6 +47,9 @@ State :: struct {
 	// Starts another process with this argv (argv[0]: the program file); "" on
 	// success, else the reason. nil: spawn_window. Tests record the argv instead.
 	spawn:     proc(argv: []string) -> string,
+	// The folder chooser of the project list's "Open Folder…": the folder, or ok =
+	// false when cancelled. nil: choose_folder_panel. Tests answer instead.
+	choose:    proc(start: string) -> (dir: string, ok: bool),
 	term:      Terminal, // the terminal pane (terminal.odin)
 	// Cmd-J and the status bar's terminal button. nil: terminal_show. Tests record the
 	// call instead (no window).
@@ -402,6 +405,17 @@ Window: Cmd-Shift-N opens a new window on the same folder with the file shown he
        zdit process started from this program file; this window, its tabs, and its
        history stay as they are. While a list previews a place, the new window opens
        that place and the list here stays open. A held-down key opens one window.
+Projects: the button after the traffic lights (the project's initials on its color,
+       its name, and a chevron), Cmd-Option-N, or "open a recent project" in Cmd-P
+       lists the folders zdit opened, newest first (not this one, and not folders that
+       are gone). Type to filter by name or path (Space is a letter), Up/Down choose,
+       Enter or a click opens the folder in a new window, as Cmd-Shift-N does: a new
+       zdit process; this window, its tabs, history, and terminal stay. The last row,
+       Open Folder…, asks for a folder with the system's chooser. Esc, a click outside
+       the list, or the button again closes it. Each normal launch records its folder
+       (at most 30; folders in the system's temporary folders are not recorded) in
+       ~/Library/Application Support/zdit/recent-projects (or $ZDIT_RECENT_PROJECTS);
+       self-tests, --measure, --shot, and --bench do not. Local folders only.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell,
@@ -412,7 +426,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-W (hides the
        panel), Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] / Cmd-Shift-[; Cmd-P (the
        command palette), Cmd-Shift-O, Cmd-T, Cmd-O, Cmd-Option-O, Cmd-Shift-F,
-       Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, and Cmd-/ give the keyboard to the code and
+       Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and Cmd-/ give the keyboard to the code and
        open their view there. When the shell exits, the panel closes and the
        next Cmd-J starts a new shell. Settings: the Ghostty config, then
        ~/Library/Application Support/zdit/ghostty (or $ZDIT_GHOSTTY_CONFIG).
@@ -458,6 +472,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
   --bench     headless: file list, fuzzy match, tree build, project symbol index, and
               file load timings
 Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file),
+     ZDIT_RECENT_PROJECTS (the recent projects file),
      ZDIT_FONTS (jetbrains-sf, the default: JetBrains Mono for code, SF Pro for names,
      paths, and labels in the tree and the lists; system: SF Mono everywhere, the
      earlier look. JetBrains Mono is built in; if it cannot be read, SF Mono is used).`)
@@ -517,6 +532,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	// the defaults and never write the file.
 	if !(measure || still || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse) {
 		nav.prefs_load(&st.app, prefs_path())
+		// The recent projects: this folder first (not a temporary folder).
+		nav.projects_init(&st.app, recent_projects_path())
+		nav.recent_add(st.app.projects.path, root)
 	}
 	if len(opt.file) > 0 && !opt.selftest {
 		if !nav.open_path(&st.app, opt.file) {
@@ -720,6 +738,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			ev = app->nextEventMatchingMask(NS.EventMaskAny, NS.Date.distantPast(), NS.DefaultRunLoopMode, true)
 		}
 		palette_after(st)
+		projects_after(st)
 		chrome_tick(st)
 		terminal_loop(st)
 		app->updateWindows()
