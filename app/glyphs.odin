@@ -125,6 +125,8 @@ JETBRAINS_MONO_TTF := #load("fonts/JetBrainsMono-Regular.ttf")
 
 // The UI font's em size per point of the font size: 13 pt at the default 15.
 UI_FONT_RATIO :: 13.0 / 15.0
+// The project badges' font: 9 pt at the default 15 (as the title bar's badge).
+BADGE_FONT_RATIO :: 9.0 / 15.0
 
 Glyph_Cache :: struct {
 	font:      CTFontRef,
@@ -136,6 +138,8 @@ Glyph_Cache :: struct {
 	size_pt:   f64,
 	glyphs:    map[rune]Glyph,
 	ui_glyphs: map[rune]Glyph,
+	badge_font:   CTFontRef, // the project badges' initials: the system font, small and semibold
+	badge_glyphs: map[rune]Glyph,
 	atlas:     ^MTL.Texture,
 	pack_x:    int,
 	pack_y:    int,
@@ -216,6 +220,8 @@ glyph_cache_init :: proc(gc: ^Glyph_Cache, device: ^MTL.Device, size_pt, scale: 
 			fmt.eprintln("zdit: cannot read the built-in JetBrains Mono; using SF Mono for all text (as ZDIT_FONTS=system)")
 		}
 	}
+	bf := intrinsics.objc_send(rawptr, NSFont, "systemFontOfSize:weight:", NS.Float(size_pt * BADGE_FONT_RATIO), NS.Float(0.3))
+	gc.badge_font = CTFontRef(CFRetain(bf))
 	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.R8Unorm, ATLAS_SIZE, ATLAS_SIZE, false)
 	desc->setUsage({.ShaderRead})
 	desc->setStorageMode(.Shared)
@@ -228,6 +234,7 @@ glyph_cache_set_scale :: proc(gc: ^Glyph_Cache, scale: f64) {
 	gc.scale = scale
 	clear(&gc.glyphs)
 	clear(&gc.ui_glyphs)
+	clear(&gc.badge_glyphs)
 	gc.full = false
 	white: [WHITE * WHITE]u8
 	for &b in white {
@@ -260,6 +267,11 @@ glyph_cache_set_scale :: proc(gc: ^Glyph_Cache, scale: f64) {
 
 glyph_get :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
 	return lookup(gc, gc.font, &gc.glyphs, r)
+}
+
+// A glyph of the badge font (project initials).
+badge_glyph :: proc(gc: ^Glyph_Cache, r: rune) -> Glyph {
+	return lookup(gc, gc.badge_font, &gc.badge_glyphs, r)
 }
 
 // A glyph of the UI font; only when gc.ui_font is set.

@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:fmt"
 import "core:hash"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:sys/posix"
@@ -130,21 +131,136 @@ choose_folder_panel :: proc(start: string) -> (dir: string, ok: bool) {
 
 // ---------------------------------------------------------------- the badge
 
-// Badge colors, picked by a hash of the folder's path: the same project keeps its color.
-@(private = "file")
-BADGE_COLORS := [?]Color {
-	{142, 92, 217, 255},
-	{63, 134, 224, 255},
-	{46, 160, 111, 255},
-	{217, 122, 43, 255},
-	{208, 78, 106, 255},
-	{31, 158, 168, 255},
-	{176, 138, 30, 255},
-	{106, 111, 216, 255},
-}
+// A project's badge color, from a hash of its full path (without a trailing slash): the
+// same folder always gets the same color. There are BADGE_HUES hues, 30 degrees apart,
+// each in two shades, so two folders with the same name get colors that are clearly
+// apart, except one time in BADGE_HUES * 2. Muted: medium saturation and lightness,
+// made darker where needed so the white initials read at BADGE_CONTRAST or more.
+BADGE_CONTRAST :: 4.8
+BADGE_TEXT :: Color{250, 250, 250, 255}
+BADGE_HUES :: 12
 
 project_color :: proc(root: string) -> Color {
-	return BADGE_COLORS[hash.fnv32a(transmute([]u8)root) % len(BADGE_COLORS)]
+	p := strings.trim_right(root, "/") if len(root) > 1 else root
+	h := hash.fnv32a(transmute([]u8)p)
+	// Mixed (MurmurHash3's finalizer): paths that differ in a few letters land on
+	// unrelated hues.
+	h ~= h >> 16
+	h *= 0x85ebca6b
+	h ~= h >> 13
+	h *= 0xc2b2ae35
+	h ~= h >> 16
+	hue := f64(h % BADGE_HUES) * (360.0 / BADGE_HUES) + 10
+	sat := 0.42
+	// The lighter shade: as light as the initials allow, at most 0.46. The darker one:
+	// 0.09 below it.
+	light := 0.46
+	c := hsl_color(hue, sat, light)
+	for contrast_ratio(BADGE_TEXT, c) < BADGE_CONTRAST && light > 0.1 {
+		light -= 0.01
+		c = hsl_color(hue, sat, light)
+	}
+	if (h / BADGE_HUES) % 2 == 1 {
+		c = hsl_color(hue, sat, light - 0.09)
+	}
+	return c
+}
+
+@(private = "file")
+hsl_color :: proc(hue, s, l: f64) -> Color {
+	c := (1 - abs(2 * l - 1)) * s
+	hp := hue / 60
+	x := c * (1 - abs(math.mod(hp, 2) - 1))
+	r, g, b: f64
+	switch {
+	case hp < 1:
+		r, g, b = c, x, 0
+	case hp < 2:
+		r, g, b = x, c, 0
+	case hp < 3:
+		r, g, b = 0, c, x
+	case hp < 4:
+		r, g, b = 0, x, c
+	case hp < 5:
+		r, g, b = x, 0, c
+	case:
+		r, g, b = c, 0, x
+	}
+	m := l - c / 2
+	to :: proc(v: f64) -> u8 {return u8(clamp(math.round(v * 255), 0, 255))}
+	return {to(r + m), to(g + m), to(b + m), 255}
+}
+
+// The WCAG contrast ratio of two colors.
+contrast_ratio :: proc(a, b: Color) -> f64 {
+	lum :: proc(c: Color) -> f64 {
+		ch :: proc(v: u8) -> f64 {
+			x := f64(v) / 255
+			return x / 12.92 if x <= 0.03928 else math.pow((x + 0.055) / 1.055, 2.4)
+		}
+		return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+	}
+	la, lb := lum(a), lum(b)
+	return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+}
+
+// Where a list row's badge goes, in device pixels, for a row at (x, y): two and a third
+// cells wide and 72% of the line high, centered in the row, leaving two thirds of a cell
+// before the name (which starts three cells in, as before).
+project_badge_rect :: proc(gc: ^Glyph_Cache, x, y: int) -> [4]int {
+	cw, lh := gc.cell_w, gc.line_h
+	w := 2 * cw + cw / 3
+	h := lh * 18 / 25
+	return {x, y + (lh - h) / 2, w, h}
+}
+
+// The badge of a list row: the initials in a small semibold font, centered both ways on
+// the project's color, with rounded corners (as the title bar's badge).
+push_project_badge :: proc(r: ^Renderer, root: string, x, y: int) {
+	gc := &r.gc
+	b := project_badge_rect(gc, x, y)
+	push_round_rect(r, b[0], b[1], b[2], b[3], max(2, b[3] * 2 / 9), project_color(root))
+	ini := project_initials(nav.project_name(root))
+	// The ink box of the initials: its width and its top and bottom from the baseline.
+	w := 0.0
+	top, bot := max(i32), min(i32)
+	for ch in ini {
+		g := badge_glyph(gc, ch)
+		w += f64(g.adv)
+		if g.w > 0 {
+			top, bot = min(top, g.oy), max(bot, g.oy + g.h)
+		}
+	}
+	if top > bot {
+		return
+	}
+	// Pen and baseline that put the box in the badge's middle.
+	pen := f64(b[0]) + (f64(b[2]) - w) / 2
+	base := b[1] + b[3] / 2 - int(top + bot) / 2
+	for ch in ini {
+		g := badge_glyph(gc, ch)
+		if g.w > 0 {
+			append(&r.insts, Inst{pos = {f32(int(math.round(pen)) + int(g.ox)), f32(base + int(g.oy))}, size = {f32(g.w), f32(g.h)}, uv = {f32(g.u), f32(g.v)}, uv_size = {f32(g.w), f32(g.h)}, color = BADGE_TEXT})
+		}
+		pen += f64(g.adv)
+	}
+}
+
+// A filled rectangle with corners rounded by `rad` pixels: one rect for the middle and
+// one row of pixels per line of each corner.
+push_round_rect :: proc(r: ^Renderer, x, y, w, h, radius: int, color: Color) {
+	rad := min(radius, w / 2, h / 2)
+	if rad <= 0 {
+		push_rect(r, x, y, w, h, color)
+		return
+	}
+	push_rect(r, x, y + rad, w, h - 2 * rad, color)
+	for i in 0 ..< rad {
+		d := f64(rad) - f64(i) - 0.5
+		inset := rad - int(math.round(math.sqrt(max(f64(rad * rad) - d * d, 0))))
+		push_rect(r, x + inset, y + i, w - 2 * inset, 1, color)
+		push_rect(r, x + inset, y + h - 1 - i, w - 2 * inset, 1, color)
+	}
 }
 
 // Two letters for the badge, upper case: the first letters of the first two words
@@ -240,11 +356,7 @@ build_projects_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		path := nav.project_row_path(app, row)
 		name := nav.project_name(path)
-		// The badge: two cells, the initials on the project's color.
-		inset := max(1, lh / 10)
-		push_rect(r, x, ry + inset, 2 * cw, lh - 2 * inset, project_color(path))
-		ini := project_initials(name)
-		push_str(r, ini, x + (2 - utf8.rune_count(ini)) * cw / 2, ry, Color{255, 255, 255, 255})
+		push_project_badge(r, path, x, ry)
 		nx := x + 3 * cw
 		right := px + pw - cw
 		if selected || hover {
@@ -368,8 +480,8 @@ switcher_badge :: proc(root: string) -> ^NS.Image {
 	msgSend(nil, fill, "setFill")
 	path := msgSend(^NS.Object, NSBezierPath, "bezierPathWithRoundedRect:xRadius:yRadius:", NS.Rect{{0, 0}, {S, S}}, NS.Float(4), NS.Float(4))
 	msgSend(nil, path, "fill")
-	white := NS.Color.colorWithSRGBRed(1, 1, 1, 1)
-	text := attributed(project_initials(nav.project_name(root)), 9, 0.4, white)
+	white := NS.Color.colorWithSRGBRed(NS.Float(BADGE_TEXT.r) / 255, NS.Float(BADGE_TEXT.g) / 255, NS.Float(BADGE_TEXT.b) / 255, 1)
+	text := attributed(project_initials(nav.project_name(root)), 9.5, 0.3, white) // semibold, as the list's badge
 	size := msgSend(NS.Size, text, "size")
 	msgSend(nil, text, "drawAtPoint:", NS.Point{(S - size.width) / 2, (S - size.height) / 2})
 	msgSend(nil, NSGraphicsContext, "restoreGraphicsState")

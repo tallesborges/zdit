@@ -122,13 +122,23 @@ test_project_badge :: proc(t: ^testing.T) {
 	testing.expect_value(t, project_initials("ação"), "AÇ")
 	testing.expect_value(t, project_initials("x"), "X")
 	testing.expect_value(t, project_initials("---"), "?")
+	// The color: the same for the same folder (a trailing slash too), from the full
+	// path (two folders named "web" differ), muted, and the initials readable on it.
 	testing.expect_value(t, project_color("/a/zdit"), project_color("/a/zdit"))
+	testing.expect_value(t, project_color("/a/zdit/"), project_color("/a/zdit"))
+	testing.expect(t, project_color("/work/apps/web") != project_color("/work/libs/web"))
+	testing.expect(t, project_color("/Users/me/code/web") != project_color("/Users/me/code/web2"))
 	colors: map[Color]bool
 	defer delete(colors)
-	for i in 0 ..< 32 {
-		colors[project_color(fmt.tprintf("/p/%d", i))] = true
+	for i in 0 ..< 200 {
+		c := project_color(fmt.tprintf("/projects/p%d", i))
+		colors[c] = true
+		testing.expectf(t, contrast_ratio(BADGE_TEXT, c) >= BADGE_CONTRAST, "%v: %.2f", c, contrast_ratio(BADGE_TEXT, c))
+		hi, lo := max(c.r, c.g, c.b), min(c.r, c.g, c.b)
+		testing.expectf(t, int(hi) - int(lo) <= 110 && hi >= 70, "%v: not muted", c) // no neon, no black
 	}
-	testing.expect(t, len(colors) > 3)
+	testing.expect_value(t, len(colors), BADGE_HUES * 2) // every hue and shade is used
+	testing.expect(t, abs(contrast_ratio({255, 255, 255, 255}, {0, 0, 0, 255}) - 21) < 0.01)
 	// The switcher's room follows the window, within bounds.
 	testing.expect_value(t, switcher_room(100), 48)
 	testing.expect_value(t, switcher_room(600), 180)
@@ -417,7 +427,7 @@ test_projects_render :: proc(t: ^testing.T) {
 	session_activate(st, st.sessions[0])
 	app := &st.app
 	testing.expect(t, renderer_init(&st.r, device))
-	glyph_cache_init(&st.r.gc, device, 15, 2)
+	glyph_cache_init(&st.r.gc, device, 15, 2, DEFAULT_FONT_SET) // the app's fonts
 	st.scale = 2
 	st.px_w, st.px_h = 2000, 1200
 	nav.handle_event(app, nav.Key.Projects)
@@ -459,11 +469,41 @@ test_projects_render :: proc(t: ^testing.T) {
 			continue
 		}
 		path := nav.project_row_path(app, row)
-		badge := colors_in(px, capture.w, x, row_y(p, gc, i), 2 * gc.cell_w, gc.line_h)
-		testing.expect(t, badge[project_color(path)], fmt.tprintf("row %d: badge color", i))
+		b := project_badge_rect(gc, x, row_y(p, gc, i))
+		// The badge: its color inside, the row's background at a corner (rounded) and
+		// above and below it (room to breathe); white initials in its middle.
+		mid := colors_in(px, capture.w, b[0] + 1, b[1] + b[3] / 2, b[2] - 2, 1)
+		testing.expect(t, mid[project_color(path)], fmt.tprintf("row %d: badge color", i))
+		testing.expect(t, mid[BADGE_TEXT], fmt.tprintf("row %d: initials", i))
+		row_bg := C_SELECT if i == ps.sel else C_PANEL
+		corner := colors_in(px, capture.w, b[0], b[1], 1, 1)
+		testing.expect(t, !corner[project_color(path)], fmt.tprintf("row %d: square corner", i))
+		above := colors_in(px, capture.w, b[0] + b[2] / 2, row_y(p, gc, i) + 1, 1, 1)
+		testing.expect(t, above[row_bg], fmt.tprintf("row %d: no room above the badge", i))
+		// The initials are centered: as much badge color left of the text as right.
+		left, right := -1, -1
+		for xx in b[0] ..< b[0] + b[2] {
+			col := colors_in(px, capture.w, xx, b[1], 1, b[3])
+			if col[BADGE_TEXT] || len(col) > 2 {
+				if left < 0 {
+					left = xx
+				}
+				right = xx
+			}
+		}
+		testing.expect(t, left > b[0] && right < b[0] + b[2] - 1, fmt.tprintf("row %d: initials reach the edge", i))
+		testing.expectf(t, abs((left - b[0]) - (b[0] + b[2] - 1 - right)) <= gc.cell_w / 2, "row %d: initials off center (%d left, %d right)", i, left - b[0], b[0] + b[2] - 1 - right)
 		name := colors_in(px, capture.w, x + 3 * gc.cell_w, row_y(p, gc, i), 2 * gc.cell_w, gc.line_h)
 		testing.expect(t, name[C_FG], fmt.tprintf("row %d: name in the text color", i))
 	}
+	// The two folders named "web" (their colors come from their paths: test_project_badge).
+	web := 0
+	for row in ps.rows {
+		if row.kind == .Recent && nav.project_name(nav.project_row_path(app, row)) == "web" {
+			web += 1
+		}
+	}
+	testing.expect_value(t, web, 2)
 	// The shown project (here, row 1): the check mark after its name.
 	mark := colors_in(px, capture.w, x + 3 * gc.cell_w, row_y(p, gc, 1), p[2] / 3, gc.line_h)
 	testing.expect(t, mark[C_ACCENT], "the shown project's check mark")
