@@ -169,9 +169,7 @@ History :: struct {
 	gen:         int, // bumped by each full read: older list reads are dropped
 	dirty:       bool, // HEAD, refs, or the index changed since the last read
 	refreshes:   int, // full reads started (tests and diagnostics)
-	want:        string, // owned: the diff to show when it is read
-	want_rev:    int, // rows_rev and sel when it was asked for: the user moved on otherwise
-	want_sel:    int,
+	want:        string, // owned: the diff to show when it is read (the last one asked for)
 	q:           Side_Query, // f and / (sidebar_query.odin)
 	saved:       History_Saved, // the full list while a filter shows its matches
 	fgen:        int, // bumped by each filter search: older ones are dropped
@@ -914,7 +912,6 @@ history_open_file :: proc(app: ^App) {
 	}
 	delete(h.want)
 	h.want = strings.clone(key)
-	h.want_rev, h.want_sel = h.rows_rev, h.sel
 	set_message(app, "%s %s: reading the diff…", c.short, f.path)
 	for j in h.jobs {
 		if j.kind == .Diff && j.key == key {
@@ -961,10 +958,30 @@ history_take_diff :: proc(app: ^App, job: ^History_Job) {
 		d = history_diff_doc(c, f, job.out, job.cut)
 		h.diffs[strings.clone(job.key)] = d
 	}
-	// Shown only when the user did not move on meanwhile.
-	if want && app.mode == .Changes && app.changes.tab == .History && h.rows_rev == h.want_rev && h.sel == h.want_sel {
+	// Shown only when the user did not move on meanwhile: History still has the keyboard
+	// and that file is still selected. The rows may have been rebuilt (a size read): the
+	// selection stays on its file then.
+	if want && app.mode == .Changes && app.changes.tab == .History && history_sel_is(h, job.key) {
 		history_show_diff(app, d)
 	}
+}
+
+// Whether the selected row is the file of diff key `key` (diff_key).
+@(private)
+history_sel_is :: proc(h: ^History, key: string) -> bool {
+	if h.sel < 0 || h.sel >= len(h.rows) || h.rows[h.sel].kind != .File {
+		return false
+	}
+	row := h.rows[h.sel]
+	if row.commit < 0 || row.commit >= len(h.commits) {
+		return false
+	}
+	hash := h.commits[row.commit].hash
+	cf, ok := h.files[hash]
+	if !ok || row.file < 0 || row.file >= len(cf.files) {
+		return false
+	}
+	return diff_key(hash, cf.files[row.file].path) == key
 }
 
 @(private)
