@@ -309,7 +309,13 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        (+added -removed, binary, renamed); on a file it shows that commit's diff of it
        in the reader, read-only and not the file on disk (Ctrl-O goes back). A commit
        is compared with its first parent: a merge too (a note says so), a root commit
-       with nothing. h/Left closes a commit or goes up to it. m (or the "mine" box)
+       with nothing. Each commit's second row also shows its size, muted: how many
+       files it changed (in this folder) and +added −removed lines in soft green and
+       red (binary files count as files only; "no files" for an empty one). Sizes are
+       read in the background for the commits on screen once the list stops moving
+       (at most two git processes at a time) and kept, so opening one needs no git; a
+       narrow sidebar shows the line counts only, or nothing.
+       h/Left closes a commit or goes up to it. m (or the "mine" box)
        keeps only commits whose author email is your user.email; without one it stays
        off. r reads again; HEAD, branch, and index changes read it again by themselves.
        Read-only: nothing stages, checks out, or rewrites history. No branch graph.
@@ -722,9 +728,16 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			wait = NS.Date.distantPast()
 		} else if st.app.has_files && !st.app.files_done {
 			wait = NS.Date_dateWithTimeIntervalSinceNow(0.016) // poll the background file list
-		} else if d, ok := nav.key_hint_wait(&st.app); ok {
-			// One timed wait for the which-key hint; nothing runs until it is due.
-			wait = NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(time.duration_seconds(d)) + 0.002)
+		} else {
+			// One timed wait for the which-key hint or the History sizes; nothing runs
+			// until the first is due.
+			d, ok := nav.key_hint_wait(&st.app)
+			if sd, sok := nav.history_stats_wait(&st.app); sok && (!ok || sd < d) {
+				d, ok = sd, true
+			}
+			if ok {
+				wait = NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(time.duration_seconds(d)) + 0.002)
+			}
 		}
 		ev := app->nextEventMatchingMask(NS.EventMaskAny, wait, NS.DefaultRunLoopMode, true)
 		for ev != nil {

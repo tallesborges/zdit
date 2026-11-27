@@ -164,8 +164,17 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 		case .Info:
 			c := h.commits[row.commit]
 			w := push_ui_str(r, c.short, text_x, y, C_FG if selected else C_CHEVRON)
+			avail := right - text_x - w
+			if s, ok := nav.history_commit_stats(app, row.commit); ok {
+				// The size at the right, when it leaves room for the author.
+				parts := commit_stats_fit(gc, s, avail - ui_width(gc, "  ") - HISTORY_AUTHOR_MIN * cw)
+				if sw := commit_stats_width(gc, parts); sw > 0 {
+					build_commit_stats(r, parts, right - sw, y, selected)
+					avail -= sw + cw
+				}
+			}
 			rest := fmt.tprintf("  %s · %s", c.author, c.date)
-			push_ui_clipped(r, rest, text_x + w, y, C_FG if selected else C_DIM, max(right - text_x - w, cw))
+			push_ui_clipped(r, rest, text_x + w, y, C_FG if selected else C_DIM, max(avail, cw))
 		case .Note:
 			text := nav.history_note_text(app, row)
 			x := pane_depth_x(gc, l, 1) + g.icon_x
@@ -212,6 +221,81 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 		start := (track - tlen) * h.scroll / max(total - h.view_rows, 1)
 		w := max(2, cw * 3 / 8)
 		push_rect(r, px + pw - w - bw, lh + start, w, tlen, C_BAR_THUMB)
+	}
+}
+
+// Cells kept for the author on a commit's info row before its size is left out.
+HISTORY_AUTHOR_MIN :: 8
+
+// Subdued line counts on the info rows: the Changes tab's green and red, a quarter of
+// the way to the panel color.
+C_STAT_ADD :: Color{123, 156, 102, 255}
+C_STAT_DEL :: Color{177, 91, 99, 255}
+
+// A commit's size as drawn: the files ("3 files", "1 binary file", "no files", "40+
+// files") then "+12" and "−4" (a part is "" when it is not shown).
+Stats_Parts :: struct {
+	files, plus, minus: string,
+}
+
+commit_stats_parts :: proc(s: nav.Commit_Stats, with_files := true) -> (p: Stats_Parts) {
+	if with_files {
+		switch {
+		case s.files == 0:
+			p.files = "no files"
+		case s.binaries == s.files:
+			p.files = fmt.tprintf("%d%s binary %s", s.files, "+" if s.cut else "", "file" if s.files == 1 else "files")
+		case:
+			p.files = fmt.tprintf("%d%s %s", s.files, "+" if s.cut else "", "file" if s.files == 1 else "files")
+		}
+	}
+	if s.added > 0 {
+		p.plus = fmt.tprintf("+%d", s.added)
+	}
+	if s.removed > 0 {
+		p.minus = fmt.tprintf("−%d", s.removed)
+	}
+	return
+}
+
+commit_stats_width :: proc(gc: ^Glyph_Cache, p: Stats_Parts) -> int {
+	w, n := 0, 0
+	gap := ui_width(gc, " ")
+	for part in ([]string{p.files, p.plus, p.minus}) {
+		if len(part) > 0 {
+			w += ui_width(gc, part) + (gap if n > 0 else 0)
+			n += 1
+		}
+	}
+	return w
+}
+
+// The most of the size that fits in `room` pixels: all of it, else the line counts
+// alone (or the files when there are no line counts), else nothing.
+commit_stats_fit :: proc(gc: ^Glyph_Cache, s: nav.Commit_Stats, room: int) -> Stats_Parts {
+	full := commit_stats_parts(s)
+	if commit_stats_width(gc, full) <= room {
+		return full
+	}
+	lines := commit_stats_parts(s, false)
+	if len(lines.plus) + len(lines.minus) > 0 && commit_stats_width(gc, lines) <= room {
+		return lines
+	}
+	return {}
+}
+
+build_commit_stats :: proc(r: ^Renderer, p: Stats_Parts, x, y: int, selected: bool) {
+	gc := &r.gc
+	gap := ui_width(gc, " ")
+	at := x
+	if len(p.files) > 0 {
+		at += push_ui_str(r, p.files, at, y, C_FG if selected else C_DIM) + gap
+	}
+	if len(p.plus) > 0 {
+		at += push_ui_str(r, p.plus, at, y, on_select(C_STAT_ADD) if selected else C_STAT_ADD) + gap
+	}
+	if len(p.minus) > 0 {
+		push_ui_str(r, p.minus, at, y, on_select(C_STAT_DEL) if selected else C_STAT_DEL)
 	}
 }
 

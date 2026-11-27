@@ -8,6 +8,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 import "../syntax"
 
@@ -20,6 +21,13 @@ import "../syntax"
 // on disk (Document.git_view), read when first opened. A commit is compared with its
 // first parent (a merge too: the note row says so), a root commit with nothing.
 //
+// Each commit's size shows on its info row: how many files it changed and the lines
+// added and removed, the same list its files come from when it is opened (first parent,
+// this folder only). They are read in the background for the commits on screen only,
+// once the list has not moved for HISTORY_STATS_SETTLE, at most HISTORY_STATS_JOBS git
+// processes at a time, and kept by hash with the files, so opening the commit after
+// that needs no git.
+//
 // "Only mine" (m) keeps the commits whose author email is the local user.email; with
 // no user.email set it stays off and says so. HEAD, refs, and index changes read the
 // list again (while the tab is shown, else when it is shown next); a commit's files and
@@ -27,6 +35,8 @@ import "../syntax"
 // and nothing here stages, checks out, or writes the index.
 
 HISTORY_PAGE :: 200
+HISTORY_STATS_SETTLE :: 150 * time.Millisecond
+HISTORY_STATS_JOBS :: 2 // file lists read at a time for the sizes
 MAX_HISTORY_DIFF :: 8 * 1024 * 1024 // bytes of one diff shown; longer is cut
 MAX_HISTORY_OUT :: 16 * 1024 * 1024 // bytes of a log page or a file list
 
@@ -58,6 +68,16 @@ Commit_Files :: struct {
 	arena: virtual.Arena, // owns files and their paths
 	files: []Commit_File,
 	error: string, // static text
+	stats: Commit_Stats, // summed when read
+}
+
+// A commit's size: its files (binary ones too) and the lines of its text files.
+Commit_Stats :: struct {
+	files:    int,
+	added:    int,
+	removed:  int,
+	binaries: int,
+	cut:      bool, // the list was cut: more files than counted
 }
 
 History_Row_Kind :: enum u8 {
@@ -156,6 +176,12 @@ History :: struct {
 	saved:       History_Saved, // the full list while a filter shows its matches
 	fgen:        int, // bumped by each filter search: older ones are dropped
 	fscanned:    int, // commits a filter's searches went through (the next page skips them)
+	// The sizes (history_stats_tick): which commits were on screen, since when, and
+	// whether some of them still need their files read.
+	stats_sig:   u64,
+	stats_since: time.Tick,
+	stats_due:   bool,
+	stats_reads: int, // file lists started for the sizes (tests and diagnostics)
 }
 
 // ---------------------------------------------------------------- the tab
@@ -531,6 +557,7 @@ history_poll :: proc(app: ^App) -> bool {
 	if h.dirty && history_shown(app) && !history_reading(app) {
 		history_refresh(app)
 	}
+	history_stats_tick(app)
 	return changed
 }
 
@@ -671,6 +698,106 @@ history_files_wanted :: proc(app: ^App, c: History_Commit) {
 	history_job_start(app, job)
 }
 
+// ---------------------------------------------------------------- sizes
+
+// The size of commit `i` of the list, when its files were read; ok is false before that
+// and when git failed.
+history_commit_stats :: proc(app: ^App, i: int) -> (s: Commit_Stats, ok: bool) {
+	h := &app.history
+	if i < 0 || i >= len(h.commits) {
+		return
+	}
+	cf, has := h.files[h.commits[i].hash]
+	if !has || (len(cf.error) > 0 && !cf.stats.cut) {
+		return
+	}
+	return cf.stats, true
+}
+
+// The commits on screen: their rows from the scroll position on (temp allocator).
+@(private)
+history_visible_commits :: proc(app: ^App) -> []int {
+	h := &app.history
+	out := make([dynamic]int, context.temp_allocator)
+	end := min(h.scroll + max(h.view_rows, 1), len(h.rows))
+	for i in h.scroll ..< end {
+		row := h.rows[i]
+		if (row.kind == .Commit || row.kind == .Info) && (len(out) == 0 || out[len(out) - 1] != row.commit) {
+			append(&out, row.commit)
+		}
+	}
+	return out[:]
+}
+
+@(private)
+history_files_jobs :: proc(h: ^History) -> int {
+	n := 0
+	for j in h.jobs {
+		n += 1 if j.kind == .Files else 0
+	}
+	return n
+}
+
+// Called by history_poll: when the commits on screen have not changed for
+// HISTORY_STATS_SETTLE, reads the files of those that have none yet, newest first, at
+// most HISTORY_STATS_JOBS at a time (a finished read wakes the poll for the next).
+@(private)
+history_stats_tick :: proc(app: ^App) {
+	h := &app.history
+	if !history_shown(app) || !h.loaded {
+		return
+	}
+	visible := history_visible_commits(app)
+	sig: u64 = 14695981039346656037
+	for i in visible {
+		for b in transmute([]u8)h.commits[i].hash {
+			sig = (sig ~ u64(b)) * 1099511628211
+		}
+	}
+	if sig != h.stats_sig {
+		h.stats_sig = sig
+		h.stats_since = time.tick_now()
+		h.stats_due = len(visible) > 0
+		return
+	}
+	if !h.stats_due || time.tick_since(h.stats_since) < HISTORY_STATS_SETTLE {
+		return
+	}
+	running := history_files_jobs(h)
+	outer: for i in visible {
+		c := h.commits[i]
+		if c.hash in h.files {
+			continue
+		}
+		for j in h.jobs {
+			if j.kind == .Files && j.key == c.hash {
+				continue outer
+			}
+		}
+		if running >= HISTORY_STATS_JOBS {
+			return // still due: the next finished read starts more
+		}
+		history_files_wanted(app, c)
+		h.stats_reads += 1
+		running += 1
+	}
+	h.stats_due = false
+}
+
+// How long the event loop may sleep before the sizes of the commits on screen are due;
+// ok is false when nothing waits for time (a running read wakes the loop itself).
+history_stats_wait :: proc(app: ^App) -> (wait: time.Duration, ok: bool) {
+	h := &app.history
+	if !h.stats_due || !history_shown(app) {
+		return 0, false
+	}
+	left := HISTORY_STATS_SETTLE - time.tick_since(h.stats_since)
+	if left <= 0 {
+		return 0, false
+	}
+	return left, true
+}
+
 // Appends owned copies of `args` to the job's git command.
 @(private)
 job_args :: proc(job: ^History_Job, args: ..string) {
@@ -686,7 +813,8 @@ history_take_files :: proc(app: ^App, job: ^History_Job) {
 		return
 	}
 	cf := new(Commit_Files)
-	if virtual.arena_init_growing(&cf.arena) != nil {
+	// Small blocks: most lists are short, and one is kept per commit seen.
+	if virtual.arena_init_growing(&cf.arena, 16 * 1024) != nil {
 		free(cf)
 		return
 	}
@@ -698,9 +826,25 @@ history_take_files :: proc(app: ^App, job: ^History_Job) {
 		if job.cut {
 			cf.error = "too many files: the list is cut"
 		}
+		cf.stats.cut = job.cut
+		cf.stats.files = len(cf.files)
+		for f in cf.files {
+			if f.binary {
+				cf.stats.binaries += 1
+			}
+			cf.stats.added += f.added
+			cf.stats.removed += f.removed
+		}
 	}
 	h.files[strings.clone(job.key)] = cf
+	// A list scrolled away from the selection (the wheel) keeps its place: a size read
+	// for the commits on screen must not move it.
+	scroll := h.scroll
+	shown := h.sel >= h.scroll && h.sel < h.scroll + max(h.view_rows, 1)
 	history_rebuild(app)
+	if !shown {
+		h.scroll = clamp(scroll, 0, max(len(h.rows) - max(h.view_rows, 1), 0))
+	}
 }
 
 // Parses `git diff-tree -z --raw --numstat`: the raw entries (status and paths), then

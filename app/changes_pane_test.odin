@@ -440,6 +440,15 @@ test_changes_pane_preview :: proc(t: ^testing.T) {
 // Draws one frame into a texture and saves it as PNG.
 @(private)
 offscreen_png :: proc(t: ^testing.T, st: ^State, w, h: int, path: string) {
+	c := offscreen_capture(t, st, w, h, path)
+	if c.buffer != nil {
+		c.buffer->release()
+	}
+}
+
+// Renders a frame offscreen and returns its pixels (BGRA; the caller releases the
+// buffer). With a path, also saves it there as PNG (then the pixels are RGBA).
+offscreen_capture :: proc(t: ^testing.T, st: ^State, w, h: int, path: string) -> Capture {
 	r := &st.r
 	l := layout(&st.app, &r.gc, w, h)
 	st.layout = l
@@ -471,11 +480,18 @@ offscreen_png :: proc(t: ^testing.T, st: ^State, w, h: int, path: string) {
 	enc->endEncoding()
 	capture := Capture{w = w, h = h}
 	capture.buffer = r.device->newBufferWithLength(NS.UInteger(w * h * 4), {})
-	defer capture.buffer->release()
 	blit := cb->blitCommandEncoder()
 	blit->copyFromTextureEx(tex, 0, 0, {0, 0, 0}, {NS.Integer(w), NS.Integer(h), 1}, capture.buffer, 0, NS.UInteger(w * 4), NS.UInteger(w * h * 4))
 	blit->endEncoding()
 	cb->commit()
 	cb->waitUntilCompleted()
-	testing.expect_value(t, save_capture(&capture, path), 0)
+	if len(path) > 0 {
+		// save_capture turns the pixels to RGBA; the checks read a copy made before.
+		px := capture.buffer->contentsAsSlice([]u8)[:w * h * 4]
+		keep := make([]u8, len(px), context.temp_allocator)
+		copy(keep, px)
+		testing.expect_value(t, save_capture(&capture, path), 0)
+		copy(px, keep)
+	}
+	return capture
 }
