@@ -46,7 +46,7 @@ free_env :: proc(e: ^Env) {
 
 @(private = "file")
 sh :: proc(t: ^testing.T, dir, script: string) -> bool {
-	state, out, errout, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, out, errout, err := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	ok := err == nil && state.exit_code == 0
 	testing.expectf(t, ok, "shell failed: %s\n%s%s", script, string(out), string(errout))
 	return ok
@@ -54,7 +54,7 @@ sh :: proc(t: ^testing.T, dir, script: string) -> bool {
 
 @(private = "file")
 sh_out :: proc(dir, script: string) -> string {
-	_, out, _, _ := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	_, out, _, _ := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	return string(out)
 }
 

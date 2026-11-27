@@ -129,7 +129,7 @@ mouse_setup :: proc(dir: string) -> bool {
 		_ = os.write_entire_file(fmt.tprintf("%s/many/f%02d.txt", dir, i), "x\n")
 	}
 	for cmd in ([][]string{{"git", "init", "-q"}, {"git", "add", ".gitignore", "src", MOUSE_OTHER}}) {
-		state, out, errout, err := os.process_exec({working_dir = dir, command = cmd}, context.temp_allocator)
+		state, out, errout, err := nav.process_exec({working_dir = dir, command = cmd}, context.temp_allocator)
 		if err != nil || state.exit_code != 0 {
 			fmt.eprintfln("zdit: %v failed: %s", cmd, string(errout))
 			return false

@@ -18,7 +18,7 @@ make_env :: proc(t: ^testing.T, e: ^Env, script: string) -> bool {
 	dir, err := os.make_directory_temp(tmp, "zdit-review-*", context.allocator)
 	testing.expect(t, err == nil)
 	e.dir = dir
-	state, out, errout, perr := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, out, errout, perr := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup failed: %s%s", string(out), string(errout)) {
 		return false
 	}
@@ -168,7 +168,7 @@ touch a.txt
 
 @(private = "file")
 func_out :: proc(dir, script: string) -> string {
-	_, out, _, _ := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	_, out, _, _ := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	return string(out)
 }
 
@@ -526,7 +526,7 @@ rm ../idx.txt`
 
 @(private = "file")
 sh_ok :: proc(t: ^testing.T, dir, script: string) -> bool {
-	state, out, errout, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, out, errout, err := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	ok := err == nil && state.exit_code == 0
 	testing.expectf(t, ok, "shell failed: %s\n%s%s", script, string(out), string(errout))
 	return ok

@@ -90,7 +90,7 @@ test_panel_click :: proc(t: ^testing.T) {
 	for i in 0 ..< 30 {
 		put(&e, fmt.tprintf("many/f%02d.txt", i), "needle\n" if i == 7 else "x\n")
 	}
-	state, out, errout, gerr := os.process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.temp_allocator)
+	state, out, errout, gerr := process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.temp_allocator)
 	_, _ = out, errout
 	testing.expect(t, gerr == nil && state.exit_code == 0)
 	app := &e.app

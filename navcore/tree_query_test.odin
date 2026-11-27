@@ -34,7 +34,7 @@ make_env :: proc(t: ^testing.T, e: ^Env) -> bool {
 	dir, err := os.make_directory_temp(tmp, "zdit-tree-query-*", context.allocator)
 	testing.expect(t, err == nil)
 	e.dir = dir
-	state, out, errout, perr := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", SCRIPT}}, context.temp_allocator)
+	state, out, errout, perr := process_exec({working_dir = dir, command = {"/bin/sh", "-c", SCRIPT}}, context.temp_allocator)
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup failed: %s%s", string(out), string(errout)) {
 		return false
 	}

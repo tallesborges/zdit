@@ -90,7 +90,7 @@ teardown :: proc(f: ^Fixture) {
 
 @(private = "file")
 run_cmd :: proc(dir: string, cmd: ..string) {
-	state, out, errout, _ := os.process_exec({working_dir = dir, command = cmd}, context.allocator)
+	state, out, errout, _ := process_exec({working_dir = dir, command = cmd}, context.allocator)
 	delete(out)
 	delete(errout)
 	_ = state

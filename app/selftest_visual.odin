@@ -177,7 +177,7 @@ vtest_worker :: proc(t: ^Visual_Test) {
 		if len(s.shell) > 0 {
 			// Let the keys land first, so the edit happens while the selection is shown.
 			time.sleep(100 * time.Millisecond)
-			state, out, errout, err := os.process_exec({working_dir = t.root, command = {"/bin/sh", "-c", s.shell}}, context.allocator)
+			state, out, errout, err := nav.process_exec({working_dir = t.root, command = {"/bin/sh", "-c", s.shell}}, context.allocator)
 			if err != nil || state.exit_code != 0 {
 				fmt.eprintfln("selftest-visual: shell step failed: %s\n%s", s.shell, string(errout))
 			}

@@ -12,7 +12,7 @@ import "core:time"
 
 @(private = "file")
 sh :: proc(dir, script: string) -> bool {
-	state, _, _, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, _, _, err := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	return err == nil && state.exit_code == 0
 }
 

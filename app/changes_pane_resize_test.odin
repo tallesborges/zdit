@@ -53,7 +53,7 @@ printf 'one\n' > a.txt
 git add -A && git commit -q -m base
 printf 'two\n' >> a.txt
 `
-	state, out, errout, perr := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, out, errout, perr := nav.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup: %s%s", string(out), string(errout)) {
 		return
 	}

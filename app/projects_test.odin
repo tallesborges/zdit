@@ -267,7 +267,7 @@ test_project_sessions :: proc(t: ^testing.T) {
 	proj_setup(t, &env)
 	defer proj_teardown(&env)
 	for p in ([]string{env.here, env.other}) {
-		state, _, _, _ := os.process_exec({working_dir = p, command = {"/bin/sh", "-c", "git init -q . && git add -A && git -c user.email=a@b.c -c user.name=a -c commit.gpgsign=false commit -q -m base"}}, context.temp_allocator)
+		state, _, _, _ := nav.process_exec({working_dir = p, command = {"/bin/sh", "-c", "git init -q . && git add -A && git -c user.email=a@b.c -c user.name=a -c commit.gpgsign=false commit -q -m base"}}, context.temp_allocator)
 		testing.expect(t, state.exit_code == 0)
 	}
 	st := env.st

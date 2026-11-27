@@ -52,7 +52,7 @@ test_sidebar_query_pane :: proc(t: ^testing.T) {
 		_ = os.remove_all(dir)
 		delete(dir)
 	}
-	state, out, errout, perr := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", SCRIPT}}, context.temp_allocator)
+	state, out, errout, perr := nav.process_exec({working_dir = dir, command = {"/bin/sh", "-c", SCRIPT}}, context.temp_allocator)
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup failed: %s%s", string(out), string(errout)) {
 		return
 	}

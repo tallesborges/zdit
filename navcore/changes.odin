@@ -621,7 +621,7 @@ git_start :: proc(job: ^Changes_Job, i: int, root: string, cmd: []string) {
 	if perr != nil {
 		return
 	}
-	process, serr := os.process_start({working_dir = root, command = cmd, stdout = wr})
+	process, serr := process_start({working_dir = root, command = cmd, stdout = wr})
 	os.close(wr)
 	if serr != nil {
 		os.close(rd)

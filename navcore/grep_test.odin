@@ -24,7 +24,7 @@ make_env :: proc(t: ^testing.T, e: ^Env, files: []string, git := true) {
 		write(e, files[i], files[i + 1])
 	}
 	if git {
-		state, out, errout, _ := os.process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.allocator)
+		state, out, errout, _ := process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.allocator)
 		delete(out)
 		delete(errout)
 		_ = state

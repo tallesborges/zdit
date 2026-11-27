@@ -124,7 +124,7 @@ keys_setup :: proc(dir: string) -> bool {
 	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, KEYS_UTIL), "pub fn util() {}\n")
 	_ = os.write_entire_file(fmt.tprintf("%s/README.md", dir), "# Keys\n")
 	for cmd in ([][]string{{"git", "init", "-q"}, {"git", "add", "."}}) {
-		state, out, errout, err := os.process_exec({working_dir = dir, command = cmd}, context.allocator)
+		state, out, errout, err := nav.process_exec({working_dir = dir, command = cmd}, context.allocator)
 		delete(out)
 		delete(errout)
 		if err != nil || state.exit_code != 0 {

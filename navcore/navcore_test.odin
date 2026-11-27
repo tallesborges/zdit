@@ -123,7 +123,7 @@ write_file :: proc(dir, rel, data: string) {
 
 @(private = "file")
 run :: proc(dir: string, cmd: ..string) -> bool {
-	state, out, errout, err := os.process_exec({working_dir = dir, command = cmd}, context.allocator)
+	state, out, errout, err := process_exec({working_dir = dir, command = cmd}, context.allocator)
 	delete(out)
 	delete(errout)
 	return err == nil && state.exit_code == 0

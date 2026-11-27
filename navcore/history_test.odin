@@ -19,7 +19,7 @@ Env :: struct {
 
 @(private = "file")
 sh :: proc(dir, script: string) -> (string, bool) {
-	state, out, errout, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, out, errout, err := process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	return strings.concatenate({string(out), string(errout)}, context.temp_allocator), err == nil && state.exit_code == 0
 }
 

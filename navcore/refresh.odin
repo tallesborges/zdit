@@ -288,7 +288,7 @@ dir_ignored :: proc(app: ^App, dir: string) -> bool {
 		return v
 	}
 	arg := strings.concatenate({dir, "/"}, context.temp_allocator)
-	state, out, errout, err := os.process_exec({working_dir = app.root, command = {"git", "check-ignore", "-q", "--", arg}}, context.allocator)
+	state, out, errout, err := process_exec({working_dir = app.root, command = {"git", "check-ignore", "-q", "--", arg}}, context.allocator)
 	delete(out)
 	delete(errout)
 	ignored := err == nil && state.exit_code == 0

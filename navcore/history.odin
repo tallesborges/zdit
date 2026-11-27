@@ -431,7 +431,7 @@ history_git_stream :: proc(job: ^History_Job, args: []string, data: rawptr, sink
 		return false, false
 	}
 	defer os.close(rd)
-	process, serr := os.process_start({working_dir = job.root, command = cmd[:], stdout = wr})
+	process, serr := process_start({working_dir = job.root, command = cmd[:], stdout = wr})
 	os.close(wr)
 	if serr != nil {
 		return false, false

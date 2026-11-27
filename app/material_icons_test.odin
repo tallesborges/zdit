@@ -139,7 +139,7 @@ test_material_render :: proc(t: ^testing.T) {
 		_ = os.write_entire_file(full, "x\n")
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/.gitignore", dir), "target/\n")
-	state, _, _, gerr := os.process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.temp_allocator)
+	state, _, _, gerr := nav.process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.temp_allocator)
 	testing.expect(t, gerr == nil && state.exit_code == 0)
 
 	st := state_new()

@@ -44,7 +44,7 @@ for f in Cargo.lock Cargo.toml README.md; do echo x > $f; done
 git add -A && git commit -q -m base
 for f in server/server_test.go server/types.go server/WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.go server/handlers/a_handler_with_an_extremely_long_descriptive_name_test.go web/page_10.ts web/page_11.ts Cargo.lock Cargo.toml README.md; do echo y >> $f; done
 `
-	state, out, errout, perr := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	state, out, errout, perr := nav.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup: %s%s", string(out), string(errout)) {
 		return
 	}

@@ -141,7 +141,7 @@ git_ls :: proc(root: string, args: ..string) -> (out: []u8, err_msg: string, ok:
 		return nil, strings.clone("could not create a pipe"), false
 	}
 	defer os.close(r)
-	process, serr := os.process_start({working_dir = root, command = cmd[:], stdout = w})
+	process, serr := process_start({working_dir = root, command = cmd[:], stdout = w})
 	os.close(w)
 	if serr != nil {
 		return nil, strings.clone("could not run git"), false

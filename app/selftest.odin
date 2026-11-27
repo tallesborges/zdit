@@ -329,7 +329,7 @@ changes_setup :: proc(dir: string) -> bool {
 		fmt.eprintfln("zdit: cannot create %s", dir)
 		return false
 	}
-	state, out, errout, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", CHANGES_SETUP}}, context.temp_allocator)
+	state, out, errout, err := nav.process_exec({working_dir = dir, command = {"/bin/sh", "-c", CHANGES_SETUP}}, context.temp_allocator)
 	if err != nil || state.exit_code != 0 {
 		fmt.eprintfln("zdit: cannot make the test repository in %s:\n%s%s", dir, string(out), string(errout))
 		return false
@@ -654,7 +654,7 @@ selftest_worker :: proc(t: ^Self_Test) {
 			perf.post_key_event(k.chars, k.ign, k.code, k.flags, false, perf.now(), t.window)
 		}
 		if len(s.shell) > 0 {
-			state, out, errout, err := os.process_exec({working_dir = t.root, command = {"/bin/sh", "-c", s.shell}}, context.allocator)
+			state, out, errout, err := nav.process_exec({working_dir = t.root, command = {"/bin/sh", "-c", s.shell}}, context.allocator)
 			if err != nil || state.exit_code != 0 {
 				fmt.eprintfln("selftest: shell step failed: %s\n%s", s.shell, string(errout))
 			}

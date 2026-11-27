@@ -470,7 +470,7 @@ grep_run :: proc(w: ^Grep_Worker, gen: int, root, query: string) {
 		"--fixed-strings", "--case-sensitive", "--no-messages",
 		"--max-columns=400", "--max-columns-preview", "--", query, ".",
 	}
-	process, serr := os.process_start({working_dir = root, command = cmd, stdout = wr})
+	process, serr := process_start({working_dir = root, command = cmd, stdout = wr})
 	os.close(wr)
 	if serr != nil {
 		grep_publish(w, gen, &batch, true, false, "cannot run rg")

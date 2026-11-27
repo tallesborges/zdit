@@ -32,7 +32,7 @@ setup :: proc(t: ^testing.T, e: ^Env, files: []string) {
 	for i := 0; i + 1 < len(files); i += 2 {
 		put(e, files[i], files[i + 1])
 	}
-	state, out, errout, _ := os.process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.allocator)
+	state, out, errout, _ := process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.allocator)
 	delete(out)
 	delete(errout)
 	_ = state
