@@ -144,16 +144,30 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	push_rect(r, g.x, lh, g.w, max(1, cw / 8), C_BORDER)
 
-	switch c.tab {
-	case .Chat:
+	switch {
+	case c.pick != .None:
+		build_chat_pick(r, app, g)
+	case c.tab == .Chat:
 		build_chat_transcript(r, app, g)
-	case .Threads:
+	case:
 		build_chat_threads(r, app, g)
 	}
 
 	// The status line: what runs, what went wrong, or the keys.
+	// The status line: what runs, what went wrong, or the keys; at its right the model
+	// this thread runs (a click picks another).
+	cols := g.cols
+	if label := nav.chat_model_label(c); len(label) > 0 && c.pick == .None {
+		mx, mw := chat_model_button(app, gc, g)
+		if mw > 0 {
+			push_clipped(r, label, mx, g.status_y, C_FG if mouse.chat_model else C_DIM, mw / cw)
+			cols = max((mx - g.text_x) / cw - 2, 0)
+		}
+	}
 	status, color := c.status, C_ERROR if c.status_bad else C_DIM
 	switch {
+	case c.pick != .None:
+		status, color = fmt.tprintf("%s: %s", "model" if c.pick == .Model else "thinking", string(c.pick_query[:])), C_ACCENT
 	case len(c.refused) > 0 && c.tab == .Chat:
 		status, color = fmt.tprintf("read-only here: %s", c.refused), C_DIM
 	case len(status) == 0 && c.working:
@@ -161,9 +175,14 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case len(status) == 0 && c.keys && c.tab == .Threads:
 		status = "Enter opens · n new · r reload · Tab chat"
 	case len(status) == 0 && c.keys:
-		status = "Enter sends · Shift-Enter new line · Esc code · Cmd-N new"
+		status = "Enter sends · Ctrl-L model · Ctrl-T thinking · Cmd-N new · Tab threads"
 	}
-	push_clipped(r, status, g.text_x, g.status_y, color, g.cols)
+	push_clipped(r, status, g.text_x, g.status_y, color, cols)
+	if c.pick != .None && c.keys {
+		// The filter is typed here: its cursor.
+		push_rect(r, g.text_x + min(utf8.rune_count(status), cols - 1) * cw, g.status_y, cw, lh, C_CURSOR)
+	}
+	typing := c.keys && c.pick == .None
 
 	// The input box.
 	push_rect(r, g.x + pane_edge(gc), g.input_y - lh / 8, g.w - pane_edge(gc), max(1, cw / 8), C_BORDER)
@@ -187,7 +206,7 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		col := 0
 		for p := row[0]; p < row[1]; {
 			ch, n := utf8.decode_rune(c.input[p:row[1]])
-			at_cur := c.keys && p == c.cur
+			at_cur := typing && p == c.cur
 			if at_cur {
 				push_rect(r, ix + col * cw, y, cw, lh, C_CURSOR)
 			}
@@ -197,7 +216,7 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			col += 1
 			p += max(n, 1)
 		}
-		if c.keys && i == cur_row && c.cur == row[1] {
+		if typing && i == cur_row && c.cur == row[1] {
 			push_rect(r, ix + col * cw, y, cw, lh, C_CURSOR)
 		}
 	}
@@ -348,6 +367,84 @@ build_chat_threads :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	}
 }
 
+// The status line's model label: x and width (0 when the pane is too narrow for it).
+// At most half the line, at its right end.
+chat_model_button :: proc(app: ^nav.App, gc: ^Glyph_Cache, g: Chat_Geom) -> (x, w: int) {
+	label := nav.chat_model_label(&app.chat)
+	n := utf8.rune_count(label)
+	if n == 0 || g.cols < 24 {
+		return 0, 0
+	}
+	cells := min(n, g.cols / 2)
+	w = cells * gc.cell_w
+	return g.text_x + (g.cols - cells) * gc.cell_w, w
+}
+
+// The open model or thinking list, in place of the transcript: the current selection
+// marked, the selected row filled; typed text filters it.
+@(private = "file")
+build_chat_pick :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
+	gc := &r.gc
+	c := &app.chat
+	cw, lh := gc.cell_w, gc.line_h
+	rows := nav.chat_pick_rows(c)
+	head := "Model for this thread" if c.pick == .Model else "Thinking level for this thread"
+	push_clipped(r, head, g.text_x, g.body_y, C_ACCENT, g.cols)
+	push_clipped(r, "type to filter · Enter picks · Esc back", g.text_x, g.body_y + lh, C_DIM, g.cols)
+	top := g.body_y + 2 * lh + lh / 4
+	visible := max(g.body_rows - 3, 1)
+	chat_pick_visible(c, visible, len(rows))
+	if len(rows) == 0 {
+		push_clipped(r, "nothing matches", g.text_x, top, C_DIM, g.cols)
+	}
+	for i in c.pick_scroll ..< min(c.pick_scroll + visible, len(rows)) {
+		row := rows[i]
+		y := top + (i - c.pick_scroll) * lh
+		if i == c.pick_sel {
+			push_rect(r, g.x + pane_edge(gc), y, g.w - pane_edge(gc), lh, C_SELECT)
+		} else if mouse.chat_row == i + 1 {
+			push_rect(r, g.x + pane_edge(gc), y, g.w - pane_edge(gc), lh, C_TREE_HOVER)
+		}
+		if row.current {
+			push_str(r, "●", g.text_x, y, C_ACCENT)
+		}
+		x := g.text_x + 2 * cw
+		label_cells := utf8.rune_count(row.label)
+		push_clipped(r, row.label, x, y, C_FG, g.cols - 2)
+		if room := g.cols - 2 - label_cells - 2; room > 6 && len(row.detail) > 0 {
+			push_clipped(r, row.detail, x + (label_cells + 2) * cw, y, C_DIM, room)
+		}
+	}
+}
+
+// Keeps the selected row of the open list in view.
+chat_pick_visible :: proc(c: ^nav.Chat, visible, n: int) {
+	if c.pick_sel < c.pick_scroll {
+		c.pick_scroll = c.pick_sel
+	} else if c.pick_sel >= c.pick_scroll + visible {
+		c.pick_scroll = c.pick_sel - visible + 1
+	}
+	c.pick_scroll = clamp(c.pick_scroll, 0, max(n - visible, 0))
+}
+
+// The open list's row at a point plus one, or 0.
+chat_pick_row_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> int {
+	c := &app.chat
+	if !in_chat_pane(l, x, y) || c.pick == .None {
+		return 0
+	}
+	g := chat_geom(app, gc, l)
+	top := g.body_y + 2 * gc.line_h + gc.line_h / 4
+	if y < top {
+		return 0
+	}
+	i := c.pick_scroll + (y - top) / gc.line_h
+	if (y - top) / gc.line_h >= max(g.body_rows - 3, 1) || i >= len(nav.chat_pick_rows(c)) {
+		return 0
+	}
+	return i + 1
+}
+
 // ---------------------------------------------------------------- mouse
 
 // The byte of the transcript at a point, or -1.
@@ -435,12 +532,24 @@ chat_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 	if y < gc.line_h {
 		for tab in nav.Chat_Tab {
 			if x >= g.tab_x[tab] && x < g.tab_x[tab] + g.tab_w[tab] {
+				nav.chat_pick_close(c)
 				c.tab = tab
 				if tab == .Threads {
 					nav.chat_refresh_threads(app)
 				}
 			}
 		}
+		return true
+	}
+	if c.pick != .None {
+		if row := chat_pick_row_at(app, gc, l, x, y); row > 0 {
+			c.pick_sel = row - 1
+			nav.chat_pick_accept(app)
+		}
+		return true
+	}
+	if mx, mw := chat_model_button(app, gc, g); mw > 0 && y >= g.status_y && y < g.status_y + gc.line_h && x >= mx && x < mx + mw {
+		nav.chat_pick_open(app, .Model)
 		return true
 	}
 	switch c.tab {
@@ -488,11 +597,15 @@ chat_hover :: proc(st: ^State, x, y: int, inside: bool) -> int {
 	l := st.layout
 	row := 0
 	cursor := 0
+	on_model := false
 	if inside && in_chat_pane(l, x, y) {
 		g := chat_geom(app, gc, l)
-		row = chat_thread_row_at(app, gc, l, x, y)
+		row = chat_pick_row_at(app, gc, l, x, y) if app.chat.pick != .None else chat_thread_row_at(app, gc, l, x, y)
+		if mx, mw := chat_model_button(app, gc, g); app.chat.pick == .None && mw > 0 && y >= g.status_y && y < g.status_y + gc.line_h && x >= mx && x < mx + mw {
+			on_model = true
+		}
 		switch {
-		case row > 0:
+		case row > 0 || on_model:
 			cursor = 3
 		case y >= g.input_y:
 			cursor = 1
@@ -510,8 +623,9 @@ chat_hover :: proc(st: ^State, x, y: int, inside: bool) -> int {
 			}
 		}
 	}
-	if row != mouse.chat_row {
+	if row != mouse.chat_row || on_model != mouse.chat_model {
 		mouse.chat_row = row
+		mouse.chat_model = on_model
 		st.dirty = true
 	}
 	return cursor
@@ -582,8 +696,40 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		return
 	}
 	if ctrl {
-		if chars == "c" {
+		switch chars {
+		case "c":
 			nav.chat_cancel(app)
+		case "l":
+			nav.chat_pick_open(app, .Model)
+		case "t":
+			nav.chat_pick_open(app, .Thinking)
+		case "n", "p":
+			if c.pick != .None {
+				nav.chat_pick_move(c, 1 if chars == "n" else -1)
+			}
+		}
+		return
+	}
+	if c.pick != .None {
+		switch code {
+		case 53:
+			nav.chat_pick_close(c)
+		case 36, 76:
+			nav.chat_pick_accept(app)
+		case 51:
+			nav.chat_pick_backspace(c)
+		case 125, 126:
+			nav.chat_pick_move(c, 1 if code == 125 else -1)
+		case 116, 121:
+			nav.chat_pick_move(c, 10 if code == 121 else -10)
+		case 48:
+		case:
+			for ch in ev->characters()->odinString() {
+				if ch >= 32 && ch != 0x7f && !(ch >= 0xF700 && ch <= 0xF8FF) {
+					buf, n := utf8.encode_rune(ch)
+					nav.chat_pick_type(c, string(buf[:n]))
+				}
+			}
 		}
 		return
 	}

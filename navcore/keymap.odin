@@ -246,6 +246,9 @@ Binding :: struct {
 	// A key of the terminal panel while it has the keyboard (the app handles it: its
 	// leader, app/terminal_leader.odin); listed so it can be found, never run here.
 	terminal: bool,
+	// A key of the chat pane while it has the keyboard (app/render_chat.odin handles
+	// it); listed so it can be found, never run here.
+	chat:     bool,
 }
 
 // In table order within a group (key_sheet): what the Space overview and the Cmd-/
@@ -479,6 +482,11 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-D"}, does = "split the terminal right: a new shell beside it (two at most)", ctx = EVERYWHERE, act = .Terminal_Split, also = "split pane side by side shell Zed", group = .Terminal},
 	{keys = {"Cmd-N"}, does = "a new shell in a new terminal tab", ctx = EVERYWHERE, act = .Terminal_New_Tab, also = "new tab shell console Zed", group = .Terminal},
 	{keys = {"Cmd-L"}, does = "the ZDX chat pane: ask about the project (again: hide)", ctx = EVERYWHERE, act = .Chat_Toggle, also = "zdx agent ai assistant conversation threads Cursor", group = .Chat},
+	{keys = {"Cmd-N"}, does = "in the chat pane: a new conversation", ctx = EVERYWHERE, also = "new chat thread", group = .Chat, chat = true},
+	{keys = {"Tab"}, does = "in the chat pane: this project's conversations (Enter switches)", ctx = EVERYWHERE, also = "threads switch change chat history resume", group = .Chat, chat = true},
+	{keys = {"Ctrl-L"}, does = "in the chat pane: this thread's model (or a mode, or the default)", ctx = EVERYWHERE, also = "model picker switch llm provider fast smart", group = .Chat, chat = true},
+	{keys = {"Ctrl-T"}, does = "in the chat pane: the thinking level of its model", ctx = EVERYWHERE, also = "reasoning effort thinking level", group = .Chat, chat = true},
+	{keys = {"Ctrl-C"}, does = "in the chat pane: stop the running turn", ctx = EVERYWHERE, also = "cancel interrupt", group = .Chat, chat = true},
 	{keys = {"Ctrl-B h"}, does = "in the terminal: the group at the left gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split left zmux tmux", group = .Terminal, terminal = true},
 	{keys = {"Ctrl-B l"}, does = "in the terminal: the group at the right gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split right zmux tmux", group = .Terminal, terminal = true},
 	{keys = {"Ctrl-B Ctrl-B"}, does = "in the terminal: one Ctrl-B to the shell", ctx = EVERYWHERE, also = "leader prefix literal send zmux tmux", group = .Terminal, terminal = true},

@@ -497,6 +497,14 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        the engine does not let an editor continue (a worker's) is shown read-only;
        n new, r reload. A thread that runs elsewhere (the TUI, the bot) streams here
        too. Each project of the window has its own chat.
+       Model: the status line's right end shows what the thread runs (its model, or
+       mode:<name> → its model). Ctrl-L (or a click on it) lists the default, the
+       configured modes, and the models; Ctrl-T the thinking levels of the current
+       model. Type to filter, Up/Down choose, Enter picks, Esc goes back. A pick is
+       stored on this thread and applies from its next message; in a new conversation
+       it waits for the first one. Default clears the thread's own model and level.
+       Other threads and the ZDX config are not changed. A model keeps the thinking
+       level shown when it has it.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell, in the folder) starts the first time and

@@ -30,6 +30,9 @@ code_of :: proc(name: string) -> (u16, bool) {
 test_global_spec :: proc(t: ^testing.T) {
 	n := 0
 	for &b in nav.BINDINGS {
+		if b.chat {
+			continue // the chat pane's own keys (render_chat.odin)
+		}
 		for k in b.keys {
 			if !nav.is_global_spec(k) {
 				continue

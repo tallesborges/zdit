@@ -56,6 +56,11 @@ test_keymap_table_rules :: proc(t: ^testing.T) {
 			continue
 		}
 		testing.expectf(t, len(b.keys) > 0, "binding %d (%s): no keys", i, b.does)
+		if b.chat {
+			// The chat pane's keys: the app's pane handles them; nothing runs them here.
+			testing.expectf(t, b.act == .None && b.group == .Chat, "%s: a chat pane key with an action", b.does)
+			continue
+		}
 		if b.terminal {
 			// The terminal's leader keys: "Ctrl-B" and one more key; nothing runs them here.
 			for k in b.keys {
@@ -708,8 +713,8 @@ table_expects :: proc(ctx: Key_Context, ev: Event, after: Key_Prefix) -> bool {
 	spec := event_spec(ev)
 	r, is_rune := ev.(rune)
 	for &b in BINDINGS {
-		if ctx not_in b.ctx {
-			continue
+		if ctx not_in b.ctx || b.chat {
+			continue // the chat pane's keys work only there (the app handles them)
 		}
 		if is_rune && (b.text == .Letters_And_Space || (b.text == .Letters && r != ' ')) {
 			return true
@@ -1289,7 +1294,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 1, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 6, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

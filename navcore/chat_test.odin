@@ -1,6 +1,7 @@
 package navcore
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -29,6 +30,8 @@ Fake :: struct {
 	acceptor:  ^thread.Thread,
 	handlers:  [dynamic]^thread.Thread, // guarded by mutex
 	new_id:    string, // guarded by mutex: the thread a submit created
+	ops:       [dynamic]string, // guarded by mutex: "submit THREAD", "model THREAD SPEC|null ROOT?"
+	override:  map[string]string, // guarded by mutex: each thread's stored model ("" none)
 }
 
 @(private = "file")
@@ -50,12 +53,16 @@ fake_start :: proc(t: ^testing.T, dir: string) -> ^Fake {
 	f.subs = make([dynamic]posix.FD, runtime.heap_allocator())
 	f.submits = make([dynamic]string, runtime.heap_allocator())
 	f.handlers = make([dynamic]^thread.Thread, runtime.heap_allocator())
+	f.ops = make([dynamic]string, runtime.heap_allocator())
+	f.override = make(map[string]string, 8, runtime.heap_allocator())
 	f.acceptor = thread.create_and_start_with_poly_data(f, proc(f: ^Fake) {
 		for {
 			c := posix.accept(f.fd, nil, nil)
 			if c < 0 {
 				return
 			}
+			one: i32 = 1 // a client that hung up must not stop the test (SIGPIPE)
+			posix.setsockopt(c, posix.SOL_SOCKET, posix.Sock_Option(0x1022), &one, size_of(one))
 			conn := new(Fake_Conn)
 			conn^ = {f, c}
 			sync.mutex_lock(&f.mutex)
@@ -95,6 +102,15 @@ fake_stop :: proc(f: ^Fake) {
 	}
 	delete(f.submits)
 	delete(f.new_id, runtime.heap_allocator())
+	for o in f.ops {
+		delete(o, runtime.heap_allocator())
+	}
+	delete(f.ops)
+	for k, v in f.override {
+		delete(k, runtime.heap_allocator())
+		delete(v, runtime.heap_allocator())
+	}
+	delete(f.override)
 	os.remove(f.path)
 	delete(f.path)
 	free(f)
@@ -134,6 +150,11 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 		fake_send(fd, `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread"],"settled":true,"threads":[]}}`)
 	case "catalog":
 		switch jstr(v, "kind") {
+		case "picker":
+			sync.mutex_lock(&f.mutex)
+			o := strings.clone(f.override[id], context.temp_allocator)
+			sync.mutex_unlock(&f.mutex)
+			fake_send(fd, fake_picker(o))
 		case "resumable":
 			fake_send(fd, fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"An old talk","modified":"2026-11-27T19:18:23+00:00"}},{{"id":"%s","title":"A worker","modified":"2026-11-27T18:00:00+00:00"}}]}}}}`, OLD_ID, WORKER_ID))
 		case "reopen":
@@ -173,6 +194,7 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 		keep = true
 	case "submit":
 		sync.mutex_lock(&f.mutex)
+		append(&f.ops, fmt.aprintf("submit %s", id, allocator = runtime.heap_allocator()))
 		append(&f.submits, strings.clone(jstr(v, "text"), runtime.heap_allocator()))
 		delete(f.new_id, runtime.heap_allocator())
 		f.new_id = strings.clone(id, runtime.heap_allocator())
@@ -197,7 +219,22 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 	case "generate":
 		fake_send(fd, `{"reply":"generated","text":"Greeting"}`)
 	case "update_thread":
-		fake_send(fd, fmt.tprintf(`{{"reply":"thread_updated","title":%s}}`, jq(jstr(v, "title"))))
+		if m := jget(v, "model"); m != nil {
+			spec, _ := m.(json.String)
+			_, null := m.(json.Null)
+			sync.mutex_lock(&f.mutex)
+			append(&f.ops, fmt.aprintf("model %s %s%s", id, "null" if null else spec, " +root" if len(jstr(v, "root")) > 0 else "", allocator = runtime.heap_allocator()))
+			if old, has := f.override[id]; has {
+				delete(old, runtime.heap_allocator())
+				f.override[id] = strings.clone(spec, runtime.heap_allocator())
+			} else {
+				f.override[strings.clone(id, runtime.heap_allocator())] = strings.clone(spec, runtime.heap_allocator())
+			}
+			sync.mutex_unlock(&f.mutex)
+			fake_send(fd, fmt.tprintf(`{{"reply":"thread_updated","model_label":%s}}`, jq(spec if len(spec) > 0 else "default")))
+		} else {
+			fake_send(fd, fmt.tprintf(`{{"reply":"thread_updated","title":%s}}`, jq(jstr(v, "title"))))
+		}
 	case "cancel":
 		sync.mutex_lock(&f.mutex)
 		f.cancels += 1
@@ -224,6 +261,25 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 	}
 	posix.close(fd)
 	free_all(context.temp_allocator)
+}
+
+// The engine's model picker for a thread whose stored model is `o` ("" none).
+@(private = "file")
+fake_picker :: proc(o: string) -> string {
+	label, model, thinking := "mode:smart → p:big@high", "p:big@high", "high"
+	switch o {
+	case "":
+	case "mode:fast":
+		label, model, thinking = "mode:fast → p:tiny", "p:tiny", ""
+	case "p:big":
+		label, model, thinking = "p:big", "p:big@high", "high"
+	case:
+		label, model, thinking = o, o, o[strings.index_byte(o, '@') + 1:] if strings.index_byte(o, '@') >= 0 else ""
+	}
+	return fmt.tprintf(`{{"reply":"catalog","body":{{"label":%s,"default_label":"mode:smart → p:big@high","model":%s,"thinking":%s,"overridden":%v,"override":%s,` +
+		`"modes":[{{"name":"fast","ref":"mode:fast"}},{{"name":"smart","ref":"mode:smart"}}],` +
+		`"models":[{{"id":"p:big","name":"p:big","specs":{{"high":"p:big@high","low":"p:big@low","off":"p:big@off"}}}},{{"id":"p:tiny","name":"p:tiny","specs":{{"default":"p:tiny"}}}}],"provider_labels":{{"p":"P"}}}}}}`,
+		jq(label), jq(model), jq(thinking), len(o) > 0, jq(o) if len(o) > 0 else "null")
 }
 
 @(private = "file")
@@ -406,4 +462,111 @@ test_chat_wrap :: proc(t: ^testing.T) {
 		append(&got, string(c.doc.text[r[0]:r[1]]))
 	}
 	testing.expect_value(t, fmt.tprint(got[:]), `["one two", "three", "four", "", "abcdefgh", "ij"]`)
+}
+
+@(private = "file")
+pick_labels :: proc(c: ^Chat) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for r, i in chat_pick_rows(c) {
+		if i > 0 {
+			strings.write_string(&b, ", ")
+		}
+		strings.write_string(&b, r.label)
+		if r.current {
+			strings.write_string(&b, "*")
+		}
+	}
+	return strings.to_string(b)
+}
+
+// The model and thinking picker (Ctrl-L, Ctrl-T): it shows what the thread runs and
+// what it may run; a pick before the first message goes with it; later picks are
+// stored on that thread only; the default clears both; another thread keeps its own.
+@(test)
+test_chat_models :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, derr := os.make_directory_temp(tmp, "zcm-*", context.allocator)
+	testing.expect_value(t, derr, nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	f := fake_start(t, dir)
+	defer fake_stop(f)
+	sync.atomic_store(&f.release, true) // turns end at once
+	app: App
+	app_init_viewer(&app, dir)
+	app.has_files = true
+	defer app_destroy(&app)
+	c := &app.chat
+	c.socket = strings.clone(f.path)
+	chat_toggle(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.sub_ready && app.chat.models.loaded}))
+	testing.expect_value(t, chat_model_label(c), "mode:smart → p:big@high")
+	id := strings.clone(c.thread_id, context.temp_allocator)
+	ops :: proc(f: ^Fake) -> string {
+		sync.mutex_lock(&f.mutex)
+		defer sync.mutex_unlock(&f.mutex)
+		return fmt.tprint(f.ops[:])
+	}
+
+	// Ctrl-L: the default (current), the modes, the models; typing filters.
+	testing.expect(t, chat_pick_open(&app, .Model))
+	testing.expect_value(t, pick_labels(c), "Default*, mode fast, mode smart, p:big, p:tiny")
+	chat_pick_type(c, "FAST")
+	testing.expect_value(t, pick_labels(c), "mode fast")
+	// Picked before the first message: shown, nothing stored yet.
+	chat_pick_accept(&app)
+	testing.expect(t, c.pick == .None)
+	testing.expect_value(t, chat_model_label(c), "mode:fast")
+	testing.expect_value(t, ops(f), "[]")
+	// The first message: the pick is stored with the thread's root, then the message.
+	chat_input_insert(c, "hi")
+	chat_send(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.saved && !app.chat.working && app.chat.models.label == "mode:fast → p:tiny"}))
+	testing.expect_value(t, ops(f), fmt.tprintf(`["model %s mode:fast +root", "submit %s"]`, id, id))
+	testing.expect_value(t, len(c.models.pending), 0)
+
+	// The mode runs a model with one level: Ctrl-T says so.
+	testing.expect(t, !chat_pick_open(&app, .Thinking))
+	testing.expect(t, strings.contains(c.status, "no thinking levels"), c.status)
+	// Another model: stored on this thread at once (no root: the thread has its own).
+	testing.expect(t, chat_pick_open(&app, .Model))
+	testing.expect_value(t, pick_labels(c), "Default, mode fast*, mode smart, p:big, p:tiny")
+	chat_pick_type(c, "big")
+	chat_pick_accept(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.models.label == "p:big"}))
+	// Ctrl-T: its levels in order, the current one marked; low is stored.
+	testing.expect(t, chat_pick_open(&app, .Thinking))
+	testing.expect_value(t, pick_labels(c), "off, low, high*")
+	chat_pick_move(c, -1)
+	chat_pick_accept(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.models.label == "p:big@low"}))
+	// A model keeps the level shown now: back to p:big gives p:big@low.
+	testing.expect(t, chat_pick_open(&app, .Model))
+	testing.expect_value(t, pick_labels(c), "Default, mode fast, mode smart, p:big*, p:tiny")
+	chat_pick_close(c)
+	// The default: model and thinking cleared.
+	testing.expect(t, chat_pick_open(&app, .Model))
+	c.pick_sel = 0
+	chat_pick_accept(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.models.label == "mode:smart → p:big@high"}))
+	testing.expect_value(t, ops(f), fmt.tprintf(`["model %s mode:fast +root", "submit %s", "model %s p:big", "model %s p:big@low", "model %s null"]`, id, id, id, id, id))
+
+	// Another thread shows its own model; a new conversation starts on the default.
+	c.threads_sel = 1
+	chat_threads_open(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.models.loaded && !app.chat.loading}))
+	testing.expect_value(t, chat_model_label(c), "mode:smart → p:big@high")
+	// Ctrl-L right after Cmd-N, before the models came: the list opens when they do.
+	chat_new(&app)
+	testing.expect(t, !chat_pick_open(&app, .Model))
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.pick == .Model}))
+	chat_pick_type(c, "tiny")
+	chat_pick_accept(&app)
+	testing.expect_value(t, chat_model_label(c), "p:tiny")
+	chat_new(&app) // the pick belonged to the conversation left
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.models.loaded}))
+	testing.expect_value(t, chat_model_label(c), "mode:smart → p:big@high")
+	testing.expect_value(t, len(c.models.pending), 0)
 }

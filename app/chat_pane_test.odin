@@ -44,7 +44,14 @@ fake_reply :: proc(op, kind, id: string) -> string {
 	switch op {
 	case "status":
 		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread"],"settled":true,"threads":[]}}`
+	case "update_thread":
+		return `{"reply":"thread_updated","model_label":"mode:fast → p:tiny"}`
 	case "catalog":
+		if kind == "picker" {
+			return `{"reply":"catalog","body":{"label":"mode:smart → p:big@high","default_label":"mode:smart → p:big@high","model":"p:big@high","thinking":"high","overridden":false,` +
+				`"modes":[{"name":"fast","ref":"mode:fast"},{"name":"smart","ref":"mode:smart"}],` +
+				`"models":[{"id":"p:big","name":"p:big","specs":{"high":"p:big@high","low":"p:big@low"}}],"provider_labels":{"p":"P"}}}`
+		}
 		if kind == "resumable" {
 			return fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"About main","modified":"2026-11-27T19:18:23+00:00"}}]}}}}`, SAVED_ID)
 		}
@@ -82,6 +89,8 @@ fake_start :: proc(dir: string) -> ^Fake {
 			if c < 0 {
 				return
 			}
+			one: i32 = 1 // SO_NOSIGPIPE: a client that hung up must not stop the test
+			posix.setsockopt(c, posix.SOL_SOCKET, posix.Sock_Option(0x1022), &one, size_of(one))
 			Conn :: struct {
 				f:  ^Fake,
 				fd: posix.FD,
@@ -164,6 +173,7 @@ test_chat_pane :: proc(t: ^testing.T) {
 	defer nav.app_destroy(app)
 	app.chat.socket = strings.clone(f.path)
 	c := &app.chat
+	pick_png := ""
 	relayout :: proc(st: ^State) {st.layout = layout(&st.app, &st.r.gc, 2400, 1400)}
 	wait :: proc(app: ^nav.App, done: proc(app: ^nav.App) -> bool) -> bool {
 		start := time.tick_now()
@@ -249,6 +259,41 @@ test_chat_pane :: proc(t: ^testing.T) {
 		testing.expect(t, !c.keys && app.mode == .Normal)
 	}
 
+	// The model: Ctrl-L in the pane lists it with what this thread runs; typing filters;
+	// Enter stores the pick on this thread. The label at the status line's right opens
+	// it too; Esc closes it. Ctrl-T lists the thinking levels of the current model.
+	handle_key(st, key_event("l", "l", L, {.Command})) // the keyboard back to the pane
+	testing.expect(t, c.keys && c.models.loaded)
+	testing.expect_value(t, nav.chat_model_label(c), "mode:smart → p:big@high")
+	handle_key(st, key_event("\x0c", "l", L, {.Control}))
+	testing.expect_value(t, c.pick, nav.Chat_Pick.Model)
+	for ch in "fast" {
+		buf, n := utf8.encode_rune(ch)
+		handle_key(st, key_event(string(buf[:n]), string(buf[:n]), 0, {}))
+	}
+	testing.expect_value(t, len(nav.chat_pick_rows(c)), 1)
+	testing.expect_value(t, string(c.input[:]), "j") // the filter, not the message
+	relayout(st)
+	if d, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator); ok {
+		pick_png = fmt.tprintf("%s/chat-model-picker.png", d)
+	}
+	handle_key(st, key_event("\r", "\r", 36, {}))
+	testing.expect(t, c.pick == .None)
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return strings.contains(app.chat.status, "mode:fast")}), c.status)
+	relayout(st)
+	g = chat_geom(app, gc, st.layout)
+	mx, mw := chat_model_button(app, gc, g)
+	testing.expect(t, mw > 0)
+	testing.expect(t, chat_mouse_down(st, mx + mw / 2, g.status_y + LH / 2, 1))
+	testing.expect_value(t, c.pick, nav.Chat_Pick.Model)
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	testing.expect(t, c.pick == .None && c.keys)
+	handle_key(st, key_event("\x14", "t", 17, {.Control}))
+	testing.expect_value(t, c.pick, nav.Chat_Pick.Thinking)
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // and the keyboard back to the code
+	testing.expect(t, !c.keys)
+
 	// The Git sidebar opens left of the pane; the pane keeps its place.
 	chat_x := st.layout.chat[0]
 	nav.handle_event(app, nav.Key.Changes)
@@ -280,6 +325,13 @@ test_chat_pane :: proc(t: ^testing.T) {
 		png = fmt.tprintf("%s/chat-pane.png", d)
 	}
 	cap := offscreen_capture(t, st, 2400, 1400, png)
+	if cap.buffer != nil {
+		cap.buffer->release()
+	}
+	// The picker, drawn.
+	c.keys = true
+	testing.expect(t, nav.chat_pick_open(app, .Model))
+	cap = offscreen_capture(t, st, 2400, 1400, pick_png)
 	if cap.buffer != nil {
 		cap.buffer->release()
 	}

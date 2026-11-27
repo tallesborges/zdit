@@ -90,6 +90,8 @@ Chat_Msg_Kind :: enum u8 {
 	Cancel,
 	Sub_Line,
 	Sub_End,
+	Picker,
+	Model_Set,
 }
 
 // A reply line (or a failure) from a worker.
@@ -119,6 +121,7 @@ Chat_Job :: struct {
 	socket:  string, // heap
 	line:    string, // heap: the request
 	timeout: int, // seconds per read; 0: none (a subscription)
+	pre:     string, // heap: a request sent first on its own connection ("" none); its error ends the job
 	sub:     bool, // read lines until the stream ends
 	fd:      posix.FD, // guarded by chat.mutex; -1 when not connected
 	stop:    bool, // guarded by chat.mutex
@@ -173,6 +176,14 @@ Chat :: struct {
 	// The message being typed: bytes, the cursor a byte offset.
 	input:      [dynamic]u8,
 	cur:        int,
+	// The model and thinking level of the shown thread (catalog picker), and the picker
+	// list while it is open (Ctrl-L, Ctrl-T).
+	models:     Chat_Models,
+	pick:       Chat_Pick,
+	pick_wanted: Chat_Pick, // asked for before the models came: opens when they do
+	pick_query: [dynamic]u8,
+	pick_sel:   int,
+	pick_scroll: int,
 	// Workers.
 	mutex:      sync.Mutex,
 	inbox:      [dynamic]Chat_Msg, // guarded by mutex
@@ -241,6 +252,7 @@ chat_new :: proc(app: ^App) {
 	chat_switch(app, new_thread_id())
 	c.saved = false
 	chat_subscribe(app)
+	chat_load_models(app)
 	chat_set_status(c, "", false)
 }
 
@@ -256,6 +268,7 @@ chat_open_thread :: proc(app: ^App, id: string, title: string) {
 	chat_job(app, .Reopen, engine_request("catalog", {"kind", jq("reopen")}, {"root", jq(c.root)}, {"thread_id", jq(id)}))
 	chat_load_view(app)
 	chat_subscribe(app)
+	chat_load_models(app)
 	chat_set_status(c, "", false)
 }
 
@@ -273,6 +286,8 @@ chat_switch :: proc(app: ^App, id: string) {
 	c.refused = ""
 	delete(c.pending)
 	c.pending = ""
+	chat_models_clear(&c.models) // the picked model belongs to the thread left
+	c.pick, c.pick_wanted = .None, .None
 	chat_items_clear(c)
 	c.working, c.thinking, c.sending, c.loading, c.titled = false, false, false, false, false
 	c.scroll, c.follow = 0, true
@@ -347,7 +362,13 @@ chat_flush :: proc(app: ^App) {
 		return
 	}
 	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(c.pending)}, {"images", "[]"}, {"follow", jq("none")}, {"delivery", jq("queue")})
-	chat_job(app, .Submit, line)
+	pre := ""
+	if !c.saved && len(c.models.pending) > 0 {
+		// A model picked before the first message is stored with the thread's root, so
+		// the first turn already runs it (as the TUI does).
+		pre = engine_request("update_thread", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"config_root", jq(c.root)}, {"model", jq(c.models.pending)})
+	}
+	chat_job(app, .Submit, line, pre = pre)
 	if !c.saved && !c.titled && c.can_title {
 		c.titled = true
 		chat_job(app, .Title_Gen, engine_request("generate", {"kind", jq("title")}, {"root", jq(c.root)}, {"text", jq(c.pending)}, {"thread_id", jq(c.thread_id)}), timeout = CHAT_TITLE_TIMEOUT)
@@ -372,7 +393,7 @@ chat_cancel :: proc(app: ^App) {
 
 // Starts a socket call on a worker thread. Its reply comes to chat_poll as `kind`.
 @(private)
-chat_job :: proc(app: ^App, kind: Chat_Msg_Kind, line: string, sub := false, timeout := CHAT_TIMEOUT) -> ^Chat_Job {
+chat_job :: proc(app: ^App, kind: Chat_Msg_Kind, line: string, sub := false, timeout := CHAT_TIMEOUT, pre := "") -> ^Chat_Job {
 	c := &app.chat
 	if len(c.socket) == 0 {
 		c.socket = engine_socket_path()
@@ -384,6 +405,7 @@ chat_job :: proc(app: ^App, kind: Chat_Msg_Kind, line: string, sub := false, tim
 		gen     = c.gen,
 		socket  = strings.clone(c.socket, runtime.heap_allocator()),
 		line    = strings.clone(line, runtime.heap_allocator()),
+		pre     = strings.clone(pre, runtime.heap_allocator()),
 		timeout = 0 if sub else timeout,
 		sub     = sub,
 		fd      = -1,
@@ -409,6 +431,12 @@ chat_worker :: proc(j: ^Chat_Job) {
 	context.allocator = runtime.heap_allocator()
 	c := j.chat
 	defer sync.atomic_store(&j.done, true)
+	if len(j.pre) > 0 {
+		if why := chat_pre_call(j); len(why) > 0 {
+			chat_post(c, j.kind, j.gen, "", why, j.notify)
+			return
+		}
+	}
 	fd, why := engine_connect(j.socket, j.timeout)
 	sync.mutex_lock(&c.mutex)
 	stopped := j.stop
@@ -470,6 +498,33 @@ chat_worker :: proc(j: ^Chat_Job) {
 	}
 }
 
+// The job's `pre` request: "" when it was answered without an error, else why not.
+@(private = "file")
+chat_pre_call :: proc(j: ^Chat_Job) -> string {
+	fd, why := engine_connect(j.socket, CHAT_TIMEOUT)
+	if fd < 0 {
+		return why
+	}
+	defer posix.close(fd)
+	if !engine_write_line(fd, j.pre) {
+		return "cannot send to the ZDX engine"
+	}
+	r := Line_Reader{fd = fd}
+	defer line_reader_destroy(&r)
+	line, ok := line_read(&r, context.temp_allocator)
+	if !ok {
+		return "the ZDX engine did not answer"
+	}
+	v, vok := json_line(line, context.temp_allocator)
+	if !vok {
+		return "the ZDX engine sent a reply zdit cannot read"
+	}
+	if jstr(v, "reply") == "error" {
+		return strings.clone(jstr(v, "message"), context.temp_allocator)
+	}
+	return ""
+}
+
 // Stops the subscription of the shown thread (its worker ends at once).
 @(private)
 chat_sub_stop :: proc(c: ^Chat) {
@@ -492,6 +547,7 @@ chat_job_free :: proc(j: ^Chat_Job) {
 	thread.destroy(j.worker)
 	delete(j.socket, runtime.heap_allocator())
 	delete(j.line, runtime.heap_allocator())
+	delete(j.pre, runtime.heap_allocator())
 	free(j, runtime.heap_allocator())
 }
 
@@ -534,6 +590,10 @@ chat_stop :: proc(app: ^App) {
 		highlight_retire(&app.hl, c.doc)
 	}
 	delete(c.input)
+	chat_models_clear(&c.models)
+	delete(c.models.modes)
+	delete(c.models.list)
+	delete(c.pick_query)
 	for s in ([]string{c.socket, c.caps_error, c.threads_error, c.thread_id, c.title, c.refused, c.pending, c.status}) {
 		delete(s)
 	}
@@ -643,6 +703,9 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 				chat_set_status(c, m.err, true)
 			}
 		case .Title_Gen, .Title_Set:
+		case .Picker:
+			delete(c.models.error)
+			c.models.error = strings.clone(m.err)
 		case:
 			c.sending = false
 			c.loading = false
@@ -688,6 +751,11 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 			chat_set_status(c, msg, true)
 			c.sub = nil
 		case .Title_Gen, .Title_Set:
+		case .Picker:
+			delete(c.models.error)
+			c.models.error = strings.clone(msg)
+		case .Model_Set:
+			chat_set_status(c, fmt.tprintf("model: %s", msg), true)
 		case:
 			c.sending = false
 			chat_set_status(c, msg, true)
@@ -737,7 +805,13 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 		c.loading = false // parsed on the worker (chat_apply_view); here only a refusal
 	case .Submit:
 		c.sending = false
+		first := !c.saved
 		c.saved = true
+		if first && len(c.models.pending) > 0 {
+			delete(c.models.pending)
+			c.models.pending = ""
+			chat_load_models(app)
+		}
 		if !c.working {
 			chat_set_status(c, "ZDX is working… (Ctrl-C stops)", false)
 		}
@@ -751,6 +825,19 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 			c.title = strings.clone(t)
 		}
 		chat_refresh_threads(app)
+	case .Picker:
+		chat_models_take(c, jget(v, "body"))
+		if want := c.pick_wanted; want != .None {
+			c.pick_wanted = .None
+			if chat_pick_open(app, want) {
+				chat_set_status(c, "", false)
+			}
+		}
+	case .Model_Set:
+		if l := jstr(v, "model_label"); len(l) > 0 {
+			chat_set_status(c, fmt.tprintf("model %s for this thread", l), false)
+		}
+		chat_load_models(app)
 	case .Cancel:
 	case .Sub_Line:
 		if reply == "ok" {
@@ -1419,4 +1506,346 @@ chat_drag_cols :: proc(window_cols, tree_cols, cols: int) -> int {
 		room = window_cols - 4
 	}
 	return clamp(cols, CHAT_PANE_MIN, clamp(room, CHAT_PANE_MIN, CHAT_PANE_DRAG_MAX))
+}
+
+// ---------------------------------------------------------------- model and thinking
+
+Chat_Pick :: enum u8 {
+	None,
+	Model, // Ctrl-L: the default, the modes, the models
+	Thinking, // Ctrl-T: the thinking levels of the current model
+}
+
+Chat_Model :: struct {
+	id:     string, // owned: "provider:model"
+	levels: [dynamic][2]string, // owned: thinking level name and its spec, in display order
+}
+
+// The engine's model picker for the shown thread (catalog picker, scope topic): what it
+// runs and what it may run. A pick is stored on the thread (update_thread): it applies
+// from the next turn on, to this thread only; the config's default does not change.
+// Before a new thread's first message the pick waits in `pending` and is stored with
+// the first submit.
+Chat_Models :: struct {
+	loaded:        bool,
+	error:         string, // owned: why the picker could not be read
+	label:         string, // owned: what the thread runs ("mode:smart → provider:model@high")
+	default_label: string, // owned: the chat's default
+	model:         string, // owned: the current spec
+	thinking:      string, // owned: the current thinking level
+	override:      string, // owned: the thread's stored selection ("" none)
+	modes:         [dynamic][2]string, // owned: name and ref ("mode:fast")
+	list:          [dynamic]Chat_Model,
+	pending:       string, // owned: a pick for a thread with no message yet ("" none)
+}
+
+Pick_Kind :: enum u8 {
+	Default,
+	Mode,
+	Model,
+	Level,
+}
+
+// One row of the open picker (strings point into the picker data or the temp allocator).
+Pick_Row :: struct {
+	kind:    Pick_Kind,
+	label:   string,
+	detail:  string,
+	value:   string, // the selection to store; "" for the default
+	current: bool,
+}
+
+@(private)
+chat_load_models :: proc(app: ^App) {
+	c := &app.chat
+	chat_job(app, .Picker, engine_request("catalog", {"kind", jq("picker")}, {"root", jq(c.root)}, {"scope", jq("topic")}, {"thread_id", jq(c.thread_id)}))
+}
+
+@(private)
+chat_models_clear :: proc(m: ^Chat_Models) {
+	for s in ([]string{m.error, m.label, m.default_label, m.model, m.thinking, m.override, m.pending}) {
+		delete(s)
+	}
+	for md in m.modes {
+		delete(md[0])
+		delete(md[1])
+	}
+	clear(&m.modes)
+	for &md in m.list {
+		delete(md.id)
+		for l in md.levels {
+			delete(l[0])
+			delete(l[1])
+		}
+		delete(md.levels)
+	}
+	clear(&m.list)
+	modes, list := m.modes, m.list
+	m^ = {modes = modes, list = list}
+}
+
+@(private = "file")
+chat_models_take :: proc(c: ^Chat, body: json.Value) {
+	m := &c.models
+	pending := m.pending
+	m.pending = ""
+	chat_models_clear(m)
+	m.pending = pending
+	m.loaded = true
+	if e := jstr(body, "config_error"); len(e) > 0 {
+		m.error = strings.clone(e)
+	}
+	m.label = strings.clone(jstr(body, "label"))
+	m.default_label = strings.clone(jstr(body, "default_label"))
+	m.model = strings.clone(jstr(body, "model"))
+	m.thinking = strings.clone(jstr(body, "thinking"))
+	m.override = strings.clone(jstr(body, "override"))
+	for md in jarr(body, "modes") {
+		append(&m.modes, [2]string{strings.clone(jstr(md, "name")), strings.clone(jstr(md, "ref"))})
+	}
+	for md in jarr(body, "models") {
+		cm := Chat_Model{id = strings.clone(jstr(md, "id"))}
+		if specs, ok := jget(md, "specs").(json.Object); ok {
+			for name, spec in specs {
+				s, _ := spec.(json.String)
+				append(&cm.levels, [2]string{strings.clone(name), strings.clone(s)})
+			}
+		}
+		slice_sort_levels(cm.levels[:])
+		append(&m.list, cm)
+	}
+}
+
+@(private = "file")
+slice_sort_levels :: proc(levels: [][2]string) {
+	rank :: proc(name: string) -> int {
+		switch strings.to_lower(name, context.temp_allocator) {
+		case "off":
+			return 0
+		case "minimal":
+			return 1
+		case "low":
+			return 2
+		case "medium":
+			return 3
+		case "high":
+			return 4
+		case "xhigh":
+			return 5
+		case "max":
+			return 6
+		}
+		return 100
+	}
+	for i in 1 ..< len(levels) {
+		for j := i; j > 0; j -= 1 {
+			a, b := levels[j - 1], levels[j]
+			if rank(a[0]) < rank(b[0]) || rank(a[0]) == rank(b[0]) && a[0] <= b[0] {
+				break
+			}
+			levels[j - 1], levels[j] = b, a
+		}
+	}
+}
+
+// What the shown thread runs, for the pane: the pick waiting for the first message,
+// else the engine's label.
+chat_model_label :: proc(c: ^Chat) -> string {
+	m := &c.models
+	switch {
+	case len(m.pending) > 0:
+		return m.pending
+	case len(m.label) > 0:
+		return m.label
+	case len(m.error) > 0:
+		return "model unknown"
+	}
+	return ""
+}
+
+// The model the selection runs: the pending pick's, else the current spec's.
+@(private = "file")
+chat_current_model :: proc(c: ^Chat) -> ^Chat_Model {
+	m := &c.models
+	spec := m.pending if len(m.pending) > 0 else m.model
+	for &md in m.list {
+		if md.id == spec {
+			return &md
+		}
+		for l in md.levels {
+			if l[1] == spec {
+				return &md
+			}
+		}
+	}
+	return nil
+}
+
+// The current thinking level (of the pending pick or the engine's).
+@(private = "file")
+chat_current_level :: proc(c: ^Chat) -> string {
+	if len(c.models.pending) > 0 {
+		if md := chat_current_model(c); md != nil {
+			for l in md.levels {
+				if l[1] == c.models.pending {
+					return l[0]
+				}
+			}
+		}
+		return ""
+	}
+	return c.models.thinking
+}
+
+// Opens the model (Ctrl-L) or thinking (Ctrl-T) list. False when there is nothing to
+// pick (the status says why).
+chat_pick_open :: proc(app: ^App, kind: Chat_Pick) -> bool {
+	c := &app.chat
+	m := &c.models
+	switch {
+	case len(m.error) > 0:
+		chat_set_status(c, fmt.tprintf("model: %s", m.error), true)
+		return false
+	case !m.loaded:
+		chat_set_status(c, "reading the models…", false)
+		c.pick_wanted = kind // chat_load_models runs on each thread switch: it opens then
+		return false
+	case kind == .Thinking:
+		if md := chat_current_model(c); md == nil || len(md.levels) <= 1 {
+			chat_set_status(c, fmt.tprintf("%s has no thinking levels to pick", chat_model_label(c)), true)
+			return false
+		}
+	}
+	c.pick = kind
+	c.tab = .Chat
+	clear(&c.pick_query)
+	c.pick_sel, c.pick_scroll = 0, 0
+	for row, i in chat_pick_rows(c) {
+		if row.current {
+			c.pick_sel = i
+			break
+		}
+	}
+	return true
+}
+
+chat_pick_close :: proc(c: ^Chat) {
+	c.pick = .None
+	clear(&c.pick_query)
+}
+
+// The open list's rows whose name has the typed text (temp allocator).
+chat_pick_rows :: proc(c: ^Chat) -> []Pick_Row {
+	m := &c.models
+	rows := make([dynamic]Pick_Row, context.temp_allocator)
+	query := strings.to_lower(string(c.pick_query[:]), context.temp_allocator)
+	add :: proc(rows: ^[dynamic]Pick_Row, query: string, row: Pick_Row) {
+		if len(query) == 0 || strings.contains(strings.to_lower(row.label, context.temp_allocator), query) {
+			append(rows, row)
+		}
+	}
+	sel := m.pending if len(m.pending) > 0 else m.override
+	switch c.pick {
+	case .None:
+	case .Model:
+		add(&rows, query, {kind = .Default, label = "Default", detail = m.default_label, current = len(sel) == 0})
+		for md in m.modes {
+			add(&rows, query, {kind = .Mode, label = fmt.tprintf("mode %s", md[0]), value = md[1], current = sel == md[1]})
+		}
+		cur := chat_current_model(c)
+		for &md in m.list {
+			names := make([dynamic]string, context.temp_allocator)
+			for l in md.levels {
+				append(&names, l[0])
+			}
+			detail := strings.join(names[:], " ", context.temp_allocator) if len(md.levels) > 1 else ""
+			add(&rows, query, {kind = .Model, label = md.id, detail = detail, value = md.id, current = !strings.has_prefix(sel, "mode:") && len(sel) > 0 && cur == &md})
+		}
+	case .Thinking:
+		md := chat_current_model(c)
+		if md == nil {
+			break
+		}
+		level := chat_current_level(c)
+		for l in md.levels {
+			add(&rows, query, {kind = .Level, label = l[0], detail = md.id, value = l[1], current = strings.equal_fold(l[0], level)})
+		}
+	}
+	return rows[:]
+}
+
+chat_pick_move :: proc(c: ^Chat, n: int) {
+	rows := chat_pick_rows(c)
+	c.pick_sel = clamp(c.pick_sel + n, 0, max(len(rows) - 1, 0))
+}
+
+// Typing in the open list filters it.
+chat_pick_type :: proc(c: ^Chat, s: string) {
+	append(&c.pick_query, ..transmute([]u8)s)
+	c.pick_sel, c.pick_scroll = 0, 0
+}
+
+chat_pick_backspace :: proc(c: ^Chat) {
+	if len(c.pick_query) > 0 {
+		resize(&c.pick_query, prev_cp(c.pick_query[:], len(c.pick_query)))
+		c.pick_sel, c.pick_scroll = 0, 0
+	}
+}
+
+// Enter: stores the selected row for this thread. A model keeps the thinking level
+// shown now when it has it (Ctrl-T picks another).
+chat_pick_accept :: proc(app: ^App) {
+	c := &app.chat
+	rows := chat_pick_rows(c)
+	if c.pick_sel >= len(rows) {
+		return
+	}
+	row := rows[c.pick_sel]
+	spec := row.value
+	if row.kind == .Model {
+		level := chat_current_level(c)
+		for &md in c.models.list {
+			if md.id != row.value {
+				continue
+			}
+			// Its one spec; else the level shown now; else the model with its own default.
+			if len(md.levels) == 1 {
+				spec = md.levels[0][1]
+			}
+			for l in md.levels {
+				if len(md.levels) > 1 && strings.equal_fold(l[0], level) {
+					spec = l[1]
+				}
+			}
+		}
+	}
+	chat_pick_close(c)
+	chat_set_model(app, spec)
+}
+
+// Stores `spec` ("" the default) as the shown thread's model.
+chat_set_model :: proc(app: ^App, spec: string) {
+	c := &app.chat
+	m := &c.models
+	if !c.saved {
+		delete(m.pending)
+		m.pending = strings.clone(spec)
+		if len(spec) == 0 {
+			chat_set_status(c, "model: the default", false)
+		} else {
+			chat_set_status(c, fmt.tprintf("model %s from the first message", spec), false)
+		}
+		return
+	}
+	if len(c.refused) > 0 {
+		chat_set_status(c, "this thread cannot be continued here, so its model stays", true)
+		return
+	}
+	line := engine_request("update_thread", {"thread_id", jq(c.thread_id)}, {"config_root", jq(c.root)}, {"model", jq(spec)})
+	if len(spec) == 0 {
+		// The default: no model and no thinking level of its own.
+		line = engine_request("update_thread", {"thread_id", jq(c.thread_id)}, {"config_root", jq(c.root)}, {"model", "null"}, {"thinking", "null"})
+	}
+	chat_job(app, .Model_Set, line)
+	chat_set_status(c, "changing the model…", false)
 }

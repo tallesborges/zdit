@@ -24,7 +24,8 @@ Mouse :: struct {
 	on_divider:    bool,
 	on_pane_divider: bool, // over the Git sidebar's left edge
 	on_chat_divider: bool, // over the chat pane's left edge
-	chat_row:      int, // the chat pane's Threads row under the pointer plus one; 0 when none
+	chat_row:      int, // the chat pane's Threads or picker row under the pointer plus one; 0 when none
+	chat_model:    bool, // over the chat pane's model label
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	on_terminal:   bool, // over the terminal button, right of it
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
