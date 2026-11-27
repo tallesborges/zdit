@@ -1,0 +1,1422 @@
+package navcore
+
+import "base:runtime"
+import "core:crypto"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:thread"
+import "core:unicode/utf8"
+
+// The Chat pane: a ZDX conversation about this project, through the ZDX engine
+// service's socket (engine.odin). The engine runs the agent, its tools, and the
+// threads; zdit lists the project's threads (catalog resumable), shows one (thread_view),
+// sends messages (submit, the editor panel's instruction layer), and follows the
+// thread's events while it runs (subscribe). Replies are Markdown: the transcript is one
+// read-only Markdown document, highlighted like any .md file and wrapped to the pane.
+// File references in it (`path`, `path:12`, `path:12-20`) open in the code.
+//
+// Socket calls run on worker threads (Chat_Job); each posts its reply lines to the
+// inbox and wakes the UI loop; chat_poll applies them on the main thread. `gen` changes
+// with the shown thread: replies for an earlier one are dropped.
+
+Chat_Tab :: enum u8 {
+	Chat,
+	Threads,
+}
+
+// A thread of this project the engine lists (catalog resumable): newest first.
+Chat_Thread :: struct {
+	id, title, modified: string, // owned
+}
+
+Chat_Item_Kind :: enum u8 {
+	User,
+	Agent,
+	Tool,
+	Notice,
+	Error,
+}
+
+Tool_Mark :: enum u8 {
+	Pending,
+	Ok,
+	Failed,
+}
+
+// One entry of the transcript: a message, a tool call, or a notice.
+Chat_Item :: struct {
+	kind: Chat_Item_Kind,
+	text: [dynamic]u8, // message text (Markdown), a tool's target, a notice
+	who:  string, // owned: speaker of a message, name of a tool
+	time: string, // owned: as the engine shows it ("07:18 PM")
+	id:   string, // owned: a tool call's id
+	mark: Tool_Mark,
+	open: bool, // a reply still streaming
+}
+
+// What a transcript line is, for the renderer.
+Chat_Line :: enum u8 {
+	Blank,
+	User_Head,
+	Agent_Head,
+	User,
+	Agent,
+	Tool,
+	Notice,
+	Error,
+}
+
+// A file reference in the transcript: bytes [start, end) of the document open `path`
+// (relative to the project) at `line` (from 1; 0: none).
+Chat_Link :: struct {
+	start, end: int,
+	path:       string, // owned
+	line:       int,
+}
+
+Chat_Msg_Kind :: enum u8 {
+	Caps,
+	Threads,
+	Reopen,
+	View,
+	Submit,
+	Title_Gen,
+	Title_Set,
+	Cancel,
+	Sub_Line,
+	Sub_End,
+}
+
+// A reply line (or a failure) from a worker.
+@(private)
+Chat_Msg :: struct {
+	kind: Chat_Msg_Kind,
+	gen:  int,
+	line: string, // heap
+	err:  string, // heap; "" when a line came
+	// A thread_view parsed on the worker (`line` is "" then): a big thread takes long
+	// to read, and the UI must not wait.
+	view: ^Chat_View,
+}
+
+@(private)
+Chat_View :: struct {
+	items:   [dynamic]Chat_Item,
+	title:   string, // heap
+	running: bool,
+}
+
+@(private)
+Chat_Job :: struct {
+	chat:    ^Chat,
+	kind:    Chat_Msg_Kind,
+	gen:     int,
+	socket:  string, // heap
+	line:    string, // heap: the request
+	timeout: int, // seconds per read; 0: none (a subscription)
+	sub:     bool, // read lines until the stream ends
+	fd:      posix.FD, // guarded by chat.mutex; -1 when not connected
+	stop:    bool, // guarded by chat.mutex
+	done:    bool, // atomic
+	notify:  proc(),
+	worker:  ^thread.Thread,
+}
+
+Chat :: struct {
+	shown:      bool, // the pane is open
+	keys:       bool, // its input has the keyboard
+	tab:        Chat_Tab,
+	cols:       int, // width set by dragging its left edge; 0: automatic
+	socket:     string, // owned; "" until first used (engine_socket_path)
+	root:       string, // the project (app.root)
+	started:    bool, // the thread list and the capabilities were asked for
+	caps_ok:    bool,
+	can_title:  bool, // the engine can name a new thread (generate, update_thread)
+	caps_error: string, // owned: why sending is off ("" when not known yet or fine)
+	threads:    [dynamic]Chat_Thread,
+	threads_sel: int,
+	threads_loading: bool,
+	threads_error: string, // owned
+	// The shown thread.
+	thread_id:  string, // owned
+	title:      string, // owned
+	saved:      bool, // the engine has it (shown from thread_view or sent to)
+	refused:    string, // owned: why it cannot be continued here ("" when it can)
+	loading:    bool, // its thread_view is on the way
+	items:      [dynamic]Chat_Item,
+	working:    bool, // a turn runs
+	thinking:   bool, // the model is reasoning (no text yet)
+	sending:    bool, // a submit is on the way
+	pending:    string, // owned: a message waiting for the subscription
+	titled:     bool, // a title was asked for this thread
+	status:     string, // owned: the line over the input
+	status_bad: bool,
+	gen:        int,
+	// The transcript as a Markdown document, its line kinds, and its file references.
+	doc:        ^Document,
+	kinds:      [dynamic]Chat_Line,
+	links:      [dynamic]Chat_Link,
+	dirty:      bool, // the items changed: build the document again
+	exists:     map[string]bool, // owned keys: file references already checked on disk
+	// Wrapped rows of `doc` at `rows_cols` cells: byte ranges.
+	rows:       [dynamic][2]int,
+	rows_cols:  int,
+	rows_doc:   ^Document,
+	scroll:     int, // first row shown
+	follow:     bool, // keep the last row in view
+	view_rows:  int, // rows the transcript area shows, set by the UI
+	// The message being typed: bytes, the cursor a byte offset.
+	input:      [dynamic]u8,
+	cur:        int,
+	// Workers.
+	mutex:      sync.Mutex,
+	inbox:      [dynamic]Chat_Msg, // guarded by mutex
+	jobs:       [dynamic]^Chat_Job,
+	sub:        ^Chat_Job, // the shown thread's subscription
+	sub_ready:  bool,
+}
+
+CHAT_REQUIRED :: [?]string{"ordinary_submit", "acp_submit", "subscribe_thread", "thread_views", "catalog", "reopen_thread"}
+CHAT_TIMEOUT :: 30 // seconds, as zdx's socket client
+CHAT_TITLE_TIMEOUT :: 120
+
+// ---------------------------------------------------------------- opening
+
+// Cmd-L: shows the pane with the keyboard; from it, hides it. The first time it lists
+// the project's threads and starts a new conversation.
+chat_toggle :: proc(app: ^App) {
+	c := &app.chat
+	if !app.has_files {
+		set_message(app, "open a folder to chat about it")
+		return
+	}
+	if c.shown && c.keys {
+		chat_hide(app)
+		return
+	}
+	c.shown = true
+	c.keys = true
+	chat_start(app)
+}
+
+chat_hide :: proc(app: ^App) {
+	app.chat.shown = false
+	app.chat.keys = false
+}
+
+// Asks for the capabilities and the thread list once; starts a new thread.
+chat_start :: proc(app: ^App) {
+	c := &app.chat
+	if c.started {
+		return
+	}
+	c.started = true
+	c.root = app.root
+	c.follow = true
+	if len(c.socket) == 0 {
+		c.socket = engine_socket_path()
+	}
+	chat_job(app, .Caps, engine_request("status"))
+	chat_refresh_threads(app)
+	if len(c.thread_id) == 0 {
+		chat_new(app)
+	}
+}
+
+chat_refresh_threads :: proc(app: ^App) {
+	c := &app.chat
+	c.threads_loading = true
+	chat_job(app, .Threads, engine_request("catalog", {"kind", jq("resumable")}, {"root", jq(c.root)}))
+}
+
+// A new conversation: a new thread id (the engine creates the thread on the first
+// message), subscribed to before it exists.
+chat_new :: proc(app: ^App) {
+	c := &app.chat
+	chat_switch(app, new_thread_id())
+	c.saved = false
+	chat_subscribe(app)
+	chat_set_status(c, "", false)
+}
+
+// Shows thread `id` of the list: its history, then follows it.
+chat_open_thread :: proc(app: ^App, id: string, title: string) {
+	c := &app.chat
+	chat_switch(app, strings.clone(id))
+	delete(c.title)
+	c.title = strings.clone(title)
+	c.saved = true
+	c.loading = true
+	c.tab = .Chat
+	chat_job(app, .Reopen, engine_request("catalog", {"kind", jq("reopen")}, {"root", jq(c.root)}, {"thread_id", jq(id)}))
+	chat_load_view(app)
+	chat_subscribe(app)
+	chat_set_status(c, "", false)
+}
+
+// Leaves the shown thread for `id` (owned).
+@(private)
+chat_switch :: proc(app: ^App, id: string) {
+	c := &app.chat
+	c.gen += 1
+	chat_sub_stop(c)
+	delete(c.thread_id)
+	c.thread_id = id
+	delete(c.title)
+	c.title = ""
+	delete(c.refused)
+	c.refused = ""
+	delete(c.pending)
+	c.pending = ""
+	chat_items_clear(c)
+	c.working, c.thinking, c.sending, c.loading, c.titled = false, false, false, false, false
+	c.scroll, c.follow = 0, true
+	c.dirty = true
+}
+
+@(private)
+chat_load_view :: proc(app: ^App) {
+	c := &app.chat
+	chat_job(app, .View, engine_request("thread_view", {"thread_id", jq(c.thread_id)}))
+}
+
+@(private)
+chat_subscribe :: proc(app: ^App) {
+	c := &app.chat
+	chat_sub_stop(c)
+	c.sub_ready = false
+	c.sub = chat_job(app, .Sub_Line, engine_request("subscribe", {"renderer", "false"}, {"thread_id", jq(c.thread_id)}), sub = true)
+}
+
+// A version 4 UUID (heap).
+new_thread_id :: proc() -> string {
+	b: [16]u8
+	crypto.rand_bytes(b[:])
+	b[6] = b[6] & 0x0f | 0x40
+	b[8] = b[8] & 0x3f | 0x80
+	return fmt.aprintf("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15])
+}
+
+// ---------------------------------------------------------------- sending
+
+// Sends the typed message. Waits for the subscription when it is not ready yet.
+chat_send :: proc(app: ^App) {
+	c := &app.chat
+	text := strings.trim_space(string(c.input[:]))
+	switch {
+	case len(text) == 0:
+		return
+	case len(c.refused) > 0:
+		chat_set_status(c, fmt.tprintf("this thread cannot be continued here: %s (Cmd-N: a new one)", c.refused), true)
+		return
+	case len(c.caps_error) > 0:
+		chat_set_status(c, c.caps_error, true)
+		return
+	case c.sending || len(c.pending) > 0:
+		chat_set_status(c, "the last message is still being sent", true)
+		return
+	}
+	item := Chat_Item{kind = .User, who = strings.clone("You", runtime.heap_allocator())}
+	append(&item.text, ..transmute([]u8)text)
+	append(&c.items, item)
+	c.pending = strings.clone(text)
+	clear(&c.input)
+	c.cur = 0
+	c.follow = true
+	c.dirty = true
+	if c.sub == nil {
+		chat_subscribe(app)
+	}
+	chat_flush(app)
+}
+
+// Submits the waiting message once the subscription is open (the engine sends the
+// turn's events only to subscriptions that exist when it starts).
+@(private)
+chat_flush :: proc(app: ^App) {
+	c := &app.chat
+	if len(c.pending) == 0 || !c.sub_ready {
+		if len(c.pending) > 0 {
+			chat_set_status(c, "connecting to the ZDX engine…", false)
+		}
+		return
+	}
+	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(c.pending)}, {"images", "[]"}, {"follow", jq("none")}, {"delivery", jq("queue")})
+	chat_job(app, .Submit, line)
+	if !c.saved && !c.titled && c.can_title {
+		c.titled = true
+		chat_job(app, .Title_Gen, engine_request("generate", {"kind", jq("title")}, {"root", jq(c.root)}, {"text", jq(c.pending)}, {"thread_id", jq(c.thread_id)}), timeout = CHAT_TITLE_TIMEOUT)
+	}
+	delete(c.pending)
+	c.pending = ""
+	c.sending = true
+	chat_set_status(c, "sending…", false)
+}
+
+// Ctrl-C: stops the running turn of the shown thread.
+chat_cancel :: proc(app: ^App) {
+	c := &app.chat
+	if !c.working && !c.sending {
+		return
+	}
+	chat_job(app, .Cancel, engine_request("cancel", {"thread_id", jq(c.thread_id)}))
+	chat_set_status(c, "stopping…", false)
+}
+
+// ---------------------------------------------------------------- workers
+
+// Starts a socket call on a worker thread. Its reply comes to chat_poll as `kind`.
+@(private)
+chat_job :: proc(app: ^App, kind: Chat_Msg_Kind, line: string, sub := false, timeout := CHAT_TIMEOUT) -> ^Chat_Job {
+	c := &app.chat
+	if len(c.socket) == 0 {
+		c.socket = engine_socket_path()
+	}
+	j := new(Chat_Job, runtime.heap_allocator())
+	j^ = {
+		chat    = c,
+		kind    = kind,
+		gen     = c.gen,
+		socket  = strings.clone(c.socket, runtime.heap_allocator()),
+		line    = strings.clone(line, runtime.heap_allocator()),
+		timeout = 0 if sub else timeout,
+		sub     = sub,
+		fd      = -1,
+		notify  = app.hl.notify,
+	}
+	append(&c.jobs, j)
+	j.worker = thread.create_and_start_with_poly_data(j, chat_worker)
+	return j
+}
+
+@(private = "file")
+chat_post :: proc(c: ^Chat, kind: Chat_Msg_Kind, gen: int, line, err: string, notify: proc()) {
+	sync.mutex_lock(&c.mutex)
+	append(&c.inbox, Chat_Msg{kind = kind, gen = gen, line = strings.clone(line, runtime.heap_allocator()), err = strings.clone(err, runtime.heap_allocator())})
+	sync.mutex_unlock(&c.mutex)
+	if notify != nil {
+		notify()
+	}
+}
+
+@(private = "file")
+chat_worker :: proc(j: ^Chat_Job) {
+	context.allocator = runtime.heap_allocator()
+	c := j.chat
+	defer sync.atomic_store(&j.done, true)
+	fd, why := engine_connect(j.socket, j.timeout)
+	sync.mutex_lock(&c.mutex)
+	stopped := j.stop
+	if !stopped {
+		j.fd = fd
+	}
+	sync.mutex_unlock(&c.mutex)
+	if stopped {
+		if fd >= 0 {
+			posix.close(fd)
+		}
+		return
+	}
+	end :: proc(j: ^Chat_Job, err: string) {
+		chat_post(j.chat, .Sub_End if j.sub else j.kind, j.gen, "", err, j.notify)
+	}
+	if fd < 0 {
+		end(j, why)
+		return
+	}
+	defer {
+		sync.mutex_lock(&c.mutex)
+		j.fd = -1
+		sync.mutex_unlock(&c.mutex)
+		posix.close(fd)
+	}
+	if !engine_write_line(fd, j.line) {
+		end(j, "cannot send to the ZDX engine")
+		return
+	}
+	r := Line_Reader{fd = fd}
+	defer line_reader_destroy(&r)
+	got := false
+	for {
+		line, ok := line_read(&r)
+		if !ok {
+			break
+		}
+		got = true
+		if view := chat_parse_view(line) if j.kind == .View else nil; view != nil {
+			sync.mutex_lock(&c.mutex)
+			append(&c.inbox, Chat_Msg{kind = .View, gen = j.gen, view = view})
+			sync.mutex_unlock(&c.mutex)
+			if j.notify != nil {
+				j.notify()
+			}
+		} else {
+			chat_post(c, j.kind, j.gen, line, "", j.notify)
+		}
+		delete(line)
+		if !j.sub {
+			return
+		}
+	}
+	if j.sub {
+		end(j, "")
+	} else if !got {
+		end(j, "the ZDX engine did not answer")
+	}
+}
+
+// Stops the subscription of the shown thread (its worker ends at once).
+@(private)
+chat_sub_stop :: proc(c: ^Chat) {
+	if c.sub == nil {
+		return
+	}
+	sync.mutex_lock(&c.mutex)
+	c.sub.stop = true
+	if c.sub.fd >= 0 {
+		posix.shutdown(c.sub.fd, .RDWR)
+	}
+	sync.mutex_unlock(&c.mutex)
+	c.sub = nil
+	c.sub_ready = false
+}
+
+@(private = "file")
+chat_job_free :: proc(j: ^Chat_Job) {
+	thread.join(j.worker)
+	thread.destroy(j.worker)
+	delete(j.socket, runtime.heap_allocator())
+	delete(j.line, runtime.heap_allocator())
+	free(j, runtime.heap_allocator())
+}
+
+// Ends every call and frees the pane's state (the app is closing).
+chat_stop :: proc(app: ^App) {
+	c := &app.chat
+	sync.mutex_lock(&c.mutex)
+	for j in c.jobs {
+		j.stop = true
+		if j.fd >= 0 {
+			posix.shutdown(j.fd, .RDWR)
+		}
+	}
+	sync.mutex_unlock(&c.mutex)
+	for j in c.jobs {
+		chat_job_free(j)
+	}
+	delete(c.jobs)
+	for m in c.inbox {
+		delete(m.line, runtime.heap_allocator())
+		delete(m.err, runtime.heap_allocator())
+		if m.view != nil {
+			chat_view_free(m.view)
+		}
+	}
+	delete(c.inbox)
+	chat_items_clear(c)
+	delete(c.items)
+	chat_threads_clear(c)
+	delete(c.threads)
+	chat_links_clear(c)
+	delete(c.links)
+	delete(c.kinds)
+	delete(c.rows)
+	for k in c.exists {
+		delete(k)
+	}
+	delete(c.exists)
+	if c.doc != nil {
+		highlight_retire(&app.hl, c.doc)
+	}
+	delete(c.input)
+	for s in ([]string{c.socket, c.caps_error, c.threads_error, c.thread_id, c.title, c.refused, c.pending, c.status}) {
+		delete(s)
+	}
+	c^ = {}
+}
+
+@(private = "file")
+chat_items_clear :: proc(c: ^Chat) {
+	chat_items_free(&c.items)
+}
+
+// Item strings are heap memory: workers make them too (chat_items_from_view).
+@(private = "file")
+chat_items_free :: proc(items: ^[dynamic]Chat_Item) {
+	for &it in items {
+		delete(it.text)
+		delete(it.who, runtime.heap_allocator())
+		delete(it.time, runtime.heap_allocator())
+		delete(it.id, runtime.heap_allocator())
+	}
+	clear(items)
+}
+
+@(private = "file")
+chat_threads_clear :: proc(c: ^Chat) {
+	for t in c.threads {
+		delete(t.id)
+		delete(t.title)
+		delete(t.modified)
+	}
+	clear(&c.threads)
+}
+
+@(private = "file")
+chat_links_clear :: proc(c: ^Chat) {
+	for l in c.links {
+		delete(l.path)
+	}
+	clear(&c.links)
+}
+
+chat_set_status :: proc(c: ^Chat, s: string, bad: bool) {
+	delete(c.status)
+	c.status = strings.clone(s)
+	c.status_bad = bad
+}
+
+// ---------------------------------------------------------------- replies
+
+// Applies the replies that came. Returns true when something changed.
+chat_poll :: proc(app: ^App) -> bool {
+	c := &app.chat
+	sync.mutex_lock(&c.mutex)
+	msgs := c.inbox
+	c.inbox = {}
+	sync.mutex_unlock(&c.mutex)
+	changed := c.dirty
+	for m in msgs {
+		if m.view != nil {
+			if m.gen == c.gen {
+				chat_apply_view(c, m.view)
+			} else {
+				chat_view_free(m.view)
+			}
+			changed = true
+			continue
+		}
+		if m.gen == c.gen || m.kind == .Caps || m.kind == .Threads {
+			chat_apply(app, m)
+		}
+		delete(m.line, runtime.heap_allocator())
+		delete(m.err, runtime.heap_allocator())
+		changed = true
+	}
+	delete(msgs)
+	for i := 0; i < len(c.jobs); {
+		if sync.atomic_load(&c.jobs[i].done) {
+			chat_job_free(c.jobs[i])
+			ordered_remove(&c.jobs, i)
+		} else {
+			i += 1
+		}
+	}
+	if c.dirty {
+		chat_build_doc(app)
+	}
+	return changed
+}
+
+@(private = "file")
+chat_apply :: proc(app: ^App, m: Chat_Msg) {
+	c := &app.chat
+	if len(m.err) > 0 {
+		#partial switch m.kind {
+		case .Threads:
+			c.threads_loading = false
+			delete(c.threads_error)
+			c.threads_error = strings.clone(m.err)
+		case .Caps:
+			delete(c.caps_error)
+			c.caps_error = strings.clone(m.err)
+			chat_set_status(c, m.err, true)
+		case .Sub_End:
+			if c.sub != nil {
+				c.sub = nil
+				c.sub_ready = false
+				chat_set_status(c, m.err, true)
+			}
+		case .Title_Gen, .Title_Set:
+		case:
+			c.sending = false
+			c.loading = false
+			chat_set_status(c, m.err, true)
+		}
+		return
+	}
+	if m.kind == .Sub_End {
+		if c.sub != nil {
+			c.sub = nil
+			c.sub_ready = false
+			c.working = false
+			chat_set_status(c, "the ZDX engine closed the connection; the next message reconnects", true)
+		}
+		return
+	}
+	v, ok := json_line(m.line)
+	if !ok {
+		chat_set_status(c, "the ZDX engine sent a reply zdit cannot read", true)
+		return
+	}
+	defer json.destroy_value(v)
+	reply := jstr(v, "reply")
+	if reply == "error" {
+		msg := jstr(v, "message")
+		#partial switch m.kind {
+		case .Reopen:
+			delete(c.refused)
+			c.refused = strings.clone(msg)
+		case .View:
+			c.loading = false
+			if jstr(v, "code") != "not_found" {
+				chat_set_status(c, msg, true)
+			}
+		case .Threads:
+			c.threads_loading = false
+			delete(c.threads_error)
+			c.threads_error = strings.clone(msg)
+		case .Caps:
+			delete(c.caps_error)
+			c.caps_error = strings.clone(msg)
+		case .Sub_Line:
+			chat_set_status(c, msg, true)
+			c.sub = nil
+		case .Title_Gen, .Title_Set:
+		case:
+			c.sending = false
+			chat_set_status(c, msg, true)
+		}
+		return
+	}
+	switch m.kind {
+	case .Caps:
+		report := jget(v, "report")
+		have := jarr(report, "capabilities")
+		has :: proc(have: json.Array, want: string) -> bool {
+			for h in have {
+				if s, is := h.(json.String); is && s == want {
+					return true
+				}
+			}
+			return false
+		}
+		missing := ""
+		for want in CHAT_REQUIRED {
+			if !has(have, want) {
+				missing = want
+				break
+			}
+		}
+		c.can_title = has(have, "generate") && has(have, "update_thread")
+		delete(c.caps_error)
+		c.caps_error = ""
+		c.caps_ok = len(missing) == 0
+		if !c.caps_ok {
+			c.caps_error = fmt.aprintf("the ZDX engine service does not support %s yet; update and restart it", missing)
+			chat_set_status(c, c.caps_error, true)
+		}
+	case .Threads:
+		c.threads_loading = false
+		delete(c.threads_error)
+		c.threads_error = ""
+		chat_threads_clear(c)
+		for t in jarr(jget(v, "body"), "threads") {
+			append(&c.threads, Chat_Thread{strings.clone(jstr(t, "id")), strings.clone(jstr(t, "title")), strings.clone(jstr(t, "modified"))})
+		}
+		c.threads_sel = clamp(c.threads_sel, 0, len(c.threads))
+	case .Reopen:
+		delete(c.refused)
+		c.refused = ""
+	case .View:
+		c.loading = false // parsed on the worker (chat_apply_view); here only a refusal
+	case .Submit:
+		c.sending = false
+		c.saved = true
+		if !c.working {
+			chat_set_status(c, "ZDX is working… (Ctrl-C stops)", false)
+		}
+	case .Title_Gen:
+		if t := strings.trim_space(jstr(v, "text")); len(t) > 0 {
+			chat_job(app, .Title_Set, engine_request("update_thread", {"thread_id", jq(c.thread_id)}, {"config_root", jq(c.root)}, {"title", jq(t)}))
+		}
+	case .Title_Set:
+		if t := jstr(v, "title"); len(t) > 0 {
+			delete(c.title)
+			c.title = strings.clone(t)
+		}
+		chat_refresh_threads(app)
+	case .Cancel:
+	case .Sub_Line:
+		if reply == "ok" {
+			c.sub_ready = true
+			chat_flush(app)
+		} else if reply == "event" {
+			chat_event(app, jget(v, "event"))
+		}
+	case .Sub_End:
+	}
+}
+
+// One event of the shown thread's subscription.
+@(private = "file")
+chat_event :: proc(app: ^App, ev: json.Value) {
+	c := &app.chat
+	switch jstr(ev, "type") {
+	case "turn_started":
+		c.working, c.thinking = true, true
+		chat_set_status(c, "ZDX is working… (Ctrl-C stops)", false)
+	case "agent":
+		c.working = true
+		chat_agent_event(c, jget(ev, "event"))
+	case "turn_ended":
+		c.working, c.thinking = false, false
+		chat_set_status(c, "", false)
+		chat_load_view(app) // the saved turn replaces what streamed
+		chat_refresh_threads(app) // a new thread is listed once saved
+	case "inputs_dropped":
+		chat_set_status(c, "the message was dropped (the turn was stopped)", true)
+	}
+	c.dirty = true
+}
+
+@(private = "file")
+chat_agent_event :: proc(c: ^Chat, e: json.Value) {
+	switch jstr(e, "type") {
+	case "reasoning_delta":
+		c.thinking = true
+	case "assistant_delta":
+		c.thinking = false
+		last := &c.items[len(c.items) - 1] if len(c.items) > 0 else nil
+		if last == nil || last.kind != .Agent || !last.open {
+			append(&c.items, Chat_Item{kind = .Agent, who = strings.clone("ZDX", runtime.heap_allocator()), open = true})
+			last = &c.items[len(c.items) - 1]
+		}
+		append(&last.text, ..transmute([]u8)jstr(e, "text"))
+	case "assistant_completed":
+		if len(c.items) > 0 && c.items[len(c.items) - 1].open {
+			c.items[len(c.items) - 1].open = false
+		}
+	case "tool_requested", "tool_input_completed":
+		id := jstr(e, "id")
+		it := chat_tool(&c.items, id)
+		if it == nil {
+			append(&c.items, Chat_Item{kind = .Tool, who = strings.clone(jstr(e, "name"), runtime.heap_allocator()), id = strings.clone(id, runtime.heap_allocator())})
+			it = &c.items[len(c.items) - 1]
+		}
+		if h := tool_input_head(jstr(e, "name"), jget(e, "input")); len(h) > 0 {
+			clear(&it.text)
+			append(&it.text, ..transmute([]u8)h)
+		}
+		c.thinking = false
+	case "tool_completed":
+		if it := chat_tool(&c.items, jstr(e, "id")); it != nil {
+			it.mark = .Ok if jbool(jget(e, "result"), "ok") else .Failed
+		}
+	case "error":
+		chat_note(&c.items, .Error, jstr(e, "message"))
+	case "notice":
+		chat_note(&c.items, .Notice, jstr(e, "message"))
+	case "provider_retry":
+		chat_set_status(c, fmt.tprintf("retrying (%d/%d): %s", jint(e, "attempt"), jint(e, "max_retries"), jstr(e, "message")), true)
+	case "turn_finished":
+		st := jget(e, "status")
+		if s := jstr(st, "status"); s == "failed" {
+			chat_note(&c.items, .Error, fmt.tprintf("turn failed: %s", jstr(st, "message")))
+		}
+	}
+}
+
+@(private = "file")
+chat_tool :: proc(items: ^[dynamic]Chat_Item, id: string) -> ^Chat_Item {
+	for i := len(items) - 1; i >= 0; i -= 1 {
+		if items[i].kind == .Tool && items[i].id == id {
+			return &items[i]
+		}
+	}
+	return nil
+}
+
+@(private = "file")
+chat_note :: proc(items: ^[dynamic]Chat_Item, kind: Chat_Item_Kind, text: string) {
+	it := Chat_Item{kind = kind}
+	append(&it.text, ..transmute([]u8)text)
+	append(items, it)
+}
+
+// Reads a thread_view reply (on a worker thread): its items, title, and whether a
+// turn runs. nil for another reply (a refusal), which the main thread reads.
+@(private = "file")
+chat_parse_view :: proc(line: string) -> ^Chat_View {
+	context.allocator = runtime.heap_allocator()
+	v, ok := json_line(line)
+	if !ok {
+		return nil
+	}
+	defer json.destroy_value(v)
+	if jstr(v, "reply") != "view" {
+		return nil
+	}
+	body := jget(v, "body")
+	view := new(Chat_View)
+	view.title = strings.clone(jstr(body, "title"))
+	if r := jget(body, "run"); r != nil {
+		_, null := r.(json.Null)
+		view.running = !null
+	}
+	view.items = chat_items_from_view(jarr(body, "activity"))
+	return view
+}
+
+@(private = "file")
+chat_apply_view :: proc(c: ^Chat, view: ^Chat_View) {
+	c.loading = false
+	if len(view.title) > 0 {
+		delete(c.title)
+		c.title = strings.clone(view.title)
+	}
+	if view.running {
+		c.working = true // a turn runs elsewhere: its events follow
+	}
+	chat_items_clear(c)
+	delete(c.items)
+	c.items = view.items
+	delete(view.title, runtime.heap_allocator())
+	free(view, runtime.heap_allocator())
+	c.dirty = true
+}
+
+@(private = "file")
+chat_view_free :: proc(view: ^Chat_View) {
+	items := view.items
+	chat_items_free(&items)
+	delete(items)
+	delete(view.title, runtime.heap_allocator())
+	free(view, runtime.heap_allocator())
+}
+
+// The thread_view activity as items: messages, tool calls with their outcome, and
+// notices. Reasoning and usage are left out. Heap memory.
+@(private = "file")
+chat_items_from_view :: proc(activity: json.Array) -> (items: [dynamic]Chat_Item) {
+	context.allocator = runtime.heap_allocator()
+	for a in activity {
+		switch jstr(a, "type") {
+		case "message":
+			kind: Chat_Item_Kind
+			switch jstr(a, "role") {
+			case "user":
+				kind = .User
+			case "assistant":
+				kind = .Agent
+			case:
+				continue
+			}
+			who := jstr(a, "speaker")
+			it := Chat_Item{kind = kind, who = strings.clone(who if len(who) > 0 else ("You" if kind == .User else "ZDX")), time = strings.clone(jstr(a, "time"))}
+			append(&it.text, ..transmute([]u8)strings.trim_right_space(jstr(a, "text")))
+			for art in jarr(a, "artifacts") {
+				s := fmt.tprintf("\n\nattachment: `%s`", jstr(art, "path"))
+				append(&it.text, ..transmute([]u8)s)
+			}
+			append(&items, it)
+		case "tool_use", "tool_running":
+			id := jstr(a, "id")
+			if chat_tool(&items, id) != nil {
+				continue
+			}
+			it := Chat_Item{kind = .Tool, who = strings.clone(jstr(a, "name")), id = strings.clone(id), time = strings.clone(jstr(a, "time"))}
+			append(&it.text, ..transmute([]u8)tool_input_head(jstr(a, "name"), jget(a, "input")))
+			append(&items, it)
+		case "tool_result":
+			it := chat_tool(&items, jstr(a, "tool_use_id"))
+			if it == nil {
+				continue
+			}
+			it.mark = .Ok if jbool(a, "ok") else .Failed
+			if h := tool_head_text(jget(jget(a, "view"), "head")); len(h) > 0 {
+				clear(&it.text)
+				append(&it.text, ..transmute([]u8)h)
+			}
+		case "notice":
+			chat_note(&items, .Notice, jstr(a, "message"))
+		case "interrupted":
+			chat_note(&items, .Notice, "interrupted")
+		}
+	}
+	return
+}
+
+// The engine's view head of a tool call (zdx: transcript.HeadText).
+tool_head_text :: proc(h: json.Value) -> string {
+	if h == nil {
+		return ""
+	}
+	switch jstr(h, "kind") {
+	case "shell":
+		if l := jstr(h, "label"); len(l) > 0 {
+			return fmt.tprintf("$ %s", l)
+		}
+		return fmt.tprintf("$ %s", jstr(h, "command"))
+	case "path":
+		return jstr(h, "path")
+	case "search":
+		if s := jstr(h, "scope"); len(s) > 0 {
+			return fmt.tprintf("%s in %s", jstr(h, "pattern"), s)
+		}
+		return jstr(h, "pattern")
+	case "prompt":
+		if a := jstr(h, "agent"); len(a) > 0 {
+			return fmt.tprintf("%s: %s", a, jstr(h, "prompt"))
+		}
+		return jstr(h, "prompt")
+	}
+	return jstr(h, "text")
+}
+
+// What a tool call works on, from its input (before its result names it).
+tool_input_head :: proc(name: string, input: json.Value) -> string {
+	if name == "bash" {
+		if d := jstr(input, "description"); len(d) > 0 {
+			return fmt.tprintf("$ %s", d)
+		}
+		if cmd := jstr(input, "command"); len(cmd) > 0 {
+			return fmt.tprintf("$ %s", cmd)
+		}
+	}
+	for key in ([]string{"file_path", "path", "pattern", "query", "url", "prompt", "action", "command"}) {
+		if s := json_brief(jget(input, key)); len(s) > 0 {
+			return s
+		}
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------- the transcript
+
+// Builds the transcript document from the items, keeping the colors of the text
+// before the change while the new version is highlighted.
+@(private)
+chat_build_doc :: proc(app: ^App) {
+	c := &app.chat
+	c.dirty = false
+	b := strings.builder_make()
+	clear(&c.kinds)
+	line :: proc(c: ^Chat, b: ^strings.Builder, kind: Chat_Line, s: string) {
+		if len(c.kinds) > 0 {
+			strings.write_byte(b, '\n')
+		}
+		strings.write_string(b, s)
+		append(&c.kinds, kind)
+	}
+	prev := -1 // side of the last item: 0 user, 1 agent
+	prev_kind := Chat_Item_Kind.User
+	for &it, i in c.items {
+		side := 0 if it.kind == .User else 1
+		if side != prev {
+			if prev >= 0 {
+				line(c, &b, .Blank, "")
+			}
+			// An agent turn is named by its first message (as the TUI does).
+			who, at := it.who, it.time
+			if side == 1 {
+				who, at = "ZDX", it.time
+				for j := i; j < len(c.items) && c.items[j].kind != .User; j += 1 {
+					if c.items[j].kind == .Agent {
+						who, at = c.items[j].who, c.items[j].time
+						break
+					}
+				}
+			}
+			if len(who) == 0 {
+				who = "ZDX"
+			}
+			head := fmt.tprintf("▌ %s  %s", who, at) if len(at) > 0 else fmt.tprintf("▌ %s", who)
+			line(c, &b, .User_Head if side == 0 else .Agent_Head, strings.trim_right_space(head))
+		} else if it.kind != prev_kind || it.kind != .Tool {
+			line(c, &b, .Blank, "")
+		}
+		prev, prev_kind = side, it.kind
+		switch it.kind {
+		case .User, .Agent:
+			kind := Chat_Line.User if it.kind == .User else .Agent
+			text := strings.trim_right_space(string(it.text[:]))
+			if len(text) == 0 {
+				text = "…" if it.open else ""
+			}
+			for l in strings.split_lines_iterator(&text) {
+				line(c, &b, kind, l)
+			}
+		case .Tool:
+			mark := "·" if it.mark == .Pending else ("✓" if it.mark == .Ok else "✗")
+			head := string(it.text[:])
+			if nl := strings.index_byte(head, '\n'); nl >= 0 {
+				head = head[:nl]
+			}
+			line(c, &b, .Tool, strings.trim_right_space(fmt.tprintf("%s %s %s", mark, it.who, head)))
+		case .Notice, .Error:
+			text := string(it.text[:])
+			for l in strings.split_lines_iterator(&text) {
+				line(c, &b, .Notice if it.kind == .Notice else .Error, l)
+			}
+		}
+	}
+	if c.working && c.thinking {
+		if prev != 1 {
+			if prev >= 0 {
+				line(c, &b, .Blank, "")
+			}
+			line(c, &b, .Agent_Head, "▌ ZDX")
+		}
+		line(c, &b, .Notice, "thinking…")
+	}
+	text := b.buf[:]
+	old := c.doc
+	if len(c.kinds) == 0 {
+		strings.builder_destroy(&b)
+		c.doc = nil
+	} else {
+		d := doc_from_bytes(strings.clone("chat.md"), text[:])
+		highlight_request(&app.hl, d)
+		if old != nil {
+			doc_carry_spans(old, d, text_diff(old.text, d.text))
+		}
+		c.doc = d
+	}
+	if old != nil {
+		highlight_retire(&app.hl, old)
+	}
+	chat_find_links(c)
+}
+
+// Wraps the document's lines at `cols` cells: at a space when the line has one, else
+// inside the word. Cached until the document or the width changes.
+chat_wrap :: proc(c: ^Chat, cols: int) -> [][2]int {
+	if c.rows_doc == c.doc && c.rows_cols == cols && c.doc != nil {
+		return c.rows[:]
+	}
+	clear(&c.rows)
+	c.rows_doc, c.rows_cols = c.doc, cols
+	d := c.doc
+	if d == nil {
+		return nil
+	}
+	w := max(cols, 1)
+	for ln in 0 ..< line_count(d) {
+		ls, le := line_start(d, ln), line_end(d, ln)
+		if ls >= le {
+			append(&c.rows, [2]int{ls, ls})
+			continue
+		}
+		p := ls
+		for p < le {
+			q, col, space := p, 0, -1
+			for q < le && col < w {
+				r, n := utf8.decode_rune(d.text[q:le])
+				if r == ' ' && q > p {
+					space = q
+				}
+				col += TAB_WIDTH - col % TAB_WIDTH if r == '\t' else 1
+				q += max(n, 1)
+			}
+			if q >= le {
+				append(&c.rows, [2]int{p, le})
+				break
+			}
+			if space > p {
+				append(&c.rows, [2]int{p, space})
+				p = space + 1
+			} else {
+				append(&c.rows, [2]int{p, q})
+				p = q
+			}
+		}
+	}
+	return c.rows[:]
+}
+
+// The kind of the document line that holds byte `pos`.
+chat_line_kind :: proc(c: ^Chat, pos: int) -> Chat_Line {
+	if c.doc == nil {
+		return .Blank
+	}
+	ln := line_of(c.doc, pos)
+	return c.kinds[ln] if ln < len(c.kinds) else .Blank
+}
+
+// The file reference at byte `pos`, if any.
+chat_link_at :: proc(c: ^Chat, pos: int) -> (Chat_Link, bool) {
+	for l in c.links {
+		if pos >= l.start && pos < l.end {
+			return l, true
+		}
+	}
+	return {}, false
+}
+
+// Finds the file references in the messages and tool lines: tokens such as
+// `navcore/app.odin:12`, `/abs/path/in/project.odin:3-9`, or `a.md#L4` that name a
+// file of the project.
+@(private)
+chat_find_links :: proc(c: ^Chat) {
+	chat_links_clear(c)
+	d := c.doc
+	if d == nil {
+		return
+	}
+	text := string(d.text)
+	is_sep :: proc(b: u8) -> bool {
+		switch b {
+		case ' ', '\t', '\n', '\r', '`', '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>', ',', ';', '|', '*':
+			return true
+		}
+		return false
+	}
+	i := 0
+	for i < len(text) {
+		for i < len(text) && is_sep(text[i]) {
+			i += 1
+		}
+		start := i
+		for i < len(text) && !is_sep(text[i]) {
+			i += 1
+		}
+		if i - start < 3 {
+			continue
+		}
+		kind := chat_line_kind(c, start)
+		if kind != .Agent && kind != .User && kind != .Tool && kind != .Notice {
+			continue
+		}
+		tok := text[start:i]
+		end := i
+		for len(tok) > 0 && strings.contains_rune(".:", rune(tok[len(tok) - 1])) {
+			tok = tok[:len(tok) - 1]
+			end -= 1
+		}
+		path, line, ok := parse_file_ref(tok)
+		if !ok {
+			continue
+		}
+		rel, found := chat_resolve(c, path)
+		if !found {
+			continue
+		}
+		append(&c.links, Chat_Link{start, end, strings.clone(rel), line})
+	}
+}
+
+// Splits a reference into its path and line: `p`, `p:12`, `p:12:3`, `p:12-20`,
+// `p#L12`, `p#L12-L20`. ok is false for text that cannot be a path.
+parse_file_ref :: proc(tok: string) -> (path: string, line: int, ok: bool) {
+	path = tok
+	if strings.has_prefix(path, "file://") {
+		path = path[len("file://"):]
+	}
+	if h := strings.index(path, "#L"); h >= 0 {
+		n, _ := strconv.parse_int(take_digits(path[h + 2:]))
+		path, line = path[:h], n
+	} else if colon := strings.index_byte(path, ':'); colon >= 0 {
+		digits := take_digits(path[colon + 1:])
+		if len(digits) == 0 {
+			return "", 0, false // "http://…", "key:value"
+		}
+		line, _ = strconv.parse_int(digits)
+		path = path[:colon]
+	}
+	if len(path) == 0 || strings.index_byte(path, '.') < 0 && strings.index_byte(path, '/') < 0 {
+		return "", 0, false
+	}
+	return path, line, true
+}
+
+@(private = "file")
+take_digits :: proc(s: string) -> string {
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i += 1
+	}
+	return s[:i]
+}
+
+// The project path of `path` when it names a file of the project: relative, or
+// absolute under the root; `a/` and `b/` diff prefixes and `./` are dropped.
+@(private = "file")
+chat_resolve :: proc(c: ^Chat, path: string) -> (rel: string, ok: bool) {
+	p := path
+	if strings.has_prefix(p, "/") {
+		if !strings.has_prefix(p, c.root) || len(p) <= len(c.root) + 1 || p[len(c.root)] != '/' {
+			return "", false
+		}
+		p = p[len(c.root) + 1:]
+	}
+	for _ in 0 ..< 2 {
+		if strings.has_prefix(p, "./") {
+			p = p[2:]
+		}
+	}
+	if chat_exists(c, p) {
+		return p, true
+	}
+	if (strings.has_prefix(p, "a/") || strings.has_prefix(p, "b/")) && chat_exists(c, p[2:]) {
+		return p[2:], true
+	}
+	return "", false
+}
+
+@(private = "file")
+chat_exists :: proc(c: ^Chat, rel: string) -> bool {
+	if len(rel) == 0 || strings.contains(rel, "..") {
+		return false
+	}
+	if v, seen := c.exists[rel]; seen {
+		return v
+	}
+	full := join_path(c.root, rel)
+	defer delete(full)
+	v := os.is_file(full)
+	c.exists[strings.clone(rel)] = v
+	return v
+}
+
+// Opens a file reference in the code: the file, at its line, as a jump (Ctrl-O comes
+// back). The keyboard goes to the code.
+chat_open_link :: proc(app: ^App, l: Chat_Link) -> bool {
+	if app.doc != nil && app.doc.path == l.path {
+		push_jump(app)
+	} else if !open_path(app, l.path) {
+		return false
+	}
+	d := app.doc
+	if l.line > 0 && !d.binary {
+		app.view.cursor = first_non_blank(d, clamp(l.line - 1, 0, line_count(d) - 1))
+		app.view.want_col = visual_col(d, app.view.cursor)
+		ensure_visible(app, true)
+	}
+	close_panel(app)
+	app.mode = .Normal
+	app.chat.keys = false
+	if l.line > 0 {
+		set_message(app, "%s:%d", l.path, l.line)
+	} else {
+		set_message(app, "%s", l.path)
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- the input
+
+chat_input_insert :: proc(c: ^Chat, s: string) {
+	inject_at(&c.input, c.cur, ..transmute([]u8)s)
+	c.cur += len(s)
+}
+
+// Backspace: the character before the cursor; with `word`, the word before it.
+chat_input_backspace :: proc(c: ^Chat, word: bool) {
+	if c.cur == 0 {
+		return
+	}
+	from := prev_cp(c.input[:], c.cur)
+	if word {
+		from = chat_word_left(c)
+	}
+	remove_range(&c.input, from, c.cur)
+	c.cur = from
+}
+
+chat_input_move :: proc(c: ^Chat, delta: int, word: bool) {
+	switch {
+	case word && delta < 0:
+		c.cur = chat_word_left(c)
+	case word:
+		p := c.cur
+		for p < len(c.input) && c.input[p] == ' ' {
+			p += 1
+		}
+		for p < len(c.input) && c.input[p] != ' ' && c.input[p] != '\n' {
+			p = next_cp(c.input[:], p)
+		}
+		c.cur = p
+	case delta < 0:
+		c.cur = prev_cp(c.input[:], c.cur)
+	case:
+		c.cur = next_cp(c.input[:], c.cur)
+	}
+}
+
+@(private = "file")
+chat_word_left :: proc(c: ^Chat) -> int {
+	p := c.cur
+	for p > 0 && (c.input[p - 1] == ' ' || c.input[p - 1] == '\n') {
+		p -= 1
+	}
+	for p > 0 && c.input[p - 1] != ' ' && c.input[p - 1] != '\n' {
+		p = prev_cp(c.input[:], p)
+	}
+	return p
+}
+
+// Scrolls the transcript by `n` rows (of `total`); at the end it follows new text.
+chat_scroll :: proc(c: ^Chat, n, total: int) {
+	last := max(total - max(c.view_rows, 1), 0)
+	c.scroll = clamp(c.scroll + n, 0, last)
+	c.follow = c.scroll >= last
+}
+
+// Threads tab: moves the selection (the first row is "New conversation").
+chat_threads_move :: proc(c: ^Chat, n: int) {
+	c.threads_sel = clamp(c.threads_sel + n, 0, len(c.threads))
+}
+
+// Threads tab: opens the selected row.
+chat_threads_open :: proc(app: ^App) {
+	c := &app.chat
+	if c.threads_sel == 0 {
+		chat_new(app)
+		c.tab = .Chat
+		return
+	}
+	if c.threads_sel - 1 >= len(c.threads) {
+		return
+	}
+	t := c.threads[c.threads_sel - 1]
+	chat_open_thread(app, t.id, t.title)
+}
+
+// ---------------------------------------------------------------- width
+
+CHAT_PANE_MIN :: 30
+CHAT_PANE_MAX :: 72 // until dragged
+CHAT_PANE_DRAG_MAX :: 160
+CHAT_CODE_MIN :: 30 // cells of code the pane leaves
+
+// The pane's width in cells, as the Git sidebar's (changes_pane_cols): a third of the
+// window until dragged; overlay when the window is too narrow to keep the code beside it.
+chat_pane_cols :: proc(window_cols, tree_cols: int, user_cols := 0) -> (cols: int, overlay: bool) {
+	want := clamp(window_cols / 3, 40, CHAT_PANE_MAX)
+	if user_cols > 0 {
+		want = clamp(user_cols, CHAT_PANE_MIN, CHAT_PANE_DRAG_MAX)
+	}
+	room := window_cols - tree_cols - CHAT_CODE_MIN
+	switch {
+	case room >= want:
+		return want, false
+	case room >= CHAT_PANE_MIN:
+		return room, false
+	}
+	return clamp(window_cols - 4, 1, want), true
+}
+
+// The width a drag of the pane's left edge asks for.
+chat_drag_cols :: proc(window_cols, tree_cols, cols: int) -> int {
+	room := window_cols - tree_cols - CHAT_CODE_MIN
+	if room < CHAT_PANE_MIN {
+		room = window_cols - 4
+	}
+	return clamp(cols, CHAT_PANE_MIN, clamp(room, CHAT_PANE_MIN, CHAT_PANE_DRAG_MAX))
+}

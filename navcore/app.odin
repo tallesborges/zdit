@@ -141,6 +141,7 @@ App :: struct {
 	projects:     Projects, // the recent projects list (projects.odin)
 	gutter:       Change_Gutter, // the open file's Git marks (gutter.odin)
 	hint:         Key_Hint, // the which-key hint after a prefix (keymap.odin)
+	chat:         Chat, // the ZDX chat pane (chat.odin)
 	// Puts text on the clipboard; set by the UI. Returns false on failure.
 	copy:         proc(text: string) -> bool,
 }
@@ -189,6 +190,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= nav_poll(app)
 	hl_changed |= ignored_poll(app)
 	hl_changed |= key_hint_tick(app)
+	hl_changed |= chat_poll(app)
 	if app.tree.q.kind != .None && app.mode != .Tree {
 		tree_query_check(app)
 		hl_changed = true
@@ -1075,6 +1077,7 @@ app_destroy :: proc(app: ^App) {
 		file_list_destroy(app.rescan)
 		free(app.rescan)
 	}
+	chat_stop(app) // before the highlighter: it may still hold the transcript
 	highlight_stop(&app.hl)
 	for _, d in app.docs {
 		doc_destroy(d)

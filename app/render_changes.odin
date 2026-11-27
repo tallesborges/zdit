@@ -27,9 +27,10 @@ layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: i
 	}
 	cw := gc.cell_w
 	tree_cols := l.side_cols if l.side_w > 0 else 0
-	cols, overlay := nav.changes_pane_cols(l.w / cw, tree_cols, app.changes.cols)
-	pw := min(cols * cw + cw / 2, l.w)
-	l.pane = {l.w - pw, 0, pw, l.text_h}
+	right := l.code_r // left of the chat pane when it is open
+	cols, overlay := nav.changes_pane_cols(right / cw, tree_cols, app.changes.cols)
+	pw := min(cols * cw + cw / 2, right)
+	l.pane = {right - pw, 0, pw, l.text_h}
 	if !overlay {
 		l.code_r = l.pane[0]
 	}

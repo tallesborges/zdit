@@ -12,6 +12,7 @@ Drag :: enum u8 {
 	None,
 	Divider, // resizing the folder tree
 	Pane_Divider, // resizing the Git sidebar (its left edge)
+	Chat_Divider, // resizing the chat pane (its left edge)
 	Code, // selecting text
 	Bar, // moving a scroll bar thumb (drag_bar)
 }
@@ -22,6 +23,8 @@ Mouse :: struct {
 	on_button:     bool, // over the "ignored" button in the sidebar header
 	on_divider:    bool,
 	on_pane_divider: bool, // over the Git sidebar's left edge
+	on_chat_divider: bool, // over the chat pane's left edge
+	chat_row:      int, // the chat pane's Threads row under the pointer plus one; 0 when none
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	on_terminal:   bool, // over the terminal button, right of it
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
@@ -260,6 +263,14 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		terminal_button_press(st) // as Cmd-J, from any mode
 		return
 	}
+	if on_chat_divider(st, x, y) {
+		mouse.drag = .Chat_Divider
+		st.dirty = true
+		return
+	}
+	if chat_mouse_down(st, x, y, clicks) {
+		return
+	}
 	if on_pane_divider(st, x, y) {
 		mouse.drag = .Pane_Divider
 		st.dirty = true
@@ -358,10 +369,19 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 			app.tree_cols = cols
 			st.dirty = true
 		}
-	case .Pane_Divider:
-		// The width from the window's right edge to the pointer, as for the tree.
+	case .Chat_Divider:
 		tree_cols := l.side_cols if l.side_w > 0 else 0
-		cols := nav.changes_drag_cols(st.px_w / gc.cell_w, tree_cols, (st.px_w - x - gc.cell_w / 4) / gc.cell_w)
+		cols := nav.chat_drag_cols(st.px_w / gc.cell_w, tree_cols, (st.px_w - x - gc.cell_w / 4) / gc.cell_w)
+		if cols != app.chat.cols {
+			app.chat.cols = cols
+			st.dirty = true
+		}
+	case .Pane_Divider:
+		// The width from the right edge (the chat pane's left edge when it is open) to the
+		// pointer, as for the tree.
+		tree_cols := l.side_cols if l.side_w > 0 else 0
+		right := l.chat[0] if l.chat[2] > 0 else st.px_w
+		cols := nav.changes_drag_cols(right / gc.cell_w, tree_cols, (right - x - gc.cell_w / 4) / gc.cell_w)
 		if cols != app.changes.cols {
 			app.changes.cols = cols
 			st.dirty = true
@@ -391,6 +411,9 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 mouse_scroll :: proc(st: ^State, x, y: int, lines, columns: f64) {
 	app := &st.app
 	l := &st.layout
+	if chat_scroll_at(st, x, y, lines) {
+		return
+	}
 	if changes_pane_scroll(st, x, y, lines) {
 		return
 	}
@@ -452,7 +475,13 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	app := &st.app
 	l := &st.layout
 	gc := &st.r.gc
-	pane_divider := inside && mouse.drag == .None && on_pane_divider(st, x, y)
+	chat_divider := inside && mouse.drag == .None && on_chat_divider(st, x, y)
+	if chat_divider != mouse.on_chat_divider {
+		mouse.on_chat_divider = chat_divider
+		st.dirty = true
+	}
+	chat_cursor := chat_hover(st, x, y, inside && mouse.drag == .None && !chat_divider)
+	pane_divider := inside && mouse.drag == .None && !chat_divider && on_pane_divider(st, x, y)
 	changes_pane_hover(st, x, y, inside && mouse.drag == .None && !pane_divider)
 	in_panel := inside && panel_open(app) && in_rect(x, y, l.panel)
 	row := tree_row_at(st, x, y) if inside && !in_panel && mouse.drag == .None else -1
@@ -503,8 +532,12 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	}
 	cursor := 0
 	switch {
-	case mouse.drag == .Divider || divider || mouse.drag == .Pane_Divider || pane_divider:
+	case mouse.drag == .Divider || divider || mouse.drag == .Pane_Divider || pane_divider || mouse.drag == .Chat_Divider || chat_divider:
 		cursor = 2
+	case chat_cursor != 0:
+		cursor = chat_cursor
+	case in_chat_pane(l^, x, y):
+		cursor = 0
 	case mouse.drag == .Code:
 		cursor = 1
 	case bar != .None || mouse.drag == .Bar:

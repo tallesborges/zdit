@@ -1137,6 +1137,9 @@ terminal_keys :: proc(st: ^State, want: bool) {
 		t.keys = keys
 		st.dirty = true
 	}
+	if keys {
+		st.app.chat.keys = false // one keyboard owner
+	}
 	if !keys {
 		leader_cancel(st)
 	}
@@ -1310,7 +1313,7 @@ terminal_route :: proc(act: nav.Key_Action) -> Terminal_Route {
 	#partial switch act {
 	case .Terminal_Toggle, .Terminal_Focus, .Terminal_Split, .Terminal_New_Tab, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global:
 		return .App
-	case .Palette_Toggle, .Files_Open, .Symbols, .Project_Symbols, .Project_Types, .Grep_Open, .Changes_Open, .History_Open, .Reveal_Toggle, .Keys_Toggle, .Projects_Open:
+	case .Palette_Toggle, .Files_Open, .Symbols, .Project_Symbols, .Project_Types, .Grep_Open, .Changes_Open, .History_Open, .Reveal_Toggle, .Keys_Toggle, .Projects_Open, .Chat_Toggle:
 		return .Navigator
 	case .Close:
 		return .Close_Tab

@@ -243,6 +243,7 @@ Layout :: struct {
 	sbar:      [4]int, // the Git sidebar's (either tab)
 	code_r:    int, // right edge of the code area (the Git changes sidebar is right of it)
 	pane:      [4]int, // the Git changes sidebar: x, y, w, h; w == 0 when hidden
+	chat:      [4]int, // the ZDX chat pane at the right edge (render_chat.odin); w == 0 when hidden
 	strip:     [4]int, // over the open result list: its Preview bar (render_preview.odin)
 	pbutton:   [4]int, // the Preview button in it; w == 0 when no list is open
 }
@@ -267,6 +268,7 @@ layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
 	}
 	l.code_x = l.side_w
 	l.code_r = w
+	layout_chat_pane(app, gc, &l)
 	layout_changes_pane(app, gc, &l, rows)
 	digits := 3
 	if app.doc != nil {
@@ -312,6 +314,9 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	if l.pane[2] > 0 {
 		build_changes_pane(r, app, l)
+	}
+	if l.chat[2] > 0 {
+		build_chat_pane(r, app, l)
 	}
 	defer build_projects_screen(r, app, l) // runs last: the project list is over everything
 	defer build_keys_screen(r, app, l)
@@ -499,7 +504,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				if has_sel && p >= sel_lo && p < sel_hi {
 					push_rect(r, x, y, cw * gc.cell_w, gc.line_h, C_VISUAL)
 				}
-				is_cursor := p == v.cursor && app.mode == .Normal
+				is_cursor := p == v.cursor && app.mode == .Normal && !app.chat.keys
 				if is_cursor {
 					push_rect(r, x, y, gc.cell_w, gc.line_h, C_CURSOR)
 				}
@@ -524,7 +529,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		if has_sel && le >= sel_lo && le < sel_hi && col >= v.left && col - v.left <= app.cols {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_VISUAL)
 		}
-		if line == cur_line && v.cursor >= le && app.mode == .Normal {
+		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
 		}
 	}

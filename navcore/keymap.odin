@@ -172,6 +172,7 @@ Key_Action :: enum u8 {
 	Projects_Open, // the project list
 	Project_New_Window, // the project list: the selected folder in a new window (app)
 	Project_Close, // the project list: close the selected project of this window (app)
+	Chat_Toggle, // Cmd-L: the ZDX chat pane (app)
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -195,6 +196,7 @@ Key_Group :: enum u8 {
 	Files,
 	Tabs,
 	Terminal,
+	Chat,
 	Lists,
 	Help,
 }
@@ -210,6 +212,7 @@ KEY_GROUP_NAMES := [Key_Group]string {
 	.Files    = "Files & tree",
 	.Tabs     = "Tabs & windows",
 	.Terminal = "Terminal",
+	.Chat     = "Chat",
 	.Lists    = "Lists & input",
 	.Help     = "Help",
 }
@@ -226,6 +229,7 @@ KEY_GROUP_ALSO := [Key_Group]string {
 	.Files    = "folder sidebar explorer open",
 	.Tabs     = "buffer window close quit",
 	.Terminal = "shell console panel dock",
+	.Chat     = "zdx agent ai assistant ask conversation thread",
 	.Lists    = "list input open close type filter preview",
 	.Help     = "keys keybindings shortcuts which-key",
 }
@@ -474,6 +478,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-`"}, does = "keyboard to the terminal, or back to the code", ctx = EVERYWHERE, act = .Terminal_Focus, also = "focus toggle Zed", group = .Terminal},
 	{keys = {"Cmd-D"}, does = "split the terminal right: a new shell beside it (two at most)", ctx = EVERYWHERE, act = .Terminal_Split, also = "split pane side by side shell Zed", group = .Terminal},
 	{keys = {"Cmd-N"}, does = "a new shell in a new terminal tab", ctx = EVERYWHERE, act = .Terminal_New_Tab, also = "new tab shell console Zed", group = .Terminal},
+	{keys = {"Cmd-L"}, does = "the ZDX chat pane: ask about the project (again: hide)", ctx = EVERYWHERE, act = .Chat_Toggle, also = "zdx agent ai assistant conversation threads Cursor", group = .Chat},
 	{keys = {"Ctrl-B h"}, does = "in the terminal: the group at the left gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split left zmux tmux", group = .Terminal, terminal = true},
 	{keys = {"Ctrl-B l"}, does = "in the terminal: the group at the right gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split right zmux tmux", group = .Terminal, terminal = true},
 	{keys = {"Ctrl-B Ctrl-B"}, does = "in the terminal: one Ctrl-B to the shell", ctx = EVERYWHERE, also = "leader prefix literal send zmux tmux", group = .Terminal, terminal = true},

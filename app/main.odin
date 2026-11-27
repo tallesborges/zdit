@@ -481,6 +481,22 @@ Projects: a window holds several projects, as in Zed; one is shown. The button a
        folders in the system's temporary folders are not) in
        ~/Library/Application Support/zdit/recent-projects (or $ZDIT_RECENT_PROJECTS);
        self-tests, --measure, --shot, and --bench do not. Local folders only.
+Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard (again:
+       hides it); drag its left edge to resize it. It talks to the ZDX engine service
+       (zdx service start engine; $ZDX_HOME/run/engine.sock): ZDX works in this folder
+       with its usual tools and settings, as in its terminal chat. Enter sends,
+       Shift-Enter or Option-Enter adds a line, Cmd-V pastes; the reply streams in with
+       its tool calls (✓ done, ✗ failed). Ctrl-C stops the running turn, Esc gives the
+       keyboard back to the code (a click in the pane takes it again), Cmd-W or Cmd-L
+       hides the pane. Up/Down, PageUp/PageDown, Home/End, and the wheel scroll it.
+       File references in the text (src/app.odin, src/app.odin:12, path:12-20,
+       path#L12, absolute paths in the folder) are underlined: a click opens the file
+       at that line (Ctrl-O comes back). Cmd-N starts a new conversation. Tab shows
+       Threads: this project's recent conversations (as the engine lists them, the
+       newest 8): Enter or a click shows one with its history and continues it; one
+       the engine does not let an editor continue (a worker's) is shown read-only;
+       n new, r reload. A thread that runs elsewhere (the TUI, the bot) streams here
+       too. Each project of the window has its own chat.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell, in the folder) starts the first time and
@@ -975,7 +991,18 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 	case .Quit:
 		st.quit = true
 		st.quit_by_key = true
+	case .Chat_Toggle:
+		if !repeat {
+			nav.chat_toggle(&st.app)
+			if st.app.chat.keys {
+				chat_take_keys(st)
+			}
+		}
 	case .Close:
+		if st.app.chat.keys {
+			nav.chat_hide(&st.app) // the chat pane has the keyboard: it closes, as a panel
+			return
+		}
 		// Closes the focused panel first, else the active tab. Only single-file mode
 		// (no folder, no tabs) closes the window; in a folder Cmd-Q quits.
 		if !nav.close_panel(&st.app) && !nav.tab_close(&st.app) {
@@ -1056,6 +1083,10 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 	}
 	if st.term.keys {
 		terminal_key_down(st, ev)
+		return
+	}
+	if st.app.chat.keys && st.app.chat.shown {
+		chat_key_down(st, ev)
 		return
 	}
 	flags := ev->modifierFlags()
