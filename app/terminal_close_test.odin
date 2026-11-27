@@ -67,6 +67,22 @@ cw_wait_busy :: proc(st: ^State, p: ^Term_Pane, busy: bool, secs: f64) -> bool {
 	return false
 }
 
+// Waits until the shell of `p` is at its prompt (libghostty's shell integration says
+// so: closing then needs no confirmation from libghostty).
+@(private = "file")
+cw_wait_prompt :: proc(st: ^State, p: ^Term_Pane, secs: f64) -> bool {
+	start := time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < secs {
+		terminal_tick(&st.term)
+		sessions_background(st)
+		if !ghostty_surface_needs_confirm_quit(p.surface) {
+			return true
+		}
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
 @(thread_local, private = "file")
 cw_asked: int
 @(thread_local, private = "file")
@@ -204,23 +220,39 @@ test_terminal_close_tab :: proc(t: ^testing.T) {
 	testing.expect(t, !term.shown && terminal_count(term) == 1 && cw_alive(job_pid))
 	terminal_show(st, true)
 
-	// Two tabs opened at once: their shells cannot be told apart, so closing asks.
+	// Two tabs opened at once: their shells cannot be told apart, so closing asks, also
+	// when both wait at their prompt. Once one has closed, the other's shell is certain:
+	// idle at its prompt, it closes without asking.
 	run_global(st, .Terminal_New_Tab, false)
 	quick := terminal_active(term)
 	run_global(st, .Terminal_New_Tab, false)
 	quick2 := terminal_active(term)
-	time.sleep(600 * time.Millisecond)
-	for _ in 0 ..< 20 {
-		terminal_tick(term)
-		terminal_loop(st)
-	}
+	cw_type(quick, `echo "$$" > quick`)
+	cw_type(quick2, `echo "$$" > quick2`)
+	quick_pid, qok := cw_wait_file(st, file(dir, "quick"), 10)
+	quick2_pid, q2ok := cw_wait_file(st, file(dir, "quick2"), 10)
+	testing.expect(t, qok && q2ok && cw_alive(quick_pid) && cw_alive(quick2_pid))
+	testing.expect(t, cw_wait_prompt(st, quick, 5) && cw_wait_prompt(st, quick2, 5), "the shells are not at their prompts")
 	testing.expect(t, pane_shell_pid(quick) == 0 && pane_shell_pid(quick2) == 0)
+	for p in ([]^Term_Pane{quick, quick2}) {
+		why := pane_busy(p)
+		testing.expectf(t, strings.contains(why, "cannot tell"), "busy: %q", why)
+	}
 	asked := cw_asked
 	cw_answer = true
+	testing.expect(t, terminal_active(term) == quick2)
 	testing.expect(t, terminal_close_tab(st))
 	testing.expect_value(t, cw_asked, asked + 1)
+	start = time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 5 && cw_alive(quick2_pid) {
+		time.sleep(10 * time.Millisecond)
+	}
+	testing.expect(t, !cw_alive(quick2_pid) && cw_alive(quick_pid))
+	testing.expect_value(t, fmt.tprintf("%d", pane_shell_pid(quick)), quick_pid)
+	testing.expect(t, cw_wait_busy(st, quick, false, 5), "the shell left is not idle")
+	testing.expect(t, terminal_active(term) == quick)
 	testing.expect(t, terminal_close_tab(st))
-	testing.expect_value(t, cw_asked, asked + 2)
+	testing.expect_value(t, cw_asked, asked + 1)
 	testing.expect(t, terminal_count(term) == 1 && terminal_active(term) == left0 && cw_alive(pids[0]))
 
 	// The job ends: idle again; Cmd-W as typed in the terminal closes the last tab, the
