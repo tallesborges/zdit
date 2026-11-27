@@ -142,8 +142,8 @@ test_material_render :: proc(t: ^testing.T) {
 	state, _, _, gerr := os.process_exec({working_dir = dir, command = {"git", "init", "-q"}}, context.temp_allocator)
 	testing.expect(t, gerr == nil && state.exit_code == 0)
 
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

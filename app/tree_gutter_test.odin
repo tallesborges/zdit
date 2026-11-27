@@ -58,8 +58,8 @@ for f in server/server_test.go server/types.go server/WWWWWWWWWWWWWWWWWWWWWWWWWW
 
 @(private = "file")
 gutter_case :: proc(t: ^testing.T, device: ^MTL.Device, dir: string, fonts: Font_Set, width: int, preview: string) {
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

@@ -32,8 +32,8 @@ test_terminal_button :: proc(t: ^testing.T) {
 		delete(dir)
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/main.rs", dir), "fn alpha() {}\n")
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

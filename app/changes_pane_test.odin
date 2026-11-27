@@ -162,7 +162,7 @@ git add src/core/b.rs
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup failed: %s%s", string(out), string(errout)) {
 		return false
 	}
-	e.st = new(State)
+	e.st = state_new()
 	st := e.st
 	metrics(&st.r.gc)
 	nav.app_init(&st.app, dir)
@@ -194,7 +194,7 @@ wait_pane :: proc(e: ^Pane_Env) -> bool {
 free_pane_env :: proc(e: ^Pane_Env) {
 	if e.st != nil {
 		nav.app_destroy(&e.st.app)
-		free(e.st)
+		state_free(e.st)
 	}
 	_ = os.remove_all(e.dir)
 	delete(e.dir)

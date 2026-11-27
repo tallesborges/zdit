@@ -26,8 +26,8 @@ test_tree_query_screen :: proc(t: ^testing.T) {
 	for p in ([]string{"src/auth/login.rs", "src/auth/token.rs", "src/main.rs", "src/net/mod.rs", "src/util/mod.rs", "docs/auth.md", "README.md"}) {
 		_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, p), "x\n")
 	}
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

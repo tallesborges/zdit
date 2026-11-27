@@ -24,8 +24,8 @@ test_cmd_0_changes :: proc(t: ^testing.T) {
 		delete(dir)
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", dir), "one\ntwo\nthree four\n")
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

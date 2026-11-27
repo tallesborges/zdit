@@ -71,7 +71,7 @@ nw_setup :: proc(t: ^testing.T, st: ^State) -> string {
 @(private = "file")
 nw_teardown :: proc(st: ^State, dir: string) {
 	nav.app_destroy(&st.app)
-	free(st)
+	state_free(st)
 	spawned_reset()
 	_ = os.remove_all(dir)
 	delete(dir)
@@ -83,7 +83,7 @@ nw_teardown :: proc(st: ^State, dir: string) {
 @(test)
 test_new_window_route :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	st := new(State)
+	st := state_new()
 	dir := nw_setup(t, st)
 	defer nw_teardown(st, dir)
 	app := &st.app
@@ -148,7 +148,7 @@ test_new_window_route :: proc(t: ^testing.T) {
 @(test)
 test_new_window_from_preview :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	st := new(State)
+	st := state_new()
 	dir := nw_setup(t, st)
 	defer nw_teardown(st, dir)
 	app := &st.app
@@ -185,7 +185,7 @@ test_new_window_from_preview :: proc(t: ^testing.T) {
 // and first line in a window of the same size. A file deleted on disk is left out.
 @(test)
 test_new_window_restore :: proc(t: ^testing.T) {
-	st := new(State)
+	st := state_new()
 	dir := nw_setup(t, st)
 	defer nw_teardown(st, dir)
 	app := &st.app

@@ -167,7 +167,9 @@ Key_Action :: enum u8 {
 	New_Window,
 	Terminal_Toggle,
 	Terminal_Focus,
-	Projects_Open, // the recent projects list
+	Projects_Open, // the project list
+	Project_New_Window, // the project list: the selected folder in a new window (app)
+	Project_Close, // the project list: close the selected project of this window (app)
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -440,8 +442,10 @@ BINDINGS := [?]Binding {
 	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = {.Projects}, group = .Move},
 	{keys = {"PgDn"}, does = "page down", ctx = {.Projects}, group = .Move},
 	{keys = {"PgUp"}, does = "page up", ctx = {.Projects}, group = .Move},
-	{keys = {"Enter"}, does = "open it in a new window (Open Folder…: choose a folder)", ctx = {.Projects}, also = "launch switch", group = .Lists},
-	{keys = {"Esc"}, does = "close; this window is as it was", ctx = {.Projects}, group = .Lists},
+	{keys = {"Enter"}, does = "show it here: a project of this window, or add a recent one (Open Folder…: choose one)", ctx = {.Projects}, also = "switch launch add workspace", group = .Lists},
+	{keys = {"Cmd-Enter"}, does = "open the selected folder in a new window", ctx = {.Projects}, act = .Project_New_Window, also = "launch separate window", group = .Lists},
+	{keys = {"Cmd-Backspace"}, does = "close the selected project of this window", ctx = {.Projects}, act = .Project_Close, also = "remove session", group = .Lists},
+	{keys = {"Esc"}, does = "close the list; this window is as it was", ctx = {.Projects}, group = .Lists},
 	// Space, where it is a prefix.
 	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
@@ -458,7 +462,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global, group = .Tabs},
 	{keys = {"Cmd-W"}, does = "close the panel, else the tab", ctx = EVERYWHERE, act = .Close, group = .Tabs},
 	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
-	{keys = {"Cmd-Option-N"}, does = "open a recent project in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace JetBrains Zed", group = .Tabs},
+	{keys = {"Cmd-Option-N"}, does = "projects: switch, add a recent one, or open one in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace window JetBrains Zed", group = .Tabs},
 	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit, group = .Tabs},
 	{keys = {"Cmd-J"}, does = "show or hide the terminal (the shell stays)", ctx = EVERYWHERE, act = .Terminal_Toggle, also = "bottom dock Zed", group = .Terminal},
@@ -644,7 +648,8 @@ global_action :: proc(spec: string) -> Key_Action {
 }
 
 // The event a global action sends to handle_event; ok is false for the actions the app
-// runs itself (Close, Quit, Copy, New_Window, Terminal_Toggle, Terminal_Focus).
+// runs itself (Close, Quit, Copy, New_Window, Terminal_Toggle, Terminal_Focus, and the
+// project list's Project_New_Window and Project_Close).
 global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 	#partial switch act {
 	case .Palette_Toggle:

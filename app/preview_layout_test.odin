@@ -29,8 +29,8 @@ test_preview_dock_layout :: proc(t: ^testing.T) {
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/main.rs", dir), strings.to_string(b))
 	_ = os.write_entire_file(fmt.tprintf("%s/few.rs", dir), "fn one() {}\nfn two() {}\n")
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)
@@ -147,8 +147,8 @@ test_preview_shortcut_route :: proc(t: ^testing.T) {
 		delete(dir)
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/main.rs", dir), "fn alpha() {}\nfn beta() {}\n")
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

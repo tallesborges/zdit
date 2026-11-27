@@ -35,7 +35,7 @@ tabs_env :: proc(t: ^testing.T, e: ^Tabs_Env, names: []string, w: int) {
 		}
 		_ = os.write_entire_file(full, "x\n")
 	}
-	e.st = new(State)
+	e.st = state_new()
 	st := e.st
 	nav.app_init(&st.app, dir)
 	start := time.tick_now()
@@ -65,7 +65,7 @@ tabs_relayout :: proc(st: ^State) {
 @(private = "file")
 tabs_free :: proc(e: ^Tabs_Env) {
 	nav.app_destroy(&e.st.app)
-	free(e.st)
+	state_free(e.st)
 	_ = os.remove_all(e.dir)
 	delete(e.dir)
 }

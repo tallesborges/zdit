@@ -13,13 +13,13 @@ import "core:unicode/utf8"
 import nav "../navcore"
 import "../perf"
 
-// The project launcher: the recent projects list (navcore/projects.odin), the folder
-// chooser behind its "Open Folder…" row, and the project switcher in the title bar (a
-// colored badge with the project's initials, its name, and a chevron, after the traffic
-// lights; a click opens the list). A chosen folder opens in a new window, a separate
-// zdit process started as Cmd-Shift-N starts one (spawn_window): `exe -- folder`, no
-// shell. This window, its tabs, history, and terminal stay as they are. Local folders
-// only.
+// The project list's app side (navcore/projects.odin): the choices it leaves are run
+// here. Open here shows or adds a session in this window (sessions.odin); open in a new
+// window starts a separate zdit process as Cmd-Shift-N does (spawn_window): `exe --
+// folder`, no shell, and that window gets its own terminal (nothing moves to it). The
+// folder chooser is behind "Open Folder…". The project switcher in the title bar (a
+// colored badge with the project's initials, its name, and a chevron, after the
+// traffic lights) opens the list. Local folders only.
 
 // $ZDIT_RECENT_PROJECTS, else ~/Library/Application Support/zdit/recent-projects.
 recent_projects_path :: proc() -> string {
@@ -33,12 +33,15 @@ recent_projects_path :: proc() -> string {
 	return fmt.tprintf("%s/Library/Application Support/zdit/recent-projects", home)
 }
 
-// After the events of a pass: opens what the list's Enter left (a folder, or the
-// chooser's folder).
+// After the events of a pass: runs what the list left (open here, open in a new window,
+// the chooser first, or close a project of this window).
 projects_after :: proc(st: ^State) {
-	folder, choose := nav.projects_take(&st.app)
-	if choose {
-		st.dirty = true
+	action, folder := nav.projects_take(&st.app)
+	if action == .None {
+		return
+	}
+	st.dirty = true
+	if action == .Choose_Here || action == .Choose_New_Window {
 		pick := st.choose if st.choose != nil else choose_folder_panel
 		start := st.app.root[:max(strings.last_index_byte(st.app.root, '/'), 1)]
 		dir, ok := pick(start)
@@ -46,25 +49,38 @@ projects_after :: proc(st: ^State) {
 			return // cancelled: nothing to say
 		}
 		folder = dir
+		action = .Open_Here if action == .Choose_Here else .Open_New_Window
 	}
-	if len(folder) > 0 {
-		st.dirty = true
+	#partial switch action {
+	case .Open_Here:
+		project_open_here(st, folder)
+	case .Open_New_Window:
 		project_launch(st, folder)
+	case .Close:
+		project_close(st, folder)
 	}
 }
 
-// Opens `dir` in a new window. A folder that is gone leaves the recent list; one that
-// cannot be read is reported and not opened.
-project_launch :: proc(st: ^State, dir: string) {
+// Whether `dir` can be opened: a folder this user can read. A folder that is gone
+// leaves the recent list. Says why not.
+project_launchable :: proc(st: ^State, dir: string) -> bool {
 	app := &st.app
-	name := nav.project_name(dir)
 	if !nav.project_is_dir(dir) {
 		nav.recent_forget(app.projects.path, dir)
 		nav.set_message(app, "open project: %s is gone", dir)
-		return
+		return false
 	}
 	if posix.access(strings.clone_to_cstring(dir, context.temp_allocator), {.R_OK, .X_OK}) != .OK {
 		nav.set_message(app, "open project: cannot read %s", dir)
+		return false
+	}
+	return true
+}
+
+// Opens `dir` in a new window (a new zdit process; this window stays as it is).
+project_launch :: proc(st: ^State, dir: string) {
+	app := &st.app
+	if !project_launchable(st, dir) {
 		return
 	}
 	exe, err := os.get_executable_path(context.temp_allocator)
@@ -77,7 +93,7 @@ project_launch :: proc(st: ^State, dir: string) {
 		nav.set_message(app, "open project: %s", reason)
 		return
 	}
-	nav.set_message(app, "%s opens in a new window", name)
+	nav.set_message(app, "%s opens in a new window", nav.project_name(dir))
 }
 
 // The system's folder chooser, from `start`. Returns the folder, or ok = false when it
@@ -168,9 +184,12 @@ project_initials :: proc(name: string, allocator := context.temp_allocator) -> s
 
 // ---------------------------------------------------------------- the list
 
-// The recent projects list, in the list panel over the view: the filter line, then one
-// row per folder (its badge, its name, and its path when another listed folder has the
-// same name), then "Open Folder…" under a line.
+// The project list, in the list panel over the view: the filter line, then This Window
+// (the shown project with a check mark) and Recent Projects under their headings, each
+// row with the project's badge, its name, and its path when another listed project has
+// the same name; then "Open Folder…" under a line. The selected row shows its keys and
+// buttons at the right: ↗ (Cmd-Enter, a new window) and, in This Window, × (Cmd-
+// Backspace, close).
 build_projects_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	ps := &app.projects
 	if !ps.open {
@@ -187,10 +206,8 @@ build_projects_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	n += push_str(r, string(ps.query[:]), x + n * cw, py, C_FG)
 	push_rect(r, x + n * cw, py, cw, lh, C_CURSOR)
 	if len(ps.query) == 0 {
-		push_ui_str(r, "search recent projects; Enter opens one in a new window", x + (n + 1) * cw, py, SYM_MUTED)
+		push_ui_str(r, "search projects; Enter shows or adds one here, Cmd-Enter: new window", x + (n + 1) * cw, py, SYM_MUTED)
 	}
-	info := fmt.tprintf("%d recent", len(ps.all)) if len(ps.all) > 0 else "no recent projects yet"
-	push_ui_str(r, info, px + pw - cw - ui_width(gc, info), py, SYM_MUTED)
 	push_rect(r, px, py + lh, pw, max(1, cw / 8), C_BORDER)
 
 	end := min(ps.scroll + app.picker_rows, len(ps.rows))
@@ -198,19 +215,30 @@ build_projects_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		row := ps.rows[i]
 		ry := py + (i - ps.scroll + 1) * lh + lh / 8
 		selected := i == ps.sel
+		hover := mouse.project_row == i + 1
 		if selected {
 			push_rect(r, px, ry, pw, lh, C_SELECT)
+		} else if hover && row.kind != .Heading {
+			push_rect(r, px, ry, pw, lh, C_TREE_HOVER)
 		}
 		muted := on_select(SYM_MUTED) if selected else SYM_MUTED
-		if row == nav.PROJECT_OPEN_FOLDER {
+		switch row.kind {
+		case .Heading:
+			if i > 0 {
+				push_rect(r, px + cw, ry, pw - 2 * cw, max(1, cw / 8), C_BORDER)
+			}
+			push_ui_str(r, "This Window" if row.index == 0 else "Recent Projects", x, ry, SYM_MUTED)
+			continue
+		case .Open_Folder:
 			if i > 0 {
 				push_rect(r, px + cw, ry, pw - 2 * cw, max(1, cw / 8), C_BORDER)
 			}
 			w := push_ui_str(r, "Open Folder…", x + 3 * cw, ry, on_select(C_ACCENT) if selected else C_ACCENT)
-			push_ui_str(r, "choose a folder on this Mac", x + 3 * cw + w + cw, ry, muted)
+			push_ui_str(r, "choose a folder on this Mac; Cmd-Enter: in a new window", x + 3 * cw + w + cw, ry, muted)
 			continue
+		case .Window, .Recent:
 		}
-		path := ps.all[row]
+		path := nav.project_row_path(app, row)
 		name := nav.project_name(path)
 		// The badge: two cells, the initials on the project's color.
 		inset := max(1, lh / 10)
@@ -218,12 +246,44 @@ build_projects_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		ini := project_initials(name)
 		push_str(r, ini, x + (2 - utf8.rune_count(ini)) * cw / 2, ry, Color{255, 255, 255, 255})
 		nx := x + 3 * cw
-		room := px + pw - cw - nx
+		right := px + pw - cw
+		if selected || hover {
+			b := project_buttons(gc, l, row)
+			right = b.left - cw
+			push_str(r, "↗", b.new_x, ry, on_select(C_FG) if selected else C_DIM)
+			if b.close_w > 0 {
+				push_str(r, "×", b.close_x, ry, on_select(C_FG) if selected else C_DIM)
+			}
+		}
+		room := right - nx
 		w := push_ui_clipped(r, name, nx, ry, C_FG, room)
-		if nav.project_name_shared(app, row) && room - w > 2 * cw {
+		if row.kind == .Window && row.index == ps.active && room - w > 2 * cw {
+			w += cw / 2 + push_ui_str(r, "✓", nx + w + cw / 2, ry, on_select(C_ACCENT) if selected else C_ACCENT)
+		}
+		if nav.project_name_shared(app, path) && room - w > 2 * cw {
 			push_ui_clipped(r, nav.project_display(path), nx + w + cw, ry, muted, room - w - cw)
 		}
 	}
+}
+
+// The buttons at the right of a project row (device pixels): ↗ (a new window) and, on a
+// project of this window, × (close; close_w 0 otherwise). Each is two cells wide.
+Project_Buttons :: struct {
+	new_x, new_w:     int,
+	close_x, close_w: int,
+	left:             int, // where the buttons start
+}
+
+project_buttons :: proc(gc: ^Glyph_Cache, l: Layout, row: nav.Project_Row) -> (b: Project_Buttons) {
+	cw := gc.cell_w
+	right := l.panel[0] + l.panel[2] - cw
+	if row.kind == .Window {
+		b.close_x, b.close_w = right - 2 * cw, 2 * cw
+		right = b.close_x - cw
+	}
+	b.new_x, b.new_w = right - 2 * cw, 2 * cw
+	b.left = b.new_x
+	return
 }
 
 // ---------------------------------------------------------------- the title bar
@@ -362,24 +422,15 @@ switcher_init :: proc(st: ^State) {
 		NS.objc_registerClassPair(cls)
 	}
 	target := msgSend(^NS.Object, (^NS.Object)(NS.class_createInstance(cls, 0)), "init")
-	delete(switcher.name)
-	switcher.name = strings.clone(nav.project_name(st.app.root))
 	b := msgSend(^NS.Object, msgSend(^NSButton, NSButton, "alloc"), "initWithFrame:", NS.Rect{{0, (SWITCHER_TITLEBAR_H - SWITCHER_H) / 2}, {120, SWITCHER_H}})
 	msgSend(nil, b, "setBezelStyle:", NS.UInteger(13)) // NSBezelStyleAccessoryBar (Recessed)
 	msgSend(nil, b, "setShowsBorderOnlyWhileMouseInside:", NS.BOOL(true))
-	img := switcher_badge(st.app.root)
-	msgSend(nil, b, "setImage:", img)
-	img->release()
 	msgSend(nil, b, "setImagePosition:", NS.UInteger(2)) // NSImageLeft
 	msgSend(nil, b, "setImageHugsTitle:", NS.BOOL(true))
 	msgSend(nil, b, "setTarget:", target)
 	msgSend(nil, b, "setAction:", NS.sel_registerName("press:"))
-	tip := NS.String.alloc()->initWithOdinString(fmt.tprintf("%s: open a recent project (⌥⌘N)", st.app.root))
-	defer tip->release()
-	msgSend(nil, b, "setToolTip:", tip)
-	ax := NS.String.alloc()->initWithOdinString(fmt.tprintf("Project %s, open recent project", switcher.name))
-	defer ax->release()
-	msgSend(nil, b, "setAccessibilityLabel:", ax)
+	switcher.button = b
+	switcher_update(st)
 	view := NS.View.alloc()->initWithFrame({{0, 0}, {124, SWITCHER_TITLEBAR_H}})
 	view->addSubview(cast(^NS.View)b)
 	vc := msgSend(^NS.Object, msgSend(^NS.Object, NSTitlebarAccessoryViewController, "alloc"), "init")
@@ -389,6 +440,32 @@ switcher_init :: proc(st: ^State) {
 	switcher.button, switcher.view = b, view
 	switcher.width = -1
 	switcher_sync(st)
+}
+
+// The shown project on the switcher: its badge, name, tooltip, and label. Called when
+// the shown project changes.
+switcher_update :: proc(st: ^State) {
+	b := switcher.button
+	if b == nil {
+		return
+	}
+	delete(switcher.name)
+	switcher.name = strings.clone(nav.project_name(st.app.root))
+	img := switcher_badge(st.app.root)
+	msgSend(nil, b, "setImage:", img)
+	img->release()
+	n := len(st.sessions)
+	open := fmt.tprintf(" (%d open here)", n) if n > 1 else ""
+	tip := NS.String.alloc()->initWithOdinString(fmt.tprintf("%s: projects in this window and recent ones%s (⌥⌘N)", st.app.root, open))
+	defer tip->release()
+	msgSend(nil, b, "setToolTip:", tip)
+	ax := NS.String.alloc()->initWithOdinString(fmt.tprintf("Project %s, switch or open projects%s", switcher.name, open))
+	defer ax->release()
+	msgSend(nil, b, "setAccessibilityLabel:", ax)
+	switcher.width = -1 // fit the new name
+	if switcher.view != nil {
+		switcher_sync(st)
+	}
 }
 
 // The widest the switcher may be in a window `win_w` points wide.

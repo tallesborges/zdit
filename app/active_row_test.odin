@@ -48,8 +48,8 @@ printf 'x\n' > debug.log
 		return
 	}
 
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

@@ -57,7 +57,7 @@ test_global_spec :: proc(t: ^testing.T) {
 			testing.expectf(t, spec == k, "typed %s: named %q", k, spec)
 			testing.expectf(t, nav.global_action(spec) == b.act, "%s: runs %v, the table says %v", k, nav.global_action(spec), b.act)
 			_, is_event := nav.global_event(b.act)
-			testing.expectf(t, is_event || b.act == .Close || b.act == .Quit || b.act == .Copy || b.act == .New_Window || b.act == .Terminal_Toggle || b.act == .Terminal_Focus, "%s: %v runs nothing", k, b.act)
+			testing.expectf(t, is_event || b.act == .Close || b.act == .Quit || b.act == .Copy || b.act == .New_Window || b.act == .Terminal_Toggle || b.act == .Terminal_Focus || b.act == .Project_New_Window || b.act == .Project_Close, "%s: %v runs nothing", k, b.act)
 			n += 1
 		}
 	}
@@ -97,8 +97,8 @@ test_keys_render :: proc(t: ^testing.T) {
 		fmt.sbprintf(&b, "fn item_%d() -> u32 {{ %d }}\n", i, i)
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/main.rs", dir), strings.to_string(b))
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)
@@ -283,8 +283,8 @@ test_intellij_keys :: proc(t: ^testing.T) {
 		delete(dir)
 	}
 	_ = os.write_entire_file(fmt.tprintf("%s/main.rs", dir), "struct Alpha {}\nfn beta() {}\n")
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

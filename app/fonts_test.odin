@@ -102,8 +102,8 @@ test_fonts_render :: proc(t: ^testing.T) {
 
 @(private = "file")
 fonts_render_scene :: proc(t: ^testing.T, device: ^MTL.Device, dir: string, fonts: Font_Set, scene: Fonts_Scene, width: int, out: string) {
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

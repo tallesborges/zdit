@@ -23,8 +23,8 @@ test_panel_click_geometry :: proc(t: ^testing.T) {
 	for i in 0 ..< 40 {
 		_ = os.write_entire_file(fmt.tprintf("%s/f%02d.txt", dir, i), "alpha beta\n")
 	}
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)
@@ -121,8 +121,8 @@ test_palette_click :: proc(t: ^testing.T) {
 	for i in 0 ..< 3 {
 		_ = os.write_entire_file(fmt.tprintf("%s/f%02d.txt", dir, i), "alpha beta\n")
 	}
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

@@ -25,6 +25,7 @@ Mouse :: struct {
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	on_terminal:   bool, // over the terminal button, right of it
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
+	project_row:   int, // the project list's row under the pointer plus one; 0 when none
 	drag_bar:      Bar_Kind, // scroll bar being dragged
 	grab:          int, // pointer offset inside the dragged thumb, in pixels
 	scroll_acc_x:  f64, // scrolled columns not applied yet
@@ -90,6 +91,10 @@ mouse_event :: proc(st: ^State, ev: ^NS.Event) {
 			if x, y, inside := mouse_pos(st, ev); inside {
 				projects_click(st, x, y)
 			}
+			return
+		case .MouseMoved:
+			x, y, inside := mouse_pos(st, ev)
+			projects_hover(st, x, y, inside)
 			return
 		case .OtherMouseDown, .OtherMouseUp, .LeftMouseDragged, .ScrollWheel:
 			return
@@ -601,11 +606,35 @@ projects_click :: proc(st: ^State, x, y: int) {
 		nav.handle_event(&st.app, nav.Key.Escape)
 		return
 	}
-	if row := panel_row_at(st, x, y); row >= 0 {
-		if i := ps.scroll + row; i < len(ps.rows) {
-			ps.sel = i
-			nav.handle_event(&st.app, nav.Key.Enter)
+	row := panel_row_at(st, x, y)
+	i := ps.scroll + row
+	if row < 0 || i >= len(ps.rows) || ps.rows[i].kind == .Heading {
+		return
+	}
+	ps.sel = i
+	b := project_buttons(&st.r.gc, st.layout, ps.rows[i])
+	switch {
+	case ps.rows[i].kind != .Open_Folder && x >= b.new_x && x < b.new_x + b.new_w:
+		nav.projects_pick(&st.app, true) // ↗: a new window
+	case b.close_w > 0 && x >= b.close_x && x < b.close_x + b.close_w:
+		nav.projects_close_selected(&st.app) // ×
+	case:
+		nav.handle_event(&st.app, nav.Key.Enter)
+	}
+}
+
+// The pointer over the project list: the row under it (its buttons show).
+projects_hover :: proc(st: ^State, x, y: int, inside: bool) {
+	ps := &st.app.projects
+	row := -1
+	if inside && ps.open && in_rect(x, y, st.layout.panel) {
+		if r := panel_row_at(st, x, y); r >= 0 && ps.scroll + r < len(ps.rows) {
+			row = ps.scroll + r
 		}
+	}
+	if row + 1 != mouse.project_row {
+		mouse.project_row = row + 1
+		st.dirty = true
 	}
 }
 

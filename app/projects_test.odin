@@ -73,11 +73,12 @@ proj_setup :: proc(t: ^testing.T, env: ^Proj_Env) {
 	for p in ([]string{env.here, env.other, env.spaced}) {
 		_ = os.make_directory_all(p)
 	}
-	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", env.here), "alpha\nbeta\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/a.txt", env.here), "alpha\nbeta\ngamma\ndelta\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/b.txt", env.other), "one\ntwo\nthree\nfour\nfive\n")
 	for p in ([]string{env.other, env.spaced, env.here}) {
 		testing.expect(t, nav.recent_add(env.file, p))
 	}
-	env.st = new(State)
+	env.st = state_new()
 	app := &env.st.app
 	nav.app_init(app, env.here)
 	start := time.tick_now()
@@ -93,8 +94,13 @@ proj_setup :: proc(t: ^testing.T, env: ^Proj_Env) {
 
 @(private = "file")
 proj_teardown :: proc(env: ^Proj_Env) {
-	nav.app_destroy(&env.st.app)
-	free(env.st)
+	for s in env.st.sessions {
+		terminal_destroy(&s.term)
+		if len(s.app.root) > 0 {
+			nav.app_destroy(&s.app)
+		}
+	}
+	state_free(env.st)
 	launched_reset()
 	_ = os.remove_all(env.dir)
 	delete(env.dir)
@@ -129,11 +135,12 @@ test_project_badge :: proc(t: ^testing.T) {
 	testing.expect_value(t, switcher_room(3000), 280)
 }
 
-// Cmd-Option-N opens the list from the code and from the terminal's routing; Enter on a
-// folder starts `exe -- folder` (spaces and shell characters as one argument) and
-// leaves this window as it was. Open Folder… asks the chooser: a cancel does nothing,
-// a folder opens. A folder that is gone is reported and leaves the list; one that
-// cannot be read is reported. Cmd-O is still Go to Type.
+// Cmd-Option-N opens the list from the code and from the terminal's routing;
+// Cmd-Enter on a recent folder starts `exe -- folder` (spaces and shell characters as
+// one argument) and leaves this window as it was. Open Folder… with Cmd-Enter asks the
+// chooser: a cancel does nothing, a folder opens in a new window. A folder that is gone
+// is reported and leaves the list; one that cannot be read is reported. Cmd-O is still
+// Go to Type.
 @(test)
 test_project_launch :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -155,12 +162,19 @@ test_project_launch :: proc(t: ^testing.T) {
 	testing.expect_value(t, terminal_route(.Projects_Open), Terminal_Route.Navigator)
 	o: u16 = 31 // O
 	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, o, "o", buf[:])), nav.Key_Action.Project_Types)
+	// Cmd-Enter and Cmd-Backspace as typed (Return and Delete type control characters);
+	// in the terminal they stay the shell's.
+	testing.expect_value(t, global_spec(true, false, false, false, KEY_RETURN, "\r", buf[:]), "Cmd-Enter")
+	testing.expect_value(t, global_spec(true, false, false, false, KEY_KEYPAD_ENTER, "\x03", buf[:]), "Cmd-Enter")
+	testing.expect_value(t, global_spec(true, false, false, false, KEY_DELETE, "\x7f", buf[:]), "Cmd-Backspace")
+	testing.expect_value(t, terminal_route(.Project_New_Window), Terminal_Route.Shell)
+	testing.expect_value(t, terminal_route(.Project_Close), Terminal_Route.Shell)
 
 	handle_key(st, key_event("˜", "n", n, {.Command, .Option}))
 	testing.expect(t, app.projects.open)
 	testing.expect_value(t, len(app.projects.all), 2) // not this folder
-	testing.expect_value(t, app.projects.all[0], env.spaced)
-	nav.handle_event(app, nav.Key.Enter)
+	testing.expect_value(t, nav.project_row_path(app, app.projects.rows[app.projects.sel]), env.spaced)
+	handle_key(st, key_event("\r", "\r", KEY_RETURN, {.Command}))
 	projects_after(st)
 	testing.expect_value(t, len(launched), 1)
 	if len(launched) == 1 {
@@ -173,6 +187,7 @@ test_project_launch :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, strings.contains(app.message, "opens in a new window"))
+	testing.expect_value(t, len(st.sessions), 1)
 	testing.expect_value(t, app.mode, nav.Mode.Normal)
 	testing.expect_value(t, app.doc.path, "a.txt")
 	testing.expect_value(t, app.view, view)
@@ -180,12 +195,17 @@ test_project_launch :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.jumps), jumps)
 	projects_after(st) // read once
 	testing.expect_value(t, len(launched), 1)
+	// Cmd-Enter and Cmd-Backspace with the list closed: nothing.
+	handle_key(st, key_event("\r", "\r", KEY_RETURN, {.Command}))
+	handle_key(st, key_event("\x7f", "\x7f", KEY_DELETE, {.Command}))
+	projects_after(st)
+	testing.expect(t, len(launched) == 1 && len(st.sessions) == 1)
 
-	// Open Folder…: cancelled, then a folder.
+	// Open Folder… in a new window: cancelled, then a folder.
 	open_folder :: proc(st: ^State) {
 		nav.handle_event(&st.app, nav.Key.Projects)
 		nav.handle_event(&st.app, nav.Key.Page_Down)
-		nav.handle_event(&st.app, nav.Key.Enter)
+		handle_key(st, key_event("\r", "\r", KEY_RETURN, {.Command}))
 		projects_after(st)
 	}
 	app.message = ""
@@ -200,6 +220,7 @@ test_project_launch :: proc(t: ^testing.T) {
 	if len(launched) == 2 {
 		testing.expect_value(t, launched[1][2], env.other)
 	}
+	testing.expect_value(t, len(st.sessions), 1)
 
 	// Gone: reported, not started, and out of the file.
 	_ = os.remove_all(env.other)
@@ -209,6 +230,8 @@ test_project_launch :: proc(t: ^testing.T) {
 	for p in nav.recent_read(env.file, context.temp_allocator) {
 		testing.expect(t, p != env.other)
 	}
+	project_open_here(st, env.other) // the same for this window
+	testing.expect(t, len(st.sessions) == 1 && strings.contains(app.message, "is gone"))
 	// Cannot be read.
 	locked := fmt.tprintf("%s/locked", env.dir)
 	_ = os.make_directory_all(locked)
@@ -217,12 +240,160 @@ test_project_launch :: proc(t: ^testing.T) {
 	project_launch(st, locked)
 	testing.expect_value(t, len(launched), 2)
 	testing.expectf(t, strings.contains(app.message, "cannot read"), "message: %q", app.message)
+	project_open_here(st, locked)
+	testing.expect_value(t, len(st.sessions), 1)
 }
 
-// Renders the list offscreen (Metal, no window): the badge in the project's color, the
-// names, a shared name's path, and Open Folder… in the accent color; a click on a row
-// opens it, a click outside closes the list. With ZDIT_PROJECTS_PREVIEW=<dir>, the
-// frame is saved there as PNG.
+// Projects in one window: Enter on a recent folder adds it as a session and shows it;
+// each session keeps its file, place, tabs, and tree; keys go to the shown one only;
+// Enter on a project of this window (or the chooser's folder that is open here) shows
+// it again as it was; switching many times starts no Git work for hidden sessions and
+// reads the shown one's changes at most once per change; Cmd-Backspace closes a hidden
+// project without asking when it has no shell; the last project cannot be closed.
+@(test)
+test_project_sessions :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	env: Proj_Env
+	proj_setup(t, &env)
+	defer proj_teardown(&env)
+	for p in ([]string{env.here, env.other}) {
+		state, _, _, _ := os.process_exec({working_dir = p, command = {"/bin/sh", "-c", "git init -q . && git add -A && git -c user.email=a@b.c -c user.name=a -c commit.gpgsign=false commit -q -m base"}}, context.temp_allocator)
+		testing.expect(t, state.exit_code == 0)
+	}
+	st := env.st
+	asked := 0
+	st.ask = proc(title, info, yes: string) -> bool {return false}
+	_ = asked
+	here := st.sess
+	nav.set_viewport(&st.app, 30, 80, 10)
+	testing.expect(t, nav.open_path(&st.app, "a.txt"))
+	st.app.mode = .Normal
+	nav.handle_event(&st.app, 'j')
+	nav.handle_event(&st.app, 'j')
+	here_view := st.app.view
+	settle :: proc(st: ^State) {
+		start := time.tick_now()
+		for time.duration_seconds(time.tick_since(start)) < 5 {
+			nav.app_tick(&st.app)
+			c := &st.app.changes
+			if st.app.files_done && c.job == nil && !c.dirty && (c.result != nil || st.app.files.walked) {
+				return
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+	}
+	settle(st)
+
+	// Enter on the recent "other": added and shown; "here" is as it was.
+	nav.handle_event(&st.app, nav.Key.Projects)
+	ps := &st.app.projects
+	for row, i in ps.rows {
+		if nav.project_row_path(&st.app, row) == env.other {
+			ps.sel = i
+		}
+	}
+	nav.handle_event(&st.app, nav.Key.Enter)
+	projects_after(st)
+	testing.expect_value(t, len(st.sessions), 2)
+	other := st.sess
+	testing.expect(t, other != here && st.app.root == env.other)
+	testing.expect(t, strings.contains(st.app.message, "added to this window (2 projects)"))
+	testing.expect_value(t, nav.recent_read(env.file, context.temp_allocator)[0], env.other)
+	settle(st)
+	nav.set_viewport(&st.app, 30, 80, 10)
+	testing.expect(t, nav.open_path(&st.app, "b.txt"))
+	st.app.mode = .Normal
+	// Keys go to the shown project only.
+	for r in "jjj" {
+		handle_key(st, key_event(fmt.tprintf("%c", r), fmt.tprintf("%c", r), 0, {}))
+	}
+	testing.expect_value(t, nav.line_of(st.app.doc, st.app.view.cursor), 3)
+	testing.expect(t, here.app.doc.path == "a.txt" && here.app.view == here_view)
+	other_view := st.app.view
+	// The list: This Window has both, the shown one marked; here is not recent.
+	nav.handle_event(&st.app, nav.Key.Projects)
+	ps = &st.app.projects
+	testing.expect_value(t, len(ps.window), 2)
+	testing.expect_value(t, ps.active, 1)
+	for p in ps.all {
+		testing.expect(t, p != env.here && p != env.other)
+	}
+	// Enter on the selected row (the first one not shown: here) shows it as it was.
+	testing.expect_value(t, ps.rows[ps.sel], nav.Project_Row{.Window, 0})
+	nav.handle_event(&st.app, nav.Key.Enter)
+	projects_after(st)
+	testing.expect(t, st.sess == here && len(st.sessions) == 2)
+	testing.expect(t, st.app.doc.path == "a.txt" && st.app.view == here_view && st.app.mode == .Normal)
+	testing.expect(t, other.app.doc.path == "b.txt" && other.app.view == other_view)
+	// The chooser's folder that is open here: shown, not added again.
+	chooser_answer = env.other
+	nav.handle_event(&st.app, nav.Key.Projects)
+	nav.handle_event(&st.app, nav.Key.Page_Down)
+	nav.handle_event(&st.app, nav.Key.Enter)
+	projects_after(st)
+	testing.expect(t, st.sess == other && len(st.sessions) == 2)
+	project_open_here(st, fmt.tprintf("%s/", env.here)) // a trailing slash too
+	testing.expect(t, st.sess == here && len(st.sessions) == 2)
+
+	// Many switches: hidden sessions start no Git read; the shown one reads at most once.
+	settle(st)
+	r_here, r_other := here.app.changes.refreshes, other.app.changes.refreshes
+	for k in 0 ..< 60 {
+		session_activate(st, other if k % 2 == 0 else here)
+		for _ in 0 ..< 3 {
+			nav.app_tick(&st.app)
+		}
+	}
+	settle(st)
+	testing.expect(t, here.app.changes.refreshes <= r_here + 1, fmt.tprintf("here: %d -> %d", r_here, here.app.changes.refreshes))
+	testing.expect(t, other.app.changes.refreshes <= r_other + 1, fmt.tprintf("other: %d -> %d", r_other, other.app.changes.refreshes))
+	testing.expect(t, st.sess == here && st.app.view == here_view)
+
+	// A file changed in a hidden project: applied when it is shown again.
+	_ = os.write_entire_file(fmt.tprintf("%s/b.txt", env.other), "one\ntwo\nthree\nfour\nfive\nsix\n")
+	time.sleep(300 * time.Millisecond)
+	testing.expect_value(t, len(other.app.doc.text), len("one\ntwo\nthree\nfour\nfive\n")) // not read while hidden
+	session_activate(st, other)
+	start := time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 5 && !strings.has_suffix(string(st.app.doc.text), "six\n") {
+		nav.app_tick(&st.app)
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expect(t, strings.has_suffix(string(st.app.doc.text), "six\n"))
+	testing.expect_value(t, nav.line_of(st.app.doc, st.app.view.cursor), 3)
+
+	// Cmd-Enter on a project of this window: a new window; this one keeps both.
+	nav.handle_event(&st.app, nav.Key.Projects)
+	ps = &st.app.projects
+	testing.expect_value(t, ps.rows[ps.sel], nav.Project_Row{.Window, 0}) // here
+	handle_key(st, key_event("\r", "\r", KEY_RETURN, {.Command}))
+	projects_after(st)
+	testing.expect(t, len(launched) == 1 && launched[0][2] == env.here && len(st.sessions) == 2)
+
+	// Cmd-Backspace on the hidden "here" (no shell): closed, no question; the list stays.
+	nav.handle_event(&st.app, nav.Key.Projects)
+	handle_key(st, key_event("\x7f", "\x7f", KEY_DELETE, {.Command}))
+	projects_after(st)
+	testing.expect_value(t, len(st.sessions), 1)
+	testing.expect(t, st.sess == other && st.app.projects.open)
+	testing.expect_value(t, len(st.app.projects.window), 1)
+	testing.expect(t, os.exists(fmt.tprintf("%s/a.txt", env.here))) // no file touched
+	// The last project: kept, with the reason.
+	ps = &st.app.projects
+	testing.expect_value(t, ps.rows[1], nav.Project_Row{.Window, 0})
+	ps.sel = 1
+	handle_key(st, key_event("\x7f", "\x7f", KEY_DELETE, {.Command}))
+	projects_after(st)
+	testing.expect_value(t, len(st.sessions), 1)
+	testing.expect(t, strings.contains(st.app.message, "only project in this window"))
+}
+
+// Renders the list offscreen (Metal, no window), with two projects in this window: the
+// headings, each project's badge in its color, the name in the text color, the shown
+// project's check mark, the selected row's ↗ and × buttons, a shared name's path, and
+// Open Folder… in the accent color. A click on ↗ opens a new window; on a recent row it
+// adds the project here; a click outside closes the list. With
+// ZDIT_PROJECTS_PREVIEW=<dir>, the frame is saved there as PNG.
 @(test)
 test_projects_render :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -236,19 +407,24 @@ test_projects_render :: proc(t: ^testing.T) {
 	proj_setup(t, &env)
 	defer proj_teardown(&env)
 	st := env.st
-	app := &st.app
 	// Two folders named "web" (their paths show) and the others.
 	for p in ([]string{"apps/web", "libs/web"}) {
 		full := fmt.tprintf("%s/%s", env.dir, p)
 		_ = os.make_directory_all(full)
 		nav.recent_add(env.file, full)
 	}
+	project_open_here(st, env.other) // two in this window: other is shown
+	session_activate(st, st.sessions[0])
+	app := &st.app
 	testing.expect(t, renderer_init(&st.r, device))
 	glyph_cache_init(&st.r.gc, device, 15, 2)
 	st.scale = 2
 	st.px_w, st.px_h = 2000, 1200
 	nav.handle_event(app, nav.Key.Projects)
-	testing.expect_value(t, len(app.projects.rows), 5)
+	ps := &app.projects
+	// H here other H libs/web apps/web spaced O (the shown project first in the window)
+	testing.expect_value(t, len(ps.rows), 8)
+	testing.expect_value(t, ps.rows[ps.sel], nav.Project_Row{.Window, 1})
 	st.layout = layout(app, &st.r.gc, st.px_w, st.px_h)
 	layer := CA.MetalLayer.layer()
 	layer->setDevice(device)
@@ -278,30 +454,47 @@ test_projects_render :: proc(t: ^testing.T) {
 	row_y :: proc(p: [4]int, gc: ^Glyph_Cache, i: int) -> int {
 		return p[1] + (i + 1) * gc.line_h + gc.line_h / 8
 	}
-	ps := &app.projects
-	for i in 0 ..< 4 {
-		path := ps.all[ps.rows[i]]
+	for row, i in ps.rows {
+		if row.kind != .Window && row.kind != .Recent {
+			continue
+		}
+		path := nav.project_row_path(app, row)
 		badge := colors_in(px, capture.w, x, row_y(p, gc, i), 2 * gc.cell_w, gc.line_h)
 		testing.expect(t, badge[project_color(path)], fmt.tprintf("row %d: badge color", i))
 		name := colors_in(px, capture.w, x + 3 * gc.cell_w, row_y(p, gc, i), 2 * gc.cell_w, gc.line_h)
 		testing.expect(t, name[C_FG], fmt.tprintf("row %d: name in the text color", i))
 	}
-	testing.expect(t, nav.project_name(ps.all[ps.rows[0]]) == "web" && nav.project_name_shared(app, ps.rows[0]))
-	last := colors_in(px, capture.w, x + 3 * gc.cell_w, row_y(p, gc, 4), 2 * gc.cell_w, gc.line_h)
+	// The shown project (here, row 1): the check mark after its name.
+	mark := colors_in(px, capture.w, x + 3 * gc.cell_w, row_y(p, gc, 1), p[2] / 3, gc.line_h)
+	testing.expect(t, mark[C_ACCENT], "the shown project's check mark")
+	// The selected row (other, row 2): ↗ and × in its buttons.
+	b := project_buttons(gc, st.layout, ps.rows[2])
+	testing.expect(t, b.close_w > 0 && b.new_x < b.close_x)
+	btn := colors_in(px, capture.w, b.close_x, row_y(p, gc, 2), b.close_w, gc.line_h)
+	testing.expect(t, btn[on_select(C_FG)], "× drawn")
+	recent_b := project_buttons(gc, st.layout, ps.rows[4])
+	testing.expect_value(t, recent_b.close_w, 0) // a recent row cannot be closed
+	testing.expect(t, nav.project_name(nav.project_row_path(app, ps.rows[4])) == "web" && nav.project_name_shared(app, nav.project_row_path(app, ps.rows[4])))
+	last := colors_in(px, capture.w, x + 3 * gc.cell_w, row_y(p, gc, 7), 2 * gc.cell_w, gc.line_h)
 	testing.expect(t, last[C_ACCENT], "Open Folder… in the accent color")
 	out, _ := os.lookup_env("ZDIT_PROJECTS_PREVIEW", context.temp_allocator)
 	if len(out) > 0 {
 		save_capture(&capture, fmt.tprintf("%s/projects-list.png", out))
 	}
 
-	// A click on the third row opens it; a click outside the panel closes the list.
-	projects_click(st, x + 4 * gc.cell_w, row_y(p, gc, 2) + gc.line_h / 2)
+	// ↗ on the recent libs/web: a new window, nothing added here.
+	projects_click(st, recent_b.new_x + 1, row_y(p, gc, 4) + gc.line_h / 2)
 	testing.expect(t, !ps.open)
 	projects_after(st)
-	testing.expect_value(t, len(launched), 1)
+	testing.expect(t, len(launched) == 1 && len(st.sessions) == 2)
+	// A click on a recent row: added here and shown. A click outside closes the list.
 	nav.handle_event(app, nav.Key.Projects)
-	projects_click(st, p[0] + p[2] + 4, p[1] + p[3] + 4)
-	testing.expect(t, !ps.open)
+	projects_click(st, x + 4 * gc.cell_w, row_y(p, gc, 6) + gc.line_h / 2) // spaced
 	projects_after(st)
-	testing.expect_value(t, len(launched), 1)
+	testing.expect(t, len(st.sessions) == 3 && st.app.root == env.spaced)
+	nav.handle_event(&st.app, nav.Key.Projects)
+	projects_click(st, p[0] + p[2] + 4, p[1] + p[3] + 4)
+	testing.expect(t, !st.app.projects.open)
+	projects_after(st)
+	testing.expect(t, len(launched) == 1 && len(st.sessions) == 3)
 }

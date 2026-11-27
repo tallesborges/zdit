@@ -70,7 +70,7 @@ make_env :: proc(t: ^testing.T, e: ^Env) -> bool {
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup failed: %s%s", string(out), string(errout)) {
 		return false
 	}
-	e.st = new(State)
+	e.st = state_new()
 	st := e.st
 	st.r.gc.cell_w, st.r.gc.line_h, st.r.gc.scale = CW, LH, 2
 	nav.app_init(&st.app, dir)
@@ -87,7 +87,7 @@ make_env :: proc(t: ^testing.T, e: ^Env) -> bool {
 free_env :: proc(e: ^Env) {
 	if e.st != nil {
 		nav.app_destroy(&e.st.app)
-		free(e.st)
+		state_free(e.st)
 	}
 	_ = os.remove_all(e.dir)
 	delete(e.dir)

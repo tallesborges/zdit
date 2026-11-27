@@ -24,8 +24,17 @@ Launch :: struct {
 	start, main, device, shaders, app, window, font, shown, first_commit, first_present: f64,
 }
 
+// One project open in the window: its navigator state and its terminal. Both stay at
+// one address while the session lives (worker threads and libghostty keep pointers to
+// them); State.sess says which one is shown (sessions.odin).
+Session :: struct {
+	app:  nav.App,
+	term: Terminal, // the terminal pane (terminal.odin)
+}
+
 State :: struct {
-	app:       nav.App,
+	using sess: ^Session, // the active project: st.app and st.term are its
+	sessions:  [dynamic]^Session, // every project of the window, in the order opened
 	window:    ^NS.Window,
 	view:      ^NS.View,
 	layer:     ^CA.MetalLayer,
@@ -50,7 +59,9 @@ State :: struct {
 	// The folder chooser of the project list's "Open Folder…": the folder, or ok =
 	// false when cancelled. nil: choose_folder_panel. Tests answer instead.
 	choose:    proc(start: string) -> (dir: string, ok: bool),
-	term:      Terminal, // the terminal pane (terminal.odin)
+	// Asks the user to confirm (a modal alert); true: the `yes` button. nil: ask_alert.
+	// Tests answer instead.
+	ask:       proc(title, info, yes: string) -> bool,
 	// Cmd-J and the status bar's terminal button. nil: terminal_show. Tests record the
 	// call instead (no window).
 	toggle:    proc(st: ^State),
@@ -440,15 +451,24 @@ Window: Cmd-Shift-N opens a new window on the same folder with the file shown he
        zdit process started from this program file; this window, its tabs, and its
        history stay as they are. While a list previews a place, the new window opens
        that place and the list here stays open. A held-down key opens one window.
-Projects: the button after the traffic lights (the project's initials on its color,
-       its name, and a chevron), Cmd-Option-N, or "open a recent project" in Cmd-P
-       lists the folders zdit opened, newest first (not this one, and not folders that
-       are gone). Type to filter by name or path (Space is a letter), Up/Down choose,
-       Enter or a click opens the folder in a new window, as Cmd-Shift-N does: a new
-       zdit process; this window, its tabs, history, and terminal stay. The last row,
-       Open Folder…, asks for a folder with the system's chooser. Esc, a click outside
-       the list, or the button again closes it. Each normal launch records its folder
-       (at most 30; folders in the system's temporary folders are not recorded) in
+Projects: a window holds several projects, as in Zed; one is shown. The button after
+       the traffic lights (the shown project's initials on its color, its name, and a
+       chevron), Cmd-Option-N, or "projects" in Cmd-P lists This Window (the shown one
+       has a check mark) and Recent Projects (the folders zdit opened that are not open
+       here and still exist), then Open Folder… (the system's folder chooser). Type to
+       filter by name or path (Space is a letter); Up/Down choose.
+       Enter or a click: a project of this window is shown as it was left (its files,
+       tabs, places, tree, Git sidebar, and terminal); a recent or chosen folder is
+       added to this window and shown. Cmd-Enter or the ↗ button opens the folder in a
+       new window instead (a new zdit process with its own terminal; this window stays).
+       Cmd-Backspace or the × button closes a project of this window: when its shell
+       still runs, zdit asks first (closing ends that shell and its jobs; files are not
+       touched); the last project stays (Cmd-Q quits). Esc or a click outside closes
+       the list. Keys and clicks go to the shown project only. A hidden project does no
+       Git, search, or index work; its file changes are applied when it is shown, and
+       its terminal keeps running (jobs go on). Projects are not reopened at the next
+       launch. Each normal launch and each added project is recorded (at most 30;
+       folders in the system's temporary folders are not) in
        ~/Library/Application Support/zdit/recent-projects (or $ZDIT_RECENT_PROJECTS);
        self-tests, --measure, --shot, and --bench do not. Local folders only.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
@@ -551,7 +571,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		fmt.eprintfln("zdit: not a directory: %s", opt.dir)
 		return 1
 	}
-	st := new(State)
+	st := state_new()
 	measure, shot := opt.measure, opt.shot
 	still := len(shot) > 0 || opt.colors // one frame, then exit
 	// --measure and --shot keep the earlier single-file view, so timings stay comparable.
@@ -628,7 +648,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	st.term.notify = proc() {
 		perf.post_app_event(TERMINAL_WAKE_EVENT)
 	}
-	defer terminal_destroy(&st.term)
+	defer for s in st.sessions {
+		terminal_destroy(&s.term)
+	}
 	content := container_view_new(msgSend(NS.Rect, st.window->contentView(), "frame"))
 	content->setWantsLayer(true)
 	st.window->setContentView(content)
@@ -761,6 +783,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 				app->sendEvent(ev)
 			} else if ev->type() == .ApplicationDefined && ev->subtype() == TERMINAL_WAKE_EVENT {
 				terminal_tick(&st.term)
+				sessions_background(st)
 			} else if ev->type() == .ApplicationDefined && ev->subtype() == SELFTEST_EVENT && st.test != nil {
 				selftest_check(st, int(ev->data1()))
 			} else if ev->type() == .ApplicationDefined && ev->subtype() == VISUAL_TEST_EVENT && st.vtest != nil {
@@ -783,6 +806,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		projects_after(st)
 		chrome_tick(st)
 		terminal_loop(st)
+		sessions_background(st)
 		app->updateWindows()
 		if !msgSend(NS.BOOL, st.window, "isVisible") {
 			break
@@ -874,8 +898,8 @@ global_spec :: proc(cmd, ctrl, option, shift: bool, code: u16, chars: string, bu
 		return ""
 	}
 	name := chars
-	if shift || option || grave {
-		name = us_key_name(code)
+	if shift || option || grave || code == KEY_RETURN || code == KEY_KEYPAD_ENTER || code == KEY_DELETE {
+		name = us_key_name(code) // Return and Delete type control characters
 	}
 	if len(name) == 0 {
 		return ""
@@ -894,12 +918,16 @@ us_key_name :: proc(code: u16) -> string {
 		0 = "A", 1 = "S", 2 = "D", 3 = "F", 4 = "H", 5 = "G", 6 = "Z", 7 = "X", 8 = "C", 9 = "V",
 		11 = "B", 12 = "Q", 13 = "W", 14 = "E", 15 = "R", 16 = "Y", 17 = "T", 18 = "1", 19 = "2",
 		20 = "3", 21 = "4", 22 = "6", 23 = "5", 24 = "=", 25 = "9", 26 = "7", 27 = "-", 28 = "8",
-		29 = "0", 30 = "]", 31 = "O", 32 = "U", 33 = "[", 34 = "I", 35 = "P", 37 = "L", 38 = "J",
+		29 = "0", 30 = "]", 31 = "O", 32 = "U", 33 = "[", 34 = "I", 35 = "P", 36 = "Enter", 37 = "L", 38 = "J",
 		39 = "'", 40 = "K", 41 = ";", 42 = "\\", 43 = ",", 44 = "/", 45 = "N", 46 = "M", 47 = ".",
-		50 = "`",
+		50 = "`", 51 = "Backspace", 76 = "Enter",
 	}
 	return NAMES[code] if int(code) < len(NAMES) else ""
 }
+
+KEY_RETURN :: 36
+KEY_DELETE :: 51 // Backspace
+KEY_KEYPAD_ENTER :: 76
 
 // Runs a global shortcut of the table (nav.BINDINGS).
 run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
@@ -925,6 +953,14 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 	case .New_Window:
 		if !repeat {
 			new_window(st)
+		}
+	case .Project_New_Window:
+		if !repeat && st.app.projects.open {
+			nav.projects_pick(&st.app, true)
+		}
+	case .Project_Close:
+		if !repeat && st.app.projects.open {
+			nav.projects_close_selected(&st.app)
 		}
 	case .Terminal_Toggle:
 		if !repeat {

@@ -22,8 +22,8 @@ test_middle_click_tab :: proc(t: ^testing.T) {
 	for i in 0 ..< 4 {
 		_ = os.write_entire_file(fmt.tprintf("%s/t%d.txt", dir, i), "alpha beta\n")
 	}
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	nav.app_init(app, dir)
 	defer nav.app_destroy(app)

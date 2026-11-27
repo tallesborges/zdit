@@ -84,10 +84,12 @@ test_recent_store :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(recent_read("", context.temp_allocator)), 0)
 }
 
-// The list: this window's folder and folders that are gone are left out, the filter
-// takes words (Space is a letter), "Open Folder…" is always last, a shared name shows
-// the path, Enter leaves the choice for the app once, Esc and the own key close it, and
-// a global shortcut closes it and runs.
+// The list: This Window (the shown project marked, selection on the next one) and
+// Recent Projects (not those open here, not those that are gone), each under its
+// heading; the filter takes words (Space is a letter) and keeps headings only over
+// rows; "Open Folder…" is always last; a shared name shows the path. Enter, Cmd-Enter,
+// and Cmd-Backspace leave their choice for the app once; Esc and the own key close the
+// list; a global shortcut closes it and runs.
 @(test)
 test_projects_list :: proc(t: ^testing.T) {
 	dir := proj_dir(t)
@@ -96,62 +98,113 @@ test_projects_list :: proc(t: ^testing.T) {
 		delete(dir)
 	}
 	here := fmt.tprintf("%s/here", dir)
+	side := fmt.tprintf("%s/side", dir)
 	one := fmt.tprintf("%s/apps/web", dir)
 	two := fmt.tprintf("%s/libs/web", dir)
 	three := fmt.tprintf("%s/my notes", dir)
-	for p in ([]string{here, one, two, three}) {
+	for p in ([]string{here, side, one, two, three}) {
 		_ = os.make_directory_all(p)
 	}
 	file := fmt.tprintf("%s/recent", dir)
-	for p in ([]string{three, two, one, here}) {
-		testing.expect(t, recent_add(file, p))
-	}
-	_ = os.write_entire_file(file, fmt.tprintf("%s\n%s\n%s/gone\n%s\n%s\n", here, one, dir, two, three))
+	_ = os.write_entire_file(file, fmt.tprintf("%s\n%s\n%s\n%s/gone\n%s\n%s\n", here, side, one, dir, two, three))
 
 	app: App
 	app_init_viewer(&app, here)
 	defer app_destroy(&app)
 	projects_init(&app, file)
 	app.mode = .Normal
-	handle_event(&app, Key.Projects)
 	ps := &app.projects
+	kinds :: proc(ps: ^Projects) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		for r in ps.rows {
+			letters := "HWRO"
+			strings.write_byte(&b, letters[int(r.kind)])
+		}
+		return strings.to_string(b)
+	}
+
+	// Alone in the window (no projects_set_window): this folder is This Window.
+	handle_event(&app, Key.Projects)
 	testing.expect(t, ps.open)
 	testing.expect_value(t, key_context(&app), Key_Context.Projects)
-	testing.expect_value(t, len(ps.all), 3) // not here, not gone
-	testing.expect_value(t, len(ps.rows), 4)
-	testing.expect_value(t, ps.rows[3], PROJECT_OPEN_FOLDER)
-	testing.expect_value(t, ps.all[0], one)
-	testing.expect(t, project_name_shared(&app, 0) && project_name_shared(&app, 1) && !project_name_shared(&app, 2))
+	testing.expect_value(t, len(ps.window), 1)
+	testing.expect_value(t, len(ps.all), 4) // side, one, two, three: not here, not gone
+	testing.expect_value(t, kinds(ps), "HWHRRRRO")
+	testing.expect_value(t, ps.sel, 3) // not the shown project: the first recent one
+	handle_event(&app, Key.Escape)
 
+	// Two projects in the window: side is not recent any more; the shown one is marked.
+	projects_set_window(&app, {here, side}, 0)
+	handle_event(&app, Key.Projects)
+	testing.expect_value(t, kinds(ps), "HWWHRRRO")
+	testing.expect_value(t, ps.active, 0)
+	testing.expect_value(t, ps.rows[ps.sel], Project_Row{.Window, 1}) // side
+	testing.expect_value(t, ps.all[0], one)
+	testing.expect(t, project_name_shared(&app, one) && project_name_shared(&app, two) && !project_name_shared(&app, three))
+	// Up stays on the first project (over the heading); Enter: show it.
+	handle_event(&app, Key.Up)
+	handle_event(&app, Key.Up)
+	testing.expect_value(t, ps.rows[ps.sel], Project_Row{.Window, 0})
+	handle_event(&app, Key.Down)
+	handle_event(&app, Key.Enter)
+	testing.expect(t, !ps.open)
+	action, folder := projects_take(&app)
+	testing.expect(t, action == .Open_Here && folder == side)
+	action, folder = projects_take(&app)
+	testing.expect(t, action == .None && folder == "")
+
+	// The filter: words over both parts; a part without rows has no heading.
+	handle_event(&app, Key.Projects)
 	for r in "my n" {
 		handle_event(&app, r)
 	}
-	testing.expect_value(t, len(ps.rows), 2)
-	testing.expect_value(t, ps.all[ps.rows[0]], three)
+	testing.expect_value(t, kinds(ps), "HRO")
+	testing.expect_value(t, project_row_path(&app, ps.rows[ps.sel]), three)
 	testing.expect_value(t, app.mode, Mode.Normal)
-	handle_event(&app, Key.Enter)
-	testing.expect(t, !ps.open)
-	folder, choose := projects_take(&app)
-	testing.expect_value(t, folder, three)
-	testing.expect(t, !choose)
-	folder, choose = projects_take(&app)
-	testing.expect(t, folder == "" && !choose)
-
-	// "libs web" by words; Down to Open Folder….
+	projects_pick(&app, true) // Cmd-Enter: a new window
+	action, folder = projects_take(&app)
+	testing.expect(t, action == .Open_New_Window && folder == three)
 	handle_event(&app, Key.Projects)
-	testing.expect_value(t, len(ps.query), 0)
+	for r in "sid" {
+		handle_event(&app, r)
+	}
+	testing.expect_value(t, kinds(ps), "HWO")
+	testing.expect_value(t, ps.rows[ps.sel], Project_Row{.Window, 1}) // with a query, the match
+	handle_event(&app, Key.Escape)
+
+	// Open Folder…: Enter chooses one for here, Cmd-Enter for a new window.
+	handle_event(&app, Key.Projects)
 	for r in "libs web" {
 		handle_event(&app, r)
 	}
-	testing.expect_value(t, len(ps.rows), 2)
+	testing.expect_value(t, kinds(ps), "HRO")
 	handle_event(&app, Key.Down)
 	handle_event(&app, Key.Down) // stays on the last row
 	handle_event(&app, Key.Enter)
-	folder, choose = projects_take(&app)
-	testing.expect(t, folder == "" && choose)
+	action, folder = projects_take(&app)
+	testing.expect(t, action == .Choose_Here && folder == "")
+	handle_event(&app, Key.Projects)
+	handle_event(&app, Key.Page_Down)
+	projects_pick(&app, true)
+	action, _ = projects_take(&app)
+	testing.expect_value(t, action, Project_Action.Choose_New_Window)
+
+	// Cmd-Backspace: only a project of this window; the list stays open.
+	handle_event(&app, Key.Projects)
+	projects_close_selected(&app) // side
+	testing.expect(t, ps.open)
+	action, folder = projects_take(&app)
+	testing.expect(t, action == .Close && folder == side)
+	handle_event(&app, Key.Down) // a recent one
+	projects_close_selected(&app)
+	action, _ = projects_take(&app)
+	testing.expect(t, action == .None && strings.contains(app.message, "only a project of this window"))
+	// The app closed it: the list follows.
+	projects_set_window(&app, {here}, 0)
+	testing.expect(t, ps.open)
+	testing.expect_value(t, kinds(ps), "HWHRRRO")
 
 	// Esc, the own key, and Cmd-W close it; nothing is left for the app.
-	handle_event(&app, Key.Projects)
 	handle_event(&app, Key.Escape)
 	testing.expect(t, !ps.open)
 	handle_event(&app, Key.Projects)
@@ -159,13 +212,13 @@ test_projects_list :: proc(t: ^testing.T) {
 	testing.expect(t, !ps.open)
 	handle_event(&app, Key.Projects)
 	testing.expect(t, close_panel(&app) && !ps.open)
-	folder, choose = projects_take(&app)
-	testing.expect(t, folder == "" && !choose)
+	action, folder = projects_take(&app)
+	testing.expect(t, action == .None && folder == "")
 
-	// From the palette: "open a recent project" opens it; from the list, Cmd-P closes it
-	// and opens the palette.
+	// From the palette: "projects" opens it; from the list, Cmd-P closes it and opens the
+	// palette.
 	handle_event(&app, Key.Palette)
-	set_text(&app.keys.query, "recent project")
+	set_text(&app.keys.query, "projects: switch")
 	keys_refilter(&app)
 	testing.expect_value(t, BINDINGS[app.keys.rows[app.keys.sel].binding].act, Key_Action.Projects_Open)
 	handle_event(&app, Key.Enter)
@@ -174,6 +227,8 @@ test_projects_list :: proc(t: ^testing.T) {
 	testing.expect(t, !ps.open && app.keys.open)
 	handle_event(&app, Key.Escape)
 	testing.expect_value(t, global_action("Cmd-Option-N"), Key_Action.Projects_Open)
+	testing.expect_value(t, global_action("Cmd-Enter"), Key_Action.Project_New_Window)
+	testing.expect_value(t, global_action("Cmd-Backspace"), Key_Action.Project_Close)
 }
 
 @(private = "file")

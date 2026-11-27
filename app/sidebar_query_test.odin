@@ -56,8 +56,8 @@ test_sidebar_query_pane :: proc(t: ^testing.T) {
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup failed: %s%s", string(out), string(errout)) {
 		return
 	}
-	st := new(State)
-	defer free(st)
+	st := state_new()
+	defer state_free(st)
 	app := &st.app
 	gc := &st.r.gc
 	gc.cell_w, gc.line_h, gc.scale = CW, LH, 2

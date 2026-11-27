@@ -111,8 +111,8 @@ test_picker_render :: proc(t: ^testing.T) {
 	}
 	out, _ := os.lookup_env("ZDIT_PICKER_PREVIEW", context.temp_allocator)
 	for width in ([]int{2400, 760}) {
-		st := new(State)
-		defer free(st)
+		st := state_new()
+		defer state_free(st)
 		app := &st.app
 		nav.app_init(app, dir)
 		defer nav.app_destroy(app)

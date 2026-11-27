@@ -101,6 +101,9 @@ Change :: struct {
 	flags: u32, // FSEvents item flags, combined for one path within a batch
 }
 
+// File changes kept for the main thread; past this, one full check replaces them.
+MAX_PENDING_CHANGES :: 20_000
+
 Watcher :: struct {
 	prefix:     string, // real path of the root with a trailing '/'
 	stream:     rawptr,
@@ -208,6 +211,21 @@ watch_callback :: proc "c" (stream: rawptr, info: rawptr, count: c.size_t, paths
 				added = true
 			}
 			continue
+		}
+		if len(w.pending) >= MAX_PENDING_CHANGES {
+			// Nobody takes them (a project shown in another tab of the window, or a
+			// long build): check everything once instead of keeping each one.
+			for ch in w.pending {
+				delete(ch.path)
+			}
+			clear(&w.pending)
+			w.rescan_all = true
+			added = true
+			continue
+		}
+		if w.rescan_all {
+			added = true
+			continue // everything is checked anyway
 		}
 		append(&w.pending, Change{strings.clone(rel), f})
 		added = true
