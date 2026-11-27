@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -57,6 +58,18 @@ Chat_Item :: struct {
 	id:   string, // owned: a tool call's id
 	mark: Tool_Mark,
 	open: bool, // a reply still streaming
+	sels: [dynamic]Code_Sel, // code attached to a user message (heap strings)
+}
+
+// Code attached to a message: a snapshot of a selection in a project file. `path` is
+// relative to the project; lines and columns start at 1, columns count characters;
+// `end` is the place just after the last selected character; `text` is the selected
+// text as it was taken (the file may change later). Strings are heap memory.
+Code_Sel :: struct {
+	path:                 string,
+	start_line, start_col: int,
+	end_line, end_col:     int,
+	text:                 string,
 }
 
 // What a transcript line is, for the renderer.
@@ -69,6 +82,8 @@ Chat_Line :: enum u8 {
 	Tool,
 	Notice,
 	Error,
+	Sel_Head, // an attached selection: "▸ path:range" (a click opens or expands it)
+	Excerpt, // its saved text, when expanded (a fenced code block)
 }
 
 // A file reference in the transcript: bytes [start, end) of the document open `path`
@@ -77,6 +92,13 @@ Chat_Link :: struct {
 	start, end: int,
 	path:       string, // owned
 	line:       int,
+	col:        int, // from 1, in characters; 0: the line's first non-blank
+}
+
+// A transcript line that names an attached selection: its bytes, and which one.
+Chat_Sel_Row :: struct {
+	start, end: int,
+	item, sel:  int,
 }
 
 Chat_Msg_Kind :: enum u8 {
@@ -173,9 +195,16 @@ Chat :: struct {
 	scroll:     int, // first row shown
 	follow:     bool, // keep the last row in view
 	view_rows:  int, // rows the transcript area shows, set by the UI
-	// The message being typed: bytes, the cursor a byte offset.
+	// The message being typed: bytes, the cursor a byte offset; and the selections
+	// attached to it (Cmd-L in the code with a selection).
 	input:      [dynamic]u8,
 	cur:        int,
+	draft:      [dynamic]Code_Sel,
+	can_select: bool, // the engine takes selections (capability code_selections)
+	has_pending: bool, // a message waits for the subscription
+	pending_sels: [dynamic]Code_Sel, // its selections
+	sel_rows:   [dynamic]Chat_Sel_Row,
+	expanded:   map[[2]int]bool, // item and selection shown with their text
 	// The model and thinking level of the shown thread (catalog picker), and the picker
 	// list while it is open (Ctrl-L, Ctrl-T).
 	models:     Chat_Models,
@@ -286,6 +315,9 @@ chat_switch :: proc(app: ^App, id: string) {
 	c.refused = ""
 	delete(c.pending)
 	c.pending = ""
+	c.has_pending = false
+	code_sels_free(&c.pending_sels)
+	clear(&c.expanded)
 	chat_models_clear(&c.models) // the picked model belongs to the thread left
 	c.pick, c.pick_wanted = .None, .None
 	chat_items_clear(c)
@@ -324,7 +356,10 @@ chat_send :: proc(app: ^App) {
 	c := &app.chat
 	text := strings.trim_space(string(c.input[:]))
 	switch {
-	case len(text) == 0:
+	case len(text) == 0 && len(c.draft) == 0:
+		return
+	case len(c.draft) > 0 && !c.can_select && len(c.caps_error) == 0:
+		chat_set_status(c, "the ZDX engine service does not take code selections yet; update and restart it", true)
 		return
 	case len(c.refused) > 0:
 		chat_set_status(c, fmt.tprintf("this thread cannot be continued here: %s (Cmd-N: a new one)", c.refused), true)
@@ -332,14 +367,21 @@ chat_send :: proc(app: ^App) {
 	case len(c.caps_error) > 0:
 		chat_set_status(c, c.caps_error, true)
 		return
-	case c.sending || len(c.pending) > 0:
+	case c.sending || c.has_pending:
 		chat_set_status(c, "the last message is still being sent", true)
 		return
 	}
 	item := Chat_Item{kind = .User, who = strings.clone("You", runtime.heap_allocator())}
 	append(&item.text, ..transmute([]u8)text)
+	for sel in c.draft {
+		append(&item.sels, code_sel_clone(sel))
+	}
 	append(&c.items, item)
+	delete(c.pending)
 	c.pending = strings.clone(text)
+	c.has_pending = true
+	code_sels_free(&c.pending_sels)
+	c.pending_sels, c.draft = c.draft, {}
 	clear(&c.input)
 	c.cur = 0
 	c.follow = true
@@ -355,13 +397,13 @@ chat_send :: proc(app: ^App) {
 @(private)
 chat_flush :: proc(app: ^App) {
 	c := &app.chat
-	if len(c.pending) == 0 || !c.sub_ready {
-		if len(c.pending) > 0 {
+	if !c.has_pending || !c.sub_ready {
+		if c.has_pending {
 			chat_set_status(c, "connecting to the ZDX engine…", false)
 		}
 		return
 	}
-	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(c.pending)}, {"images", "[]"}, {"follow", jq("none")}, {"delivery", jq("queue")})
+	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(c.pending)}, {"images", "[]"}, {"selections", code_sels_json(c.pending_sels[:])}, {"follow", jq("none")}, {"delivery", jq("queue")})
 	pre := ""
 	if !c.saved && len(c.models.pending) > 0 {
 		// A model picked before the first message is stored with the thread's root, so
@@ -369,12 +411,14 @@ chat_flush :: proc(app: ^App) {
 		pre = engine_request("update_thread", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"config_root", jq(c.root)}, {"model", jq(c.models.pending)})
 	}
 	chat_job(app, .Submit, line, pre = pre)
-	if !c.saved && !c.titled && c.can_title {
+	if !c.saved && !c.titled && c.can_title && len(c.pending) > 0 {
 		c.titled = true
 		chat_job(app, .Title_Gen, engine_request("generate", {"kind", jq("title")}, {"root", jq(c.root)}, {"text", jq(c.pending)}, {"thread_id", jq(c.thread_id)}), timeout = CHAT_TITLE_TIMEOUT)
 	}
 	delete(c.pending)
 	c.pending = ""
+	c.has_pending = false
+	code_sels_free(&c.pending_sels)
 	c.sending = true
 	chat_set_status(c, "sending…", false)
 }
@@ -590,6 +634,12 @@ chat_stop :: proc(app: ^App) {
 		highlight_retire(&app.hl, c.doc)
 	}
 	delete(c.input)
+	code_sels_free(&c.draft)
+	delete(c.draft)
+	code_sels_free(&c.pending_sels)
+	delete(c.pending_sels)
+	delete(c.sel_rows)
+	delete(c.expanded)
 	chat_models_clear(&c.models)
 	delete(c.models.modes)
 	delete(c.models.list)
@@ -613,6 +663,8 @@ chat_items_free :: proc(items: ^[dynamic]Chat_Item) {
 		delete(it.who, runtime.heap_allocator())
 		delete(it.time, runtime.heap_allocator())
 		delete(it.id, runtime.heap_allocator())
+		code_sels_free(&it.sels)
+		delete(it.sels)
 	}
 	clear(items)
 }
@@ -782,6 +834,7 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 			}
 		}
 		c.can_title = has(have, "generate") && has(have, "update_thread")
+		c.can_select = has(have, "code_selections")
 		delete(c.caps_error)
 		c.caps_error = ""
 		c.caps_ok = len(missing) == 0
@@ -1007,6 +1060,16 @@ chat_items_from_view :: proc(activity: json.Array) -> (items: [dynamic]Chat_Item
 			who := jstr(a, "speaker")
 			it := Chat_Item{kind = kind, who = strings.clone(who if len(who) > 0 else ("You" if kind == .User else "ZDX")), time = strings.clone(jstr(a, "time"))}
 			append(&it.text, ..transmute([]u8)strings.trim_right_space(jstr(a, "text")))
+			for js in jarr(a, "selections") {
+				append(&it.sels, Code_Sel {
+					path       = strings.clone(jstr(js, "path")),
+					start_line = int(jint(jget(js, "start"), "line")),
+					start_col  = int(jint(jget(js, "start"), "column")),
+					end_line   = int(jint(jget(js, "end"), "line")),
+					end_col    = int(jint(jget(js, "end"), "column")),
+					text       = strings.clone(jstr(js, "text")),
+				})
+			}
 			for art in jarr(a, "artifacts") {
 				s := fmt.tprintf("\n\nattachment: `%s`", jstr(art, "path"))
 				append(&it.text, ..transmute([]u8)s)
@@ -1094,12 +1157,16 @@ chat_build_doc :: proc(app: ^App) {
 	c.dirty = false
 	b := strings.builder_make()
 	clear(&c.kinds)
-	line :: proc(c: ^Chat, b: ^strings.Builder, kind: Chat_Line, s: string) {
+	clear(&c.sel_rows)
+	sel_links := make([dynamic]Chat_Link, context.temp_allocator)
+	line :: proc(c: ^Chat, b: ^strings.Builder, kind: Chat_Line, s: string) -> int {
 		if len(c.kinds) > 0 {
 			strings.write_byte(b, '\n')
 		}
+		at := len(b.buf)
 		strings.write_string(b, s)
 		append(&c.kinds, kind)
+		return at
 	}
 	prev := -1 // side of the last item: 0 user, 1 agent
 	prev_kind := Chat_Item_Kind.User
@@ -1138,6 +1205,25 @@ chat_build_doc :: proc(app: ^App) {
 			}
 			for l in strings.split_lines_iterator(&text) {
 				line(c, &b, kind, l)
+			}
+			// Attached code: one line each; expanded, its saved text as a code block.
+			for sel, k in it.sels {
+				ref := code_sel_ref(sel)
+				open := c.expanded[{i, k}]
+				at := line(c, &b, .Sel_Head, fmt.tprintf("%s %s", "▾" if open else "▸", ref))
+				head_end := len(b.buf)
+				ref_at := head_end - len(ref)
+				append(&c.sel_rows, Chat_Sel_Row{at, head_end, i, k})
+				append(&sel_links, Chat_Link{start = ref_at, end = head_end, path = sel.path, line = sel.start_line, col = sel.start_col})
+				if open {
+					fence := code_fence(sel.text)
+					line(c, &b, .Excerpt, fmt.tprintf("%s%s", fence, fence_lang(sel.path)))
+					excerpt := strings.trim_suffix(sel.text, "\n")
+					for l in strings.split_lines_iterator(&excerpt) {
+						line(c, &b, .Excerpt, l)
+					}
+					line(c, &b, .Excerpt, fence)
+				}
 			}
 		case .Tool:
 			mark := "·" if it.mark == .Pending else ("✓" if it.mark == .Ok else "✗")
@@ -1179,6 +1265,11 @@ chat_build_doc :: proc(app: ^App) {
 		highlight_retire(&app.hl, old)
 	}
 	chat_find_links(c)
+	// The attached selections' references, which need no check on disk: in order.
+	for l in sel_links {
+		append(&c.links, Chat_Link{l.start, l.end, strings.clone(l.path), l.line, l.col})
+	}
+	slice.sort_by(c.links[:], proc(a, b: Chat_Link) -> bool {return a.start < b.start})
 }
 
 // Wraps the document's lines at `cols` cells: at a space when the line has one, else
@@ -1294,7 +1385,7 @@ chat_find_links :: proc(c: ^Chat) {
 		if !found {
 			continue
 		}
-		append(&c.links, Chat_Link{start, end, strings.clone(rel), line})
+		append(&c.links, Chat_Link{start = start, end = end, path = strings.clone(rel), line = line})
 	}
 }
 
@@ -1381,7 +1472,8 @@ chat_open_link :: proc(app: ^App, l: Chat_Link) -> bool {
 	}
 	d := app.doc
 	if l.line > 0 && !d.binary {
-		app.view.cursor = first_non_blank(d, clamp(l.line - 1, 0, line_count(d) - 1))
+		ln := clamp(l.line - 1, 0, line_count(d) - 1)
+		app.view.cursor = first_non_blank(d, ln) if l.col <= 0 else char_offset(d, ln, l.col - 1)
 		app.view.want_col = visual_col(d, app.view.cursor)
 		ensure_visible(app, true)
 	}
@@ -1848,4 +1940,201 @@ chat_set_model :: proc(app: ^App, spec: string) {
 	}
 	chat_job(app, .Model_Set, line)
 	chat_set_status(c, "changing the model…", false)
+}
+
+// ---------------------------------------------------------------- attached code
+
+// Whether the code has a selection Cmd-L can attach: a file of the project (not a
+// commit's diff), with the code view's keyboard.
+chat_selection_ready :: proc(app: ^App) -> bool {
+	_, _, ok := visual_range(app)
+	return ok && app.has_files && app.doc != nil && !app.doc.git_view && app.mode == .Normal && !app.chat.keys
+}
+
+// Cmd-L with a selection: the pane opens with the keyboard and the selection is
+// attached to the message being typed (nothing is sent); the selection in the code
+// ends. Returns false when there is no selection to attach.
+chat_attach_selection :: proc(app: ^App) -> bool {
+	if !chat_selection_ready(app) {
+		return false
+	}
+	lo, hi, _ := visual_range(app)
+	d := app.doc
+	sel := code_sel_from(d, lo, hi)
+	visual_cancel(app)
+	c := &app.chat
+	c.shown, c.keys = true, true
+	c.tab = .Chat
+	chat_pick_close(c)
+	chat_start(app)
+	for old in c.draft {
+		if old.path == sel.path && old.start_line == sel.start_line && old.start_col == sel.start_col && old.end_line == sel.end_line && old.end_col == sel.end_col && old.text == sel.text {
+			code_sel_free(sel)
+			chat_set_status(c, fmt.tprintf("%s is attached already", code_sel_ref(old)), false)
+			return true
+		}
+	}
+	append(&c.draft, sel)
+	chat_set_status(c, fmt.tprintf("attached %s; type the question, Enter sends both", code_sel_ref(sel)), false)
+	return true
+}
+
+// The selection [lo, hi) of `d` as a snapshot (heap strings).
+code_sel_from :: proc(d: ^Document, lo, hi: int) -> Code_Sel {
+	sel := Code_Sel {
+		path = strings.clone(d.path, runtime.heap_allocator()),
+		text = strings.clone(string(d.text[lo:hi]), runtime.heap_allocator()),
+	}
+	sel.start_line, sel.start_col = char_pos(d, lo)
+	if hi > 0 && d.text[hi - 1] == '\n' {
+		// Through a line break: the end is the start of the next line.
+		sel.end_line, sel.end_col = line_of(d, hi - 1) + 2, 1
+	} else {
+		sel.end_line, sel.end_col = char_pos(d, hi)
+	}
+	return sel
+}
+
+// Line and column of byte `pos` (both from 1, the column in characters).
+@(private = "file")
+char_pos :: proc(d: ^Document, pos: int) -> (line, col: int) {
+	ln := line_of(d, pos)
+	return ln + 1, utf8.rune_count(d.text[line_start(d, ln):pos]) + 1
+}
+
+// The byte at character `col` (from 0) of `line`, never past its end.
+@(private = "file")
+char_offset :: proc(d: ^Document, line, col: int) -> int {
+	p, le := line_start(d, line), line_end(d, line)
+	for _ in 0 ..< col {
+		if p >= le {
+			break
+		}
+		p = next_cp(d.text, p)
+	}
+	return valid_cursor(d, p)
+}
+
+// "path:12:5-14:9", "path:12:5-9" on one line (temp allocator).
+code_sel_ref :: proc(sel: Code_Sel) -> string {
+	if sel.end_line == sel.start_line {
+		return fmt.tprintf("%s:%d:%d-%d", sel.path, sel.start_line, sel.start_col, sel.end_col)
+	}
+	return fmt.tprintf("%s:%d:%d-%d:%d", sel.path, sel.start_line, sel.start_col, sel.end_line, sel.end_col)
+}
+
+code_sel_clone :: proc(sel: Code_Sel) -> Code_Sel {
+	out := sel
+	out.path = strings.clone(sel.path, runtime.heap_allocator())
+	out.text = strings.clone(sel.text, runtime.heap_allocator())
+	return out
+}
+
+code_sel_free :: proc(sel: Code_Sel) {
+	delete(sel.path, runtime.heap_allocator())
+	delete(sel.text, runtime.heap_allocator())
+}
+
+code_sels_free :: proc(sels: ^[dynamic]Code_Sel) {
+	for sel in sels {
+		code_sel_free(sel)
+	}
+	clear(sels)
+}
+
+// The `selections` field of a submit (zdx: core/code_selection.rs).
+@(private = "file")
+code_sels_json :: proc(sels: []Code_Sel) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&b, '[')
+	for sel, i in sels {
+		if i > 0 {
+			strings.write_byte(&b, ',')
+		}
+		fmt.sbprintf(&b, `{{"path":%s,"start":{{"line":%d,"column":%d}},"end":{{"line":%d,"column":%d}},"text":%s}}`, jq(sel.path), sel.start_line, sel.start_col, sel.end_line, sel.end_col, jq(sel.text))
+	}
+	strings.write_byte(&b, ']')
+	return strings.to_string(b)
+}
+
+// Removes attachment `i` of the message being typed.
+chat_draft_remove :: proc(c: ^Chat, i: int) {
+	if i < 0 || i >= len(c.draft) {
+		return
+	}
+	code_sel_free(c.draft[i])
+	ordered_remove(&c.draft, i)
+	chat_set_status(c, "", false)
+}
+
+// Shows or hides the saved text of selection `sel` of item `item`.
+chat_sel_toggle :: proc(c: ^Chat, item, sel: int) {
+	k := [2]int{item, sel}
+	if c.expanded[k] {
+		delete_key(&c.expanded, k)
+	} else {
+		c.expanded[k] = true
+	}
+	c.dirty = true
+}
+
+// Ctrl-E: shows the saved text of every attached selection of the thread, or hides
+// it all when all of it shows.
+chat_sel_toggle_all :: proc(c: ^Chat) {
+	all := true
+	any_sel := false
+	for it, i in c.items {
+		for _, k in it.sels {
+			any_sel = true
+			all = all && c.expanded[{i, k}]
+		}
+	}
+	if !any_sel {
+		chat_set_status(c, "no code is attached in this thread", false)
+		return
+	}
+	clear(&c.expanded)
+	if !all {
+		for it, i in c.items {
+			for _, k in it.sels {
+				c.expanded[{i, k}] = true
+			}
+		}
+	}
+	c.dirty = true
+}
+
+// The attached selection a transcript byte belongs to (its head line).
+chat_sel_row_at :: proc(c: ^Chat, pos: int) -> (Chat_Sel_Row, bool) {
+	for r in c.sel_rows {
+		if pos >= r.start && pos < r.end {
+			return r, true
+		}
+	}
+	return {}, false
+}
+
+// A fence of backticks longer than any run in `text` (at least three).
+@(private = "file")
+code_fence :: proc(text: string) -> string {
+	longest, run := 0, 0
+	for i in 0 ..< len(text) {
+		if text[i] == '`' {
+			run += 1
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return strings.repeat("`", max(3, longest + 1), context.temp_allocator)
+}
+
+// The fence's info string: the file's extension, so the block gets its colors.
+@(private = "file")
+fence_lang :: proc(path: string) -> string {
+	base := path[strings.last_index_byte(path, '/') + 1:]
+	if dot := strings.last_index_byte(base, '.'); dot > 0 {
+		return base[dot + 1:]
+	}
+	return ""
 }

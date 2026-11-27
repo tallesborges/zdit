@@ -31,6 +31,7 @@ Fake :: struct {
 	handlers:  [dynamic]^thread.Thread, // guarded by mutex
 	new_id:    string, // guarded by mutex: the thread a submit created
 	ops:       [dynamic]string, // guarded by mutex: "submit THREAD", "model THREAD SPEC|null ROOT?"
+	lines:     [dynamic]string, // guarded by mutex: the submit request lines
 	override:  map[string]string, // guarded by mutex: each thread's stored model ("" none)
 }
 
@@ -38,6 +39,8 @@ Fake :: struct {
 OLD_ID :: "11111111-1111-4111-8111-111111111111"
 @(private = "file")
 WORKER_ID :: "22222222-2222-4222-8222-222222222222"
+@(private = "file")
+SEL_ID :: "44444444-4444-4444-8444-444444444444"
 
 @(private = "file")
 fake_start :: proc(t: ^testing.T, dir: string) -> ^Fake {
@@ -54,6 +57,7 @@ fake_start :: proc(t: ^testing.T, dir: string) -> ^Fake {
 	f.submits = make([dynamic]string, runtime.heap_allocator())
 	f.handlers = make([dynamic]^thread.Thread, runtime.heap_allocator())
 	f.ops = make([dynamic]string, runtime.heap_allocator())
+	f.lines = make([dynamic]string, runtime.heap_allocator())
 	f.override = make(map[string]string, 8, runtime.heap_allocator())
 	f.acceptor = thread.create_and_start_with_poly_data(f, proc(f: ^Fake) {
 		for {
@@ -106,6 +110,10 @@ fake_stop :: proc(f: ^Fake) {
 		delete(o, runtime.heap_allocator())
 	}
 	delete(f.ops)
+	for o in f.lines {
+		delete(o, runtime.heap_allocator())
+	}
+	delete(f.lines)
 	for k, v in f.override {
 		delete(k, runtime.heap_allocator())
 		delete(v, runtime.heap_allocator())
@@ -147,7 +155,7 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 	keep := false
 	switch op {
 	case "status":
-		fake_send(fd, `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread"],"settled":true,"threads":[]}}`)
+		fake_send(fd, `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread","code_selections"],"settled":true,"threads":[]}}`)
 	case "catalog":
 		switch jstr(v, "kind") {
 		case "picker":
@@ -179,6 +187,14 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 				`{"type":"tool_use","id":"t2","name":"bash","input":{"command":"false"}},` +
 				`{"type":"tool_result","tool_use_id":"t2","ok":false},` +
 				`{"type":"message","role":"assistant","speaker":"Z","time":"07:19 PM","text":"It is **zdit**. See ` + "`src/main.odin:2`" + ` and notes.md#L1."}]}}`)
+		case id == SEL_ID:
+			// A saved message with its selections: one partial line, one through a line
+			// break (the file changed since: the saved text is what shows).
+			fake_send(fd, `{"reply":"view","body":{"id":"s","title":"Selections","run":null,"activity":[` +
+				`{"type":"message","role":"user","speaker":"You","time":"09:00 PM","text":"why?","selections":[` +
+				`{"path":"src/main.odin","start":{"line":3,"column":1},"end":{"line":3,"column":5},"text":"main"},` +
+				`{"path":"notes.md","start":{"line":1,"column":3},"end":{"line":2,"column":1},"text":"Old notes ` + "```" + ` x\n"}]},` +
+				`{"type":"message","role":"assistant","speaker":"Z","time":"09:00 PM","text":"Because."}]}}`)
 		case id == new_id:
 			fake_send(fd, `{"reply":"view","body":{"id":"n","title":"Greeting","run":null,"activity":[` +
 				`{"type":"message","role":"user","speaker":"You","time":"08:00 PM","text":"hi"},` +
@@ -195,6 +211,7 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 	case "submit":
 		sync.mutex_lock(&f.mutex)
 		append(&f.ops, fmt.aprintf("submit %s", id, allocator = runtime.heap_allocator()))
+		append(&f.lines, strings.clone(line, runtime.heap_allocator()))
 		append(&f.submits, strings.clone(jstr(v, "text"), runtime.heap_allocator()))
 		delete(f.new_id, runtime.heap_allocator())
 		f.new_id = strings.clone(id, runtime.heap_allocator())
@@ -569,4 +586,123 @@ test_chat_models :: proc(t: ^testing.T) {
 	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.models.loaded}))
 	testing.expect_value(t, chat_model_label(c), "mode:smart → p:big@high")
 	testing.expect_value(t, len(c.models.pending), 0)
+}
+
+// Code attached with Cmd-L: a snapshot of the selection (partial lines kept, exact
+// text), shown over the input until sent, removable; sent with the question as
+// structured selections; a saved message shows each as a reference that opens the
+// file at its place, and expands to the saved text, also when the file changed.
+@(test)
+test_chat_selections :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, derr := os.make_directory_temp(tmp, "zcs-*", context.allocator)
+	testing.expect_value(t, derr, nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.make_directory(fmt.tprintf("%s/src", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/main.odin", dir), "package main\n\nmain :: proc() {\n\tx := \"é\"\n}\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/notes.md", dir), "# New notes\n")
+	f := fake_start(t, dir)
+	defer fake_stop(f)
+	sync.atomic_store(&f.release, true)
+	app: App
+	app_init_viewer(&app, dir)
+	app.has_files = true
+	defer app_destroy(&app)
+	c := &app.chat
+	c.socket = strings.clone(f.path)
+	testing.expect(t, open_path(&app, "src/main.odin"))
+	app.mode = .Normal
+
+	// No selection: nothing to attach (Cmd-L shows the pane as before).
+	testing.expect(t, !chat_attach_selection(&app))
+	// A partial selection over a line break, with a non-ASCII character: `x := "é"\n}`
+	// from line 4 column 2 to line 5 column 1 (inclusive, as v selects).
+	d := app.doc
+	from := line_start(d, 3) + 1
+	app.view.cursor = from
+	handle_event(&app, 'v')
+	app.view.cursor = line_start(d, 4)
+	testing.expect(t, chat_attach_selection(&app))
+	testing.expect(t, c.shown && c.keys && app.visual.kind == .None)
+	testing.expect_value(t, len(c.draft), 1)
+	sel := c.draft[0]
+	testing.expect_value(t, sel.text, "x := \"é\"\n}")
+	testing.expect_value(t, code_sel_ref(sel), "src/main.odin:4:2-5:2")
+	// The same selection again is not attached twice; another one is.
+	app.chat.keys = false
+	app.view.cursor = from
+	handle_event(&app, 'v')
+	app.view.cursor = line_start(d, 4)
+	testing.expect(t, chat_attach_selection(&app))
+	testing.expect_value(t, len(c.draft), 1)
+	app.chat.keys = false
+	handle_event(&app, Key.Escape)
+	app.view.cursor = line_start(d, 2)
+	handle_event(&app, 'V') // a whole line, through its break
+	testing.expect(t, chat_attach_selection(&app))
+	testing.expect_value(t, len(c.draft), 2)
+	testing.expect_value(t, c.draft[1].text, "main :: proc() {\n")
+	testing.expect_value(t, code_sel_ref(c.draft[1]), "src/main.odin:3:1-4:1")
+	// Removed, and attached again.
+	chat_draft_remove(c, 1)
+	testing.expect_value(t, len(c.draft), 1)
+
+	// An engine without selections: nothing is sent, the draft stays.
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.sub_ready && app.chat.can_select}))
+	c.can_select = false
+	chat_input_insert(c, "what is x?")
+	chat_send(&app)
+	testing.expect(t, strings.contains(c.status, "code selections"), c.status)
+	testing.expect_value(t, len(c.draft), 1)
+	c.can_select = true
+
+	// Sent with the question: one submit with the structured selection; the draft is
+	// empty; the message shows its reference at once.
+	chat_send(&app)
+	testing.expect_value(t, len(c.draft), 0)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.saved && !app.chat.sending}))
+	sync.mutex_lock(&f.mutex)
+	submit := strings.clone(f.lines[len(f.lines) - 1], context.temp_allocator) if len(f.lines) > 0 else ""
+	sync.mutex_unlock(&f.mutex)
+	testing.expect(t, strings.contains(submit, `"text":"what is x?"`), submit)
+	testing.expect(t, strings.contains(submit, `"selections":[{"path":"src/main.odin","start":{"line":4,"column":2},"end":{"line":5,"column":2},"text":"x := \"é\"\n}"}]`), submit)
+
+	// A saved thread: its references and their saved text.
+	chat_open_thread(&app, SEL_ID, "Selections")
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return !app.chat.loading && app.chat.doc != nil && len(app.chat.items) == 2}))
+	text := string(c.doc.text)
+	testing.expect(t, strings.contains(text, "why?\n▸ src/main.odin:3:1-5\n▸ notes.md:1:3-2:1\n"), text)
+	testing.expect(t, !strings.contains(text, "Old notes"))
+	// The reference opens the file at its line and column.
+	var_link := -1
+	for l, i in c.links {
+		if l.path == "src/main.odin" && l.line == 3 {
+			var_link = i
+		}
+	}
+	testing.expect(t, var_link >= 0)
+	if var_link >= 0 {
+		l := c.links[var_link]
+		testing.expect_value(t, text[l.start:l.end], "src/main.odin:3:1-5")
+		testing.expect(t, chat_open_link(&app, l))
+		testing.expect_value(t, app.doc.path, "src/main.odin")
+		testing.expect_value(t, line_of(app.doc, app.view.cursor), 2)
+		testing.expect_value(t, app.view.cursor, line_start(app.doc, 2))
+	}
+	// Ctrl-E: the saved text, as a code block (a fence longer than the text's).
+	chat_sel_toggle_all(c)
+	app_tick(&app)
+	text = string(c.doc.text)
+	testing.expect(t, strings.contains(text, "▾ notes.md:1:3-2:1\n````md\nOld notes ``` x\n````"), text)
+	testing.expect(t, strings.contains(text, "▾ src/main.odin:3:1-5\n```odin\nmain\n```"), text)
+	// One closes on its own (a click on its ▸ mark).
+	row, on := chat_sel_row_at(c, strings.index(text, "▾ notes.md"))
+	testing.expect(t, on && row.sel == 1)
+	chat_sel_toggle(c, row.item, row.sel)
+	app_tick(&app)
+	testing.expect(t, !strings.contains(string(c.doc.text), "Old notes"))
+	testing.expect(t, strings.contains(string(c.doc.text), "```odin\nmain\n```"))
 }

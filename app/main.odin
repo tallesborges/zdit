@@ -505,6 +505,17 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        it waits for the first one. Default clears the thread's own model and level.
        Other threads and the ZDX config are not changed. A model keeps the thinking
        level shown when it has it.
+       Code: with code selected (v or V, or a drag), Cmd-L opens the pane and attaches
+       the selection to the message being typed; nothing is sent. It shows over the
+       input as path:line:column-range (partial lines are kept as selected); a click
+       opens that place, × or Backspace on an empty message drops it; select more and
+       Cmd-L again to attach another (from the code: the pane must not have the
+       keyboard). Enter sends the question with the exact text taken. The engine saves
+       each selection with the message (an engine with the code_selections capability;
+       an older one refuses before sending) and the model gets the text after the
+       question. In the transcript a message shows each as ▸ path:range: a click on
+       it opens the file there, a click on ▸ (or Ctrl-E for all) shows the saved text,
+       also when the file changed since.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell, in the folder) starts the first time and
@@ -1001,7 +1012,11 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		st.quit_by_key = true
 	case .Chat_Toggle:
 		if !repeat {
-			nav.chat_toggle(&st.app)
+			// With code selected: attach it to the message being typed (nothing is
+			// sent). Else show or hide the pane.
+			if !nav.chat_attach_selection(&st.app) {
+				nav.chat_toggle(&st.app)
+			}
 			if st.app.chat.keys {
 				chat_take_keys(st)
 			}

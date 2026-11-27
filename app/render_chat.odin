@@ -18,6 +18,7 @@ CHAT_TAB_NAMES := [nav.Chat_Tab]string {
 }
 
 CHAT_INPUT_MAX_ROWS :: 6
+CHAT_CHIPS_MAX :: 4 // attachment rows shown over the input; the last says how many more
 
 // Where the pane's parts are.
 Chat_Geom :: struct {
@@ -29,6 +30,8 @@ Chat_Geom :: struct {
 	status_y:    int,
 	input_y:     int, // the input box (its top line)
 	input_rows:  int,
+	chips_y:     int, // the attachments of the message being typed, over the input
+	chip_rows:   int,
 	tab_x, tab_w: [nav.Chat_Tab]int,
 }
 
@@ -75,7 +78,9 @@ chat_geom :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (g: Chat_Geom) 
 	g.input_rows = clamp(len(chat_input_rows(&app.chat, g.cols - 2)), 1, CHAT_INPUT_MAX_ROWS)
 	bottom := l.text_h - lh / 4
 	g.input_y = bottom - g.input_rows * lh - lh / 4
-	g.status_y = g.input_y - lh
+	g.chip_rows = min(len(app.chat.draft), CHAT_CHIPS_MAX)
+	g.chips_y = g.input_y - lh / 4 - g.chip_rows * lh
+	g.status_y = (g.chips_y if g.chip_rows > 0 else g.input_y) - lh
 	g.body_y = lh + lh / 4
 	g.body_rows = max((g.status_y - g.body_y) / lh, 1)
 	return
@@ -174,6 +179,8 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status, color = "ZDX is working… (Ctrl-C stops)", C_ACCENT
 	case len(status) == 0 && c.keys && c.tab == .Threads:
 		status = "Enter opens · n new · r reload · Tab chat"
+	case len(status) == 0 && c.keys && len(c.draft) > 0:
+		status = "Enter sends the question with the code · Backspace on an empty line drops the last"
 	case len(status) == 0 && c.keys:
 		status = "Enter sends · Ctrl-L model · Ctrl-T thinking · Cmd-N new · Tab threads"
 	}
@@ -183,6 +190,20 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_rect(r, g.text_x + min(utf8.rune_count(status), cols - 1) * cw, g.status_y, cw, lh, C_CURSOR)
 	}
 	typing := c.keys && c.pick == .None
+
+	// The attachments, one row each: the reference (a click opens it) and × (drops it).
+	for i in 0 ..< g.chip_rows {
+		y := g.chips_y + i * lh
+		if i == CHAT_CHIPS_MAX - 1 && len(c.draft) > CHAT_CHIPS_MAX {
+			push_clipped(r, fmt.tprintf("+%d more attached", len(c.draft) - i), g.text_x + 2 * cw, y, C_DIM, g.cols - 2)
+			continue
+		}
+		hover := mouse.chat_chip == i + 1
+		push_rect(r, g.text_x, y + lh / 10, (g.cols) * cw, lh - lh / 5, C_TREE_HOVER if hover else C_SELECT_DIM)
+		push_str(r, "▸", g.text_x + cw / 2, y, C_ACCENT)
+		push_clipped(r, nav.code_sel_ref(c.draft[i]), g.text_x + 2 * cw, y, KIND_COLOR[.Link], g.cols - 5)
+		push_str(r, "×", g.text_x + (g.cols - 2) * cw, y, C_FG if hover else C_DIM)
+	}
 
 	// The input box.
 	push_rect(r, g.x + pane_edge(gc), g.input_y - lh / 8, g.w - pane_edge(gc), max(1, cw / 8), C_BORDER)
@@ -260,12 +281,14 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 			base = C_ADD
 		case .User:
 			base = C_CHAT_USER
-		case .Notice, .Tool:
+		case .Notice, .Tool, .Sel_Head:
 			base = C_DIM
 		case .Error:
 			base = C_ERROR
+		case .Excerpt:
+			push_rect(r, x0 - cw / 2, y, (chat_wrap_cols(g) + 1) * cw, lh, C_CURLINE) // a code block
 		}
-		use_spans := kind == .Agent || kind == .User
+		use_spans := kind == .Agent || kind == .User || kind == .Excerpt
 		for li < len(c.links) && c.links[li].end <= row[0] {
 			li += 1
 		}
@@ -482,6 +505,23 @@ chat_pos_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> in
 	return -1
 }
 
+// The attachment row at a point (-1 none), and whether the point is on its ×.
+chat_chip_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> (i: int, remove: bool) {
+	c := &app.chat
+	if !in_chat_pane(l, x, y) || len(c.draft) == 0 {
+		return -1, false
+	}
+	g := chat_geom(app, gc, l)
+	if y < g.chips_y || y >= g.chips_y + g.chip_rows * gc.line_h {
+		return -1, false
+	}
+	i = (y - g.chips_y) / gc.line_h
+	if i == CHAT_CHIPS_MAX - 1 && len(c.draft) > CHAT_CHIPS_MAX {
+		return -1, false // "+N more"
+	}
+	return i, x >= g.text_x + (g.cols - 3) * gc.cell_w
+}
+
 // The Threads row at a point plus one (1: New conversation), or 0.
 chat_thread_row_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> int {
 	c := &app.chat
@@ -552,11 +592,22 @@ chat_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 		nav.chat_pick_open(app, .Model)
 		return true
 	}
+	if i, remove := chat_chip_at(app, gc, l, x, y); i >= 0 {
+		if remove {
+			nav.chat_draft_remove(c, i)
+		} else {
+			sel := c.draft[i]
+			nav.chat_open_link(app, {path = sel.path, line = sel.start_line, col = sel.start_col})
+		}
+		return true
+	}
 	switch c.tab {
 	case .Chat:
 		if pos := chat_pos_at(app, gc, l, x, y); pos >= 0 {
 			if link, ok := nav.chat_link_at(c, pos); ok {
 				nav.chat_open_link(app, link)
+			} else if row, on := nav.chat_sel_row_at(c, pos); on {
+				nav.chat_sel_toggle(c, row.item, row.sel) // the ▸ mark: its saved text
 			}
 		}
 	case .Threads:
@@ -598,14 +649,16 @@ chat_hover :: proc(st: ^State, x, y: int, inside: bool) -> int {
 	row := 0
 	cursor := 0
 	on_model := false
+	chip := -1
 	if inside && in_chat_pane(l, x, y) {
+		chip, _ = chat_chip_at(app, gc, l, x, y)
 		g := chat_geom(app, gc, l)
 		row = chat_pick_row_at(app, gc, l, x, y) if app.chat.pick != .None else chat_thread_row_at(app, gc, l, x, y)
 		if mx, mw := chat_model_button(app, gc, g); app.chat.pick == .None && mw > 0 && y >= g.status_y && y < g.status_y + gc.line_h && x >= mx && x < mx + mw {
 			on_model = true
 		}
 		switch {
-		case row > 0 || on_model:
+		case row > 0 || on_model || chip >= 0:
 			cursor = 3
 		case y >= g.input_y:
 			cursor = 1
@@ -623,9 +676,10 @@ chat_hover :: proc(st: ^State, x, y: int, inside: bool) -> int {
 			}
 		}
 	}
-	if row != mouse.chat_row || on_model != mouse.chat_model {
+	if row != mouse.chat_row || on_model != mouse.chat_model || chip + 1 != mouse.chat_chip {
 		mouse.chat_row = row
 		mouse.chat_model = on_model
+		mouse.chat_chip = chip + 1
 		st.dirty = true
 	}
 	return cursor
@@ -703,6 +757,8 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			nav.chat_pick_open(app, .Model)
 		case "t":
 			nav.chat_pick_open(app, .Thinking)
+		case "e":
+			nav.chat_sel_toggle_all(c)
 		case "n", "p":
 			if c.pick != .None {
 				nav.chat_pick_move(c, 1 if chars == "n" else -1)
@@ -752,7 +808,11 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			nav.chat_send(app)
 		}
 	case 51:
-		if !threads {
+		switch {
+		case threads:
+		case c.cur == 0 && len(c.draft) > 0:
+			nav.chat_draft_remove(c, len(c.draft) - 1) // the last attachment
+		case:
 			nav.chat_input_backspace(c, option)
 		}
 	case 123, 124:

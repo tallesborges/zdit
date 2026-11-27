@@ -35,6 +35,7 @@ Fake :: struct {
 	path:     string,
 	mutex:    sync.Mutex,
 	subs:     [dynamic]posix.FD,
+	submits:  [dynamic]string, // the submit request lines (heap)
 	acceptor: ^thread.Thread,
 	handlers: [dynamic]^thread.Thread,
 }
@@ -43,7 +44,7 @@ Fake :: struct {
 fake_reply :: proc(op, kind, id: string) -> string {
 	switch op {
 	case "status":
-		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread"],"settled":true,"threads":[]}}`
+		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","code_selections"],"settled":true,"threads":[]}}`
 	case "update_thread":
 		return `{"reply":"thread_updated","model_label":"mode:fast → p:tiny"}`
 	case "catalog":
@@ -67,6 +68,8 @@ fake_reply :: proc(op, kind, id: string) -> string {
 			`{"type":"message","role":"assistant","speaker":"Z","time":"07:19 PM","text":"## Where\n\nThe entry point is ` + "`src/main.odin:3`" + `, a **tiny** file that only declares main and returns; nothing else runs before it.\n\n` + "```odin\\nmain :: proc() {}\\n```" + `"}]}}`
 	case "subscribe":
 		return `{"reply":"ok"}`
+	case "submit":
+		return fmt.tprintf(`{{"reply":"submitted","thread_id":"%s","input_id":1,"queued_ahead":0,"in_turn":false}}`, id)
 	}
 	return `{"reply":"error","message":"unknown op"}`
 }
@@ -76,6 +79,7 @@ fake_start :: proc(dir: string) -> ^Fake {
 	f := new(Fake)
 	f.path = fmt.aprintf("%s/e.sock", dir)
 	f.subs = make([dynamic]posix.FD, runtime.heap_allocator())
+	f.submits = make([dynamic]string, runtime.heap_allocator())
 	f.handlers = make([dynamic]^thread.Thread, runtime.heap_allocator())
 	f.fd = posix.socket(.UNIX, .STREAM)
 	addr: posix.sockaddr_un
@@ -106,6 +110,11 @@ fake_start :: proc(dir: string) -> ^Fake {
 				if line, ok := nav.line_read(&r, context.temp_allocator); ok {
 					v, _ := nav.json_line(line, context.temp_allocator)
 					op := nav.jstr(v, "op")
+					if op == "submit" {
+						sync.mutex_lock(&f.mutex)
+						append(&f.submits, strings.clone(line, runtime.heap_allocator()))
+						sync.mutex_unlock(&f.mutex)
+					}
 					nav.engine_write_line(fd, fake_reply(op, nav.jstr(v, "kind"), nav.jstr(v, "thread_id")))
 					if op == "subscribe" {
 						sync.mutex_lock(&f.mutex)
@@ -144,6 +153,10 @@ fake_stop :: proc(f: ^Fake) {
 	}
 	delete(f.handlers)
 	delete(f.subs)
+	for s in f.submits {
+		delete(s, runtime.heap_allocator())
+	}
+	delete(f.submits)
 	os.remove(f.path)
 	delete(f.path)
 	free(f)
@@ -311,6 +324,72 @@ test_chat_pane :: proc(t: ^testing.T) {
 	testing.expect(t, !c.shown && !c.keys)
 	relayout(st)
 	testing.expect_value(t, st.layout.chat[2], 0)
+
+	// Code selected, Cmd-L: the pane opens with the keyboard and the selection is
+	// attached to the message (nothing is sent); the selection in the code ends.
+	app.view.cursor = nav.line_start(app.doc, 2) // "main :: proc() {}"
+	type :: proc(st: ^State, s: string) {
+		for ch in s {
+			buf, n := utf8.encode_rune(ch)
+			handle_key(st, key_event(string(buf[:n]), string(buf[:n]), 0, {}))
+		}
+	}
+	type(st, "vll")
+	testing.expect(t, app.visual.kind == .Char)
+	handle_key(st, key_event("l", "l", L, {.Command}))
+	testing.expect(t, c.shown && c.keys && app.visual.kind == .None)
+	testing.expect_value(t, len(c.draft), 1)
+	testing.expect_value(t, c.draft[0].text, "mai")
+	// Esc, a second selection (a line), Cmd-L: two attachments, one row each over
+	// the input.
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	app.view.cursor = 0
+	type(st, "V")
+	handle_key(st, key_event("l", "l", L, {.Command}))
+	testing.expect_value(t, len(c.draft), 2)
+	relayout(st)
+	g = chat_geom(app, gc, st.layout)
+	testing.expect_value(t, g.chip_rows, 2)
+	testing.expect(t, g.chips_y + 2 * LH <= g.input_y && g.status_y < g.chips_y)
+	// A click on the second's × drops it; a click on the first opens its place.
+	testing.expect(t, chat_mouse_down(st, g.text_x + (g.cols - 2) * CW + CW / 2, g.chips_y + LH + LH / 2, 1))
+	testing.expect_value(t, len(c.draft), 1)
+	relayout(st)
+	g = chat_geom(app, gc, st.layout)
+	app.view.cursor = 0
+	testing.expect(t, chat_mouse_down(st, g.text_x + 4 * CW, g.chips_y + LH / 2, 1))
+	testing.expect_value(t, nav.line_of(app.doc, app.view.cursor), 2)
+	testing.expect(t, !c.keys && len(c.draft) == 1)
+	// Back in the pane: the question, then Enter sends both.
+	handle_key(st, key_event("l", "l", L, {.Command}))
+	testing.expect(t, c.keys)
+	clear(&c.input) // the "j" typed earlier
+	c.cur = 0
+	type(st, "what is it?")
+	handle_key(st, key_event("\r", "\r", 36, {}))
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.saved && !app.chat.sending}))
+	testing.expect_value(t, len(c.draft), 0)
+	sync.mutex_lock(&f.mutex)
+	sent := strings.clone(f.submits[len(f.submits) - 1], context.temp_allocator) if len(f.submits) > 0 else ""
+	sync.mutex_unlock(&f.mutex)
+	testing.expect(t, strings.contains(sent, `"text":"what is it?"`), sent)
+	testing.expect(t, strings.contains(sent, `"selections":[{"path":"src/main.odin","start":{"line":3,"column":1},"end":{"line":3,"column":4},"text":"mai"}]`), sent)
+	// The message shows its reference; Ctrl-E shows the saved text.
+	handle_key(st, key_event("\x05", "e", 14, {.Control}))
+	nav.app_tick(app)
+	testing.expect(t, strings.contains(string(c.doc.text), "what is it?\n▾ src/main.odin:3:1-4\n```odin\nmai\n```"), string(c.doc.text))
+	// Backspace on the empty message drops the last attachment.
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	app.view.cursor = 0
+	type(st, "vl")
+	handle_key(st, key_event("l", "l", L, {.Command}))
+	testing.expect_value(t, len(c.draft), 1)
+	handle_key(st, key_event("", "", 51, {}))
+	testing.expect_value(t, len(c.draft), 0)
+	// One more for the frame below.
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	app.view.cursor = nav.line_start(app.doc, 2)
+	type(st, "V")
 	handle_key(st, key_event("l", "l", L, {.Command}))
 
 	// A real frame, offscreen.
