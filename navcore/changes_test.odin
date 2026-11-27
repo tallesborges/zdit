@@ -437,11 +437,12 @@ printf 'a\nB\nc\n' > f.txt
 	testing.expect(t, "h.txt" in app.changes.by_path)
 	testing.expect(t, app.changes.refreshes > refreshes)
 	// Hidden with no file shown: an edit starts no git run; showing it again reads the
-	// changes.
+	// changes. (Nor the tree: it wants them too, for its status colors.)
 	for len(app.tabs) > 0 {
 		tab_close(app)
 	}
-	testing.expect(t, app.doc == nil)
+	toggle_tree(app)
+	testing.expect(t, app.doc == nil && !app.tree_shown)
 	refreshes = app.changes.refreshes
 	sh(t, e.dir, "printf 'z\\n' > g.txt")
 	start = time.tick_now()
@@ -631,6 +632,7 @@ i=1; while [ $i -le 9 ]; do printf 'a\nB\nc\nd\ne\n' > src/f$i.txt; i=$((i+1)); 
 	for len(app.tabs) > 0 {
 		tab_close(app) // no file shown: the gutter does not want the changes either
 	}
+	toggle_tree(app) // nor the tree
 	hide_changes(app)
 	refreshes = c.refreshes
 	settle(&e, 2)

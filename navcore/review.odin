@@ -505,6 +505,7 @@ Path_Change :: struct {
 @(private)
 changes_index_paths :: proc(c: ^Changes) {
 	clear(&c.by_path)
+	clear(&c.by_folder)
 	r := c.result
 	if r == nil {
 		return
@@ -517,14 +518,65 @@ changes_index_paths :: proc(c: ^Changes) {
 		pc.sections += {f.section}
 		c.by_path[f.path] = pc
 	}
+	// Each folder above a changed path: the strongest kind below it. Keys are slices of
+	// the paths, in the result's arena.
+	for path, pc in c.by_path {
+		kind := change_kind(pc.status)
+		for i := len(path) - 1; i > 0; i -= 1 {
+			if path[i] != '/' {
+				continue
+			}
+			dir := path[:i]
+			if old, ok := c.by_folder[dir]; !ok || kind > old {
+				c.by_folder[dir] = kind
+			}
+		}
+	}
+}
+
+// What a change looks like in the tree, weakest first: a folder takes the strongest
+// kind below it.
+Change_Kind :: enum u8 {
+	None,
+	Added, // added, untracked
+	Modified, // modified, renamed, copied, deleted
+	Conflict,
+}
+
+change_kind :: proc(s: Change_Status) -> Change_Kind {
+	switch s {
+	case .Added, .Untracked:
+		return .Added
+	case .Modified, .Renamed, .Copied, .Deleted:
+		return .Modified
+	case .Conflict:
+		return .Conflict
+	}
+	return .None
+}
+
+// The strongest change below folder `path` in the last Git read; .None when nothing
+// changed there or no Git read is kept fresh (as change_status_of).
+change_kind_below :: proc(app: ^App, path: string) -> Change_Kind {
+	c := &app.changes
+	if c.result == nil || !changes_followed(app) {
+		return .None
+	}
+	return c.by_folder[path]
+}
+
+// Whether the last Git read is kept fresh: the sidebar is shown, ]c used it, or the
+// gutter or the tree wants it (gutter.odin).
+@(private)
+changes_followed :: proc(app: ^App) -> bool {
+	return app.changes.shown || app.review.follow || app.gutter.follow
 }
 
 // How `path` changed in the last Git read, for the tree: its status and where. ok =
-// false when it did not change, or when no Git read is kept fresh (the sidebar hidden
-// and no ]c used yet).
+// false when it did not change, or when no Git read is kept fresh (changes_followed).
 change_status_of :: proc(app: ^App, path: string) -> (status: Change_Status, sections: bit_set[Change_Section], ok: bool) {
 	c := &app.changes
-	if c.result == nil || !(c.shown || app.review.follow) {
+	if c.result == nil || !changes_followed(app) {
 		return
 	}
 	pc, found := c.by_path[path]

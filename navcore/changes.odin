@@ -154,6 +154,7 @@ Changes :: struct {
 	view_rows: int, // rows that fit in the sidebar, set by the UI
 	rows_rev:  int, // bumped when the rows are rebuilt (a click must hit the rows drawn)
 	by_path:   map[string]Path_Change, // the changed paths of `result` (keys in its arena)
+	by_folder: map[string]Change_Kind, // the folders above them: the strongest change below (keys in its arena)
 	toggled:   map[string]bool, // folders the user closed, files the user opened (owned keys)
 	ret:       Mode, // where the focus was before the sidebar got it
 	refreshes: int, // refreshes started (tests and diagnostics)
@@ -235,11 +236,18 @@ changes_poll :: proc(app: ^App) -> bool {
 	return changed
 }
 
-// Whether the Git changes must be kept fresh: the sidebar is shown, ]c used them, or a
-// file of the folder is shown (its gutter marks).
+// Whether the Git changes must be kept fresh: the sidebar is shown, ]c used them, a file
+// of the folder is shown (its gutter marks), or the folder tree is (its status colors).
 @(private)
 changes_wanted :: proc(app: ^App) -> bool {
-	return app.changes.shown || app.review.follow || app.gutter.follow && app.doc != nil && !app.doc.git_view
+	c := &app.changes
+	if c.shown || app.review.follow {
+		return true
+	}
+	if !app.gutter.follow {
+		return false
+	}
+	return app.doc != nil && !app.doc.git_view || app.tree_shown
 }
 
 @(private)
@@ -274,6 +282,7 @@ changes_stop :: proc(c: ^Changes) {
 	c.result = nil
 	delete(c.rows)
 	delete(c.by_path)
+	delete(c.by_folder)
 	for k in c.toggled {
 		delete(k)
 	}

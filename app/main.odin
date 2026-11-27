@@ -265,6 +265,14 @@ Tree:  j/k or arrows move, Enter opens a file or toggles a folder, l/h expand/co
        the next/previous match (wrapping), Enter opens a file, the other tree keys work
        as usual, and Esc puts the selection back where f was typed. Names match
        without ASCII case. Leaving the tree ends either one.
+       Git: a changed file has its status letter at the right (M modified, A added,
+       ? untracked, R renamed, ! conflict) and its name in a soft color: amber for
+       modified, renamed, or deleted, green for added or untracked, red for a conflict.
+       A folder with changes below it takes the strongest of them (conflict, then
+       modified, then added), and a closed one shows a dot in that color (an accent
+       dot when the open file is inside). Clean names keep the text color; being open
+       or selected does not color a name. The tree reads Git once when shown in a Git
+       folder, then follows file and index changes; a commit clears the colors.
 Mouse: click a folder to open or close it, a file or a tab to show it; the wheel or
        trackpad scrolls the pane under the pointer; drag the tree's right edge or the Git
        sidebar's left edge to resize it. In the code, click moves the cursor, drag selects (as v), double-click
@@ -407,8 +415,8 @@ Jumps: Ctrl-O back, Ctrl-I (or Tab in the code) forward again; a new jump after 
 Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        ]c [c next / previous Git hunk of the open file (wraps, centered, marked; staged
        and unstaged, untracked as one); in the tree, next / previous changed file,
-       selected with its status, and the tree shows status letters. Git is read in the
-       background with the sidebar hidden too, then kept fresh as files change.
+       selected with its status. Git is read in the background with the sidebar
+       hidden too, then kept fresh as files change.
        ]m [m function starts, ]M [M function ends, ]] [[ section starts, ][ [] section
        ends (top-level declarations; Markdown headings), from this file's gs symbols.
        Hunk, function, and section moves are jumps (Ctrl-O). ]b [b next / previous

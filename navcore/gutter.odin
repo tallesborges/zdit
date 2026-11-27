@@ -9,10 +9,10 @@ import "core:time"
 // a staged change (index vs HEAD) is marked dimmer, and when unstaged edits make its
 // place in the working tree only near (Change_Hunk.exact), only that line is marked.
 //
-// The marks come from the same Git read as the sidebar and ]c (changes.odin): opening
-// a file in a Git folder starts one read when none was made, and from then on it is
-// kept fresh as files and the index change while a file is shown, as for the sidebar.
-// Showing another file runs no git. A file changed on disk after the read began shows no marks until the
+// The marks come from the same Git read as the sidebar and ]c (changes.odin): showing a
+// file or the folder tree (its status colors) in a Git folder starts one read when none
+// was made, and from then on it is kept fresh as files and the index change while one
+// of them is shown, as for the sidebar. Showing another file runs no git. A file changed on disk after the read began shows no marks until the
 // next read (their lines may be off), and a commit's diff (a History document), a file
 // outside Git, and a clean file show none.
 
@@ -31,7 +31,7 @@ Gutter_Mark :: struct {
 }
 
 Change_Gutter :: struct {
-	follow: bool, // a file was opened in a Git folder: keep the changes fresh while one is shown
+	follow: bool, // a file or the tree was shown in a Git folder: keep the changes fresh while one is
 	doc:    ^Document, // the marks below are for this document and this read
 	result: ^Changes_Result,
 	marks:  [dynamic]Gutter_Mark,
@@ -52,7 +52,7 @@ gutter_tick :: proc(app: ^App) {
 		return
 	}
 	d := app.doc
-	if d == nil || d.git_view {
+	if (d == nil || d.git_view) && !app.tree_shown {
 		return
 	}
 	g.follow = true

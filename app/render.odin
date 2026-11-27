@@ -718,9 +718,20 @@ tree_gutter :: proc(gc: ^Glyph_Cache, l: Layout) -> Tree_Gutter {
 	return {x = bar - pad - cw, gap = cw / 2, text_end = bar - pad}
 }
 
+// Names of changed files and of folders with changes below them: subdued amber for
+// modified, green for added and untracked, red for a conflict. The status letter (files)
+// and the dot (closed folders) say it without color too.
+TREE_KIND_COLOR := [nav.Change_Kind]Color {
+	.None     = C_FG,
+	.Added    = {143, 184, 118, 255},
+	.Modified = {214, 184, 128, 255},
+	.Conflict = {226, 124, 132, 255},
+}
+
 // The folder sidebar. Row states, from weakest to strongest: hover (pointer), the
 // keyboard selection (filled when the tree has focus, outlined otherwise), and the
-// open document (accent bar; its name keeps the text color). Ignored paths are dimmed.
+// open document (accent bar). Names are colored by Git status only (TREE_KIND_COLOR),
+// never for being open or selected. Ignored paths are dimmed.
 build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	t := &app.tree
@@ -826,24 +837,43 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			push_rune(r, '▾' if expanded else '▸', x, y, C_FG if i == t.sel && focused else C_CHEVRON)
 		}
 		push_tree_icon(r, n, expanded, x + g.icon_x, y + (lh - g.icon_h) / 2, g.icon_w, g.icon_h)
+		// The name in its Git color (a changed file, or a folder with changes below it);
+		// clean names in the text color, ignored ones dimmed. On the focused selection
+		// the color is lifted to stay readable.
+		kind := nav.Change_Kind.None
+		status: nav.Change_Status
+		changed := false
+		if n.is_dir {
+			kind = nav.change_kind_below(app, n.path)
+		} else if status, _, changed = nav.change_status_of(app, n.path); changed {
+			kind = nav.change_kind(status)
+		}
 		color := C_IGNORED if n.ignored else C_FG
+		if kind != .None && !n.ignored {
+			color = TREE_KIND_COLOR[kind]
+			if i == t.sel && focused {
+				color = on_select(color)
+			}
+		}
 		name_x := x + g.name_x
 		// Names end before the scroll bar (when the tree has one), else before the edge.
 		name_w := (gutter.text_end if l.tbar[2] > 0 else inner - cw / 2) - name_x
 		// A changed file gets its Git status letter in the gutter (render_changes.odin);
 		// its name ends before it.
-		if !n.is_dir {
-			if status, _, changed := nav.change_status_of(app, n.path); changed && gutter.x >= name_x {
-				letter, lcolor := change_status_letter(status)
-				push_str(r, letter, gutter.x, y, lcolor)
+		if changed && gutter.x >= name_x {
+			letter, lcolor := change_status_letter(status)
+			push_str(r, letter, gutter.x, y, lcolor)
+			name_w = gutter.x - gutter.gap - name_x
+		}
+		// A closed folder that holds the open document gets an accent dot in the same
+		// gutter; else one with changes below it a smaller dot in their color.
+		if n.is_dir && !expanded && gutter.x >= name_x {
+			holds_doc := len(doc_path) > len(n.path) && strings.has_prefix(doc_path, n.path) && doc_path[len(n.path)] == '/'
+			if holds_doc || kind != .None {
+				d := max(4, cw / 3)
+				push_rect(r, gutter.x + (cw - d) / 2, y + (lh - d) / 2, d, d, C_ACCENT if holds_doc else TREE_KIND_COLOR[kind])
 				name_w = gutter.x - gutter.gap - name_x
 			}
-		}
-		// A closed folder that holds the open document gets a dot in the same gutter.
-		if n.is_dir && !expanded && len(doc_path) > len(n.path) && strings.has_prefix(doc_path, n.path) && doc_path[len(n.path)] == '/' && gutter.x >= name_x {
-			d := max(4, cw / 3)
-			push_rect(r, gutter.x + (cw - d) / 2, y + (lh - d) / 2, d, d, C_ACCENT)
-			name_w = gutter.x - gutter.gap - name_x
 		}
 		name_w = max(name_w, 0)
 		if gc.ui_font == nil {

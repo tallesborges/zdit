@@ -12,8 +12,9 @@ import MTL "vendor:darwin/Metal"
 import nav "../navcore"
 
 // The open document's row in the folder tree and in the Git changes sidebar: an accent
-// bar at the left edge, and the name in the normal text color (not the accent color).
-// An ignored open file keeps the ignored dim color. Rendered offscreen with Metal; no
+// bar at the left edge, and the name not in the accent color: in the tree, its Git
+// status color (a modified file: amber), as for any changed file; in the sidebar, the
+// text color. An ignored open file keeps the ignored dim color. Rendered offscreen with Metal; no
 // window. With ZDIT_ACTIVE_ROW_PREVIEW=<dir>, the frame is saved there as PNG.
 @(test)
 test_active_row_name_color :: proc(t: ^testing.T) {
@@ -89,10 +90,10 @@ printf 'x\n' > debug.log
 
 	Want :: struct {
 		path:    string,
-		name:    Color, // the name's text color
+		name:    Color, // the name's color in the tree
 		changes: bool, // also a row in the changes sidebar
 	}
-	for w in ([]Want{{"main.rs", C_FG, true}, {"debug.log", C_IGNORED, false}}) {
+	for w in ([]Want{{"main.rs", TREE_KIND_COLOR[.Modified], true}, {"debug.log", C_IGNORED, false}}) {
 		testing.expect(t, nav.open_path(app, w.path))
 		app.mode = .Normal
 		st.layout = layout(app, gc, st.px_w, st.px_h)

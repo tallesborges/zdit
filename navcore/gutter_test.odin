@@ -115,7 +115,11 @@ test_git_gutter :: proc(t: ^testing.T) {
 	}
 	app := &e.app
 	c := &app.changes
-	testing.expect(t, !c.shown)
+	toggle_tree(app) // the gutter alone (the tree wants the changes too)
+	testing.expect(t, !c.shown && !app.tree_shown)
+	for _ in 0 ..< 5 {
+		app_tick(app)
+	}
 	testing.expect_value(t, c.refreshes, 0) // no git before a file is shown
 
 	// Opened with the sidebar hidden and no ]c: every change is marked.
@@ -124,7 +128,7 @@ test_git_gutter :: proc(t: ^testing.T) {
 	testing.expect(t, wait(app, settled))
 	testing.expect(t, !c.shown && app.review.pending == .None)
 	_, _, tree_status := change_status_of(app, "main.txt")
-	testing.expect(t, !tree_status) // the tree's status letters still wait for ]c or the sidebar
+	testing.expect(t, tree_status) // the tree's status letters and colors use the same read
 	// The working tree: line 1 removed (above line 1), line 2 is "line 3 changed", "new
 	// a" / "new b" are lines 10-11, lines 20-21 went after line 20 ("line 19"), and the
 	// staged "staged new" is line 25: exact (no unstaged edit moves it).
