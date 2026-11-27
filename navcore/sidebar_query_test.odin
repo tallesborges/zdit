@@ -310,10 +310,12 @@ test_history_find_filter :: proc(t: ^testing.T) {
 	handle_event(app, 'l')
 	testing.expect(t, wait(app, settled))
 	testing.expect(t, select_subject(app, "filler 225"))
-	sel_hash := h.commits[h.rows[h.sel].commit].hash
+	// Copies: a full read of the list (after Only mine, or the filter's end) frees the
+	// commits' strings.
+	sel_hash := strings.clone(h.commits[h.rows[h.sel].commit].hash, context.temp_allocator)
 	scroll := h.scroll
-	short := h.commits[5].short
-	hash5 := h.commits[5].hash
+	short := strings.clone(h.commits[5].short, context.temp_allocator)
+	hash5 := strings.clone(h.commits[5].hash, context.temp_allocator)
 
 	back :: proc(t: ^testing.T, app: ^App, sel_hash: string, scroll: int, loc := #caller_location) {
 		h := &app.history
