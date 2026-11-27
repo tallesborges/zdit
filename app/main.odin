@@ -261,9 +261,11 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        The button at the left of the status bar shows or hides the tree (as Cmd-B);
        the >_ button next to it shows or hides the terminal (as Cmd-J; underlined
        while the terminal is open).
-       Scroll bars (code: both axes; tree) show when the content does not fit: drag
-       the thumb, or click the track to move one page. A sideways swipe, sideways
-       wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
+       Scroll bars (code: both axes; tree; the Git sidebar's Changes and History)
+       show when the content does not fit: drag the thumb, or click the track to move
+       one page. In the Git sidebar this moves the list only: the selection and the
+       keyboard stay, and History reads more only from its last row. A sideways
+       swipe, sideways wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
        In the Ctrl-P, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
        a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.

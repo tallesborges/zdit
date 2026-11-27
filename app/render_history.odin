@@ -65,10 +65,10 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 	gc := &r.gc
 	h := &app.history
 	cw, lh := gc.cell_w, gc.line_h
-	px, pw, ph := l.pane[0], l.pane[2], l.pane[3]
+	px, pw := l.pane[0], l.pane[2]
 	bw := pane_edge(gc)
 	inner_x := px + bw
-	right := px + pw - cw / 2
+	right := pane_text_right(gc, l)
 	g := tree_geom(gc)
 	title_x := inner_x + g.pad
 	focused := app.mode == .Changes
@@ -215,13 +215,7 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 			push_ui_clipped(r, text, text_x, y, C_FG if selected else C_ACCENT, max(right - text_x, cw))
 		}
 	}
-	if total := len(h.rows); total > h.view_rows && h.view_rows > 0 {
-		track := ph - lh
-		tlen := max(track * h.view_rows / total, lh / 2)
-		start := (track - tlen) * h.scroll / max(total - h.view_rows, 1)
-		w := max(2, cw * 3 / 8)
-		push_rect(r, px + pw - w - bw, lh + start, w, tlen, C_BAR_THUMB)
-	}
+	build_pane_bar(r, app, l)
 }
 
 // Cells kept for the author on a commit's info row before its size is left out.

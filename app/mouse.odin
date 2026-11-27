@@ -285,19 +285,7 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		st.dirty = true
 	}
 	if kind, b := bar_at(st, x, y); kind != .None {
-		// On the thumb: drag it. On the track: one page toward the pointer.
-		start, length := bar_thumb(b)
-		off := bar_offset(b, x, y)
-		if off >= start && off < start + length {
-			mouse.grab = off - start
-		} else {
-			page := max(b.visible - 1, 1)
-			bar_scroll_to(app, kind, b.pos + (page if off >= start + length else -page))
-			mouse.grab = -1 // track click: no drag
-		}
-		mouse.drag = .Bar
-		mouse.drag_bar = kind
-		st.dirty = true
+		bar_press(st, kind, b, x, y)
 		return
 	}
 	switch {
@@ -537,10 +525,33 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	}
 }
 
-// The scroll bar under a point (code bars first, then the tree's).
+// A press on a scroll bar. On the thumb: drag it. On the track: one page toward the
+// pointer (no drag).
+@(private) // package: app tests drive it without a window
+bar_press :: proc(st: ^State, kind: Bar_Kind, b: Bar, x, y: int) {
+	start, length := bar_thumb(b)
+	off := bar_offset(b, x, y)
+	if off >= start && off < start + length {
+		mouse.grab = off - start
+	} else {
+		page := max(b.visible - 1, 1)
+		bar_scroll_to(&st.app, kind, b.pos + (page if off >= start + length else -page))
+		mouse.grab = -1 // track click: no drag
+	}
+	mouse.drag = .Bar
+	mouse.drag_bar = kind
+	st.dirty = true
+}
+
+// The scroll bar under a point (code bars first, then the tree's, then the Git
+// sidebar's).
 @(private = "file")
 bar_at :: proc(st: ^State, x, y: int) -> (Bar_Kind, Bar) {
-	for kind in ([]Bar_Kind{.Code_V, .Code_H, .Tree_V}) {
+	over_pane := in_changes_pane(st.layout, x, y) // a narrow window: the sidebar covers the code
+	for kind in ([]Bar_Kind{.Code_V, .Code_H, .Tree_V, .Pane_V}) {
+		if over_pane && (kind == .Code_V || kind == .Code_H) {
+			continue
+		}
 		if b := bar_of(st, kind); bar_hit(b, x, y) {
 			return kind, b
 		}
@@ -557,6 +568,8 @@ bar_of :: proc(st: ^State, kind: Bar_Kind) -> Bar {
 		return code_hbar(&st.app, st.layout)
 	case .Tree_V:
 		return tree_vbar(&st.app, st.layout)
+	case .Pane_V:
+		return pane_vbar(&st.app, st.layout)
 	case .None:
 	}
 	return {}

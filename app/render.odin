@@ -239,6 +239,7 @@ Layout :: struct {
 	vbar:      [4]int, // scroll bar tracks (scrollbar.odin); width 0 when hidden
 	hbar:      [4]int,
 	tbar:      [4]int, // the tree's
+	sbar:      [4]int, // the Git sidebar's (either tab)
 	code_r:    int, // right edge of the code area (the Git changes sidebar is right of it)
 	pane:      [4]int, // the Git changes sidebar: x, y, w, h; w == 0 when hidden
 	strip:     [4]int, // over the open result list: its Preview bar (render_preview.odin)
@@ -277,6 +278,7 @@ layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
 	prows := clamp(int(f64(h) * 0.7) / gc.line_h - 2, 1, 20)
 	l.panel = {(w - pw) / 2, gc.line_h * 2, pw, (prows + 2) * gc.line_h}
 	code_rows := layout_bars(app, gc, &l, cols)
+	layout_pane_bar(app, gc, &l)
 	layout_preview(app, gc, &l, &code_rows, &prows)
 	nav.set_viewport(app, code_rows, cols, prows)
 	return l

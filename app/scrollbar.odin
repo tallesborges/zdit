@@ -2,7 +2,8 @@ package main
 
 import nav "../navcore"
 
-// Scroll bars: vertical and horizontal for the code, vertical for the tree. Each is
+// Scroll bars: vertical and horizontal for the code, vertical for the tree and for the
+// Git sidebar (its shown tab: Changes or History). Each is
 // shown only when its content does not fit. The track rects are set by layout (device
 // pixels); the thumb is computed from the live scroll position, so a bar is right even
 // before the next layout. Bars are drawn over the content, on an opaque track.
@@ -12,6 +13,7 @@ Bar_Kind :: enum u8 {
 	Code_V,
 	Code_H,
 	Tree_V,
+	Pane_V, // the Git sidebar
 }
 
 Bar :: struct {
@@ -94,6 +96,37 @@ tree_vbar :: proc(app: ^nav.App, l: Layout) -> Bar {
 	return {track = l.tbar, vertical = true, total = len(app.tree.rows), visible = app.tree_rows, pos = app.tree.scroll}
 }
 
+// The Git sidebar's bar: its shown tab's rows. Hidden (w 0) when they fit now, also
+// before the next layout.
+pane_vbar :: proc(app: ^nav.App, l: Layout) -> Bar {
+	rows, view := pane_count(app)
+	if !app.changes.shown || rows <= view {
+		return {}
+	}
+	_, scroll := pane_list(app)
+	return {track = l.sbar, vertical = true, total = rows, visible = view, pos = scroll}
+}
+
+// The track of the Git sidebar's bar: at its right edge, beside the rows (not over the
+// title or the find / filter row). Called by layout after the sidebar's rows are set.
+layout_pane_bar :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout) {
+	rows, view := pane_count(app)
+	if l.pane[2] == 0 || rows <= view {
+		return
+	}
+	bs := bar_size(gc)
+	right := l.pane[0] + l.pane[2]
+	l.sbar = {right - bs, gc.line_h, bs, view * gc.line_h}
+}
+
+// Where right-aligned text of the sidebar rows ends: clear of its scroll bar.
+pane_text_right :: proc(gc: ^Glyph_Cache, l: Layout) -> int {
+	if l.sbar[2] > 0 {
+		return l.sbar[0] - gc.cell_w / 4
+	}
+	return l.pane[0] + l.pane[2] - gc.cell_w / 2
+}
+
 // Sets the scroll position of a bar's content.
 bar_scroll_to :: proc(app: ^nav.App, kind: Bar_Kind, pos: int) {
 	switch kind {
@@ -104,6 +137,14 @@ bar_scroll_to :: proc(app: ^nav.App, kind: Bar_Kind, pos: int) {
 		nav.scroll_columns(app, pos - app.view.left)
 	case .Tree_V:
 		nav.tree_scroll(app, pos - app.tree.scroll)
+	case .Pane_V:
+		// The selection, the keyboard, and the rows stay; the next page of History is
+		// read only from its last row, as before.
+		if app.changes.tab == .History {
+			nav.history_scroll(app, pos - app.history.scroll)
+		} else {
+			nav.changes_scroll(app, pos - app.changes.scroll)
+		}
 	}
 }
 
@@ -172,12 +213,29 @@ build_tree_bar :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if l.tbar[2] == 0 {
 		return
 	}
-	// No track in the tree: a thin thumb that widens under the pointer.
-	b := tree_vbar(app, l)
+	push_thin_bar(r, tree_vbar(app, l), .Tree_V, false)
+}
+
+// The Git sidebar's bar, as the tree's; under the pointer its track shows too.
+build_pane_bar :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	b := pane_vbar(app, l)
+	if b.track[2] == 0 {
+		return
+	}
+	push_thin_bar(r, b, .Pane_V, true)
+}
+
+// No track: a thin thumb at the right of the track that widens under the pointer
+// (`track`: then the track shows too).
+@(private = "file")
+push_thin_bar :: proc(r: ^Renderer, b: Bar, kind: Bar_Kind, track: bool) {
 	start, length := bar_thumb(b)
 	t := b.track
-	active := mouse.drag_bar == .Tree_V || mouse.on_bar == .Tree_V
+	active := mouse.drag_bar == kind || mouse.on_bar == kind
+	if active && track {
+		push_rect(r, t[0], t[1], t[2], t[3], C_BAR_TRACK)
+	}
 	w := t[2] if active else t[2] / 2
-	color := C_BAR_DRAG if mouse.drag_bar == .Tree_V else (C_BAR_HOVER if active else C_BAR_THUMB)
+	color := C_BAR_DRAG if mouse.drag_bar == kind else (C_BAR_HOVER if active else C_BAR_THUMB)
 	push_rect(r, t[0] + t[2] - w, t[1] + start, w, length, color)
 }

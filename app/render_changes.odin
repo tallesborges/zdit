@@ -227,6 +227,14 @@ changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 	if !pane_takes_input(app) {
 		return false
 	}
+	if b := pane_vbar(app, l); bar_hit(b, x, y) {
+		// The scroll bar: the list moves; the selection and the keyboard stay.
+		if app.mode == .Search {
+			nav.close_panel(app)
+		}
+		bar_press(st, .Pane_V, b, x, y)
+		return true
+	}
 	if in_changes_pane(l, x, y) {
 		if app.mode == .Search {
 			nav.close_panel(app)
@@ -292,7 +300,7 @@ changes_pane_hover :: proc(st: ^State, x, y: int, inside: bool) {
 	title := 0
 	button := false
 	if inside {
-		if pane_takes_input(app) {
+		if pane_takes_input(app) && !bar_hit(pane_vbar(app, l), x, y) {
 			row = changes_row_at(app, gc, l, x, y)
 			title = pane_title_at(app, gc, l, x, y)
 		}
@@ -321,7 +329,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	push_rect(r, px, 0, pw, ph, C_PANEL)
 	push_rect(r, px, 0, bw, ph, C_SELECT if mouse.on_pane_divider || mouse.drag == .Pane_Divider else C_BORDER)
 	inner_x := px + bw
-	right := px + pw - cw / 2 // where right-aligned text ends
+	right := pane_text_right(gc, l) // where right-aligned text ends
 	focused := app.mode == .Changes
 	g := tree_geom(gc)
 
@@ -450,14 +458,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			build_pane_row_text(r, text, counts, x + (max(nn, 4) + 1) * cw, right, y, color, selected)
 		}
 	}
-	// A thin thumb when the rows do not fit (the wheel scrolls them).
-	if total := len(c.rows); total > c.view_rows && c.view_rows > 0 {
-		track := ph - lh
-		tlen := max(track * c.view_rows / total, lh / 2)
-		start := (track - tlen) * c.scroll / max(total - c.view_rows, 1)
-		w := max(2, cw * 3 / 8)
-		push_rect(r, px + pw - w - bw, lh + start, w, tlen, C_BAR_THUMB)
-	}
+	build_pane_bar(r, app, l)
 }
 
 @(private)
