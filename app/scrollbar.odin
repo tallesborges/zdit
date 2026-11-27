@@ -32,6 +32,12 @@ bar_size :: proc(gc: ^Glyph_Cache) -> int {
 	return max(gc.cell_w * 3 / 4, int(7 * gc.scale))
 }
 
+// The left edge of the tree's scroll bar at its widest (under the pointer): it ends
+// where the divider's grab area starts.
+tree_bar_x :: proc(gc: ^Glyph_Cache, side_w: int) -> int {
+	return side_w - divider_slop(gc) - gc.cell_w * 3 / 4
+}
+
 divider_slop :: proc(gc: ^Glyph_Cache) -> int {
 	return max(int(4 * gc.scale), gc.cell_w / 3)
 }
@@ -107,8 +113,8 @@ layout_bars :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, cols: int) -> (
 	bs := bar_size(gc)
 	rows = (l.text_h - l.text_y) / gc.line_h
 	if app.has_files && app.tree_shown && l.side_w > 0 && len(app.tree.rows) > app.tree_rows {
-		w := gc.cell_w * 3 / 4
-		l.tbar = {l.side_w - divider_slop(gc) - w, gc.line_h, w, l.text_h - gc.line_h}
+		x := tree_bar_x(gc, l.side_w)
+		l.tbar = {x, gc.line_h, l.side_w - divider_slop(gc) - x, l.text_h - gc.line_h}
 	}
 	d := app.doc
 	if d == nil || d.binary {

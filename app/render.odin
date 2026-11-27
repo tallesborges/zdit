@@ -623,6 +623,22 @@ push_tree_icon :: proc(r: ^Renderer, n: ^nav.Tree_Node, open: bool, x, y, w, h: 
 	push_icon(r, material_node_icon(n, open), x + (w - px) / 2, y + (h - px) / 2, px, 150 if n.ignored else 255)
 }
 
+// The tree's right gutter: one cell for a Git status letter (or the open-file dot), left
+// of the scroll bar at its widest and the divider's grab area, so the thumb (thin or
+// widened under the pointer) never covers it. Its place does not depend on whether the
+// tree has a scroll bar, so letters stay in one column. `text_end`: where names end on
+// rows without a letter while the tree has a scroll bar; `gap` the space before the letter.
+Tree_Gutter :: struct {
+	x, gap, text_end: int,
+}
+
+tree_gutter :: proc(gc: ^Glyph_Cache, l: Layout) -> Tree_Gutter {
+	cw := gc.cell_w
+	bar := tree_bar_x(gc, l.side_w)
+	pad := max(cw / 4, int(2 * gc.scale))
+	return {x = bar - pad - cw, gap = cw / 2, text_end = bar - pad}
+}
+
 // The folder sidebar. Row states, from weakest to strongest: hover (pointer), the
 // keyboard selection (filled when the tree has focus, outlined otherwise), and the
 // open document (accent bar; its name keeps the text color). Ignored paths are dimmed.
@@ -696,6 +712,7 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	focused := app.mode == .Tree
 	doc_path := app.doc.path if app.doc != nil else ""
 	end := min(t.scroll + app.tree_rows, len(t.rows))
+	gutter := tree_gutter(gc, l)
 	if len(t.rows) == 0 && nav.tree_filtering(t) {
 		push_ui_clipped(r, "no name contains it; Esc: whole tree", g.pad, lh, C_DIM, max(inner - g.pad, cw))
 	}
@@ -731,21 +748,25 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		push_tree_icon(r, n, expanded, x + g.icon_x, y + (lh - g.icon_h) / 2, g.icon_w, g.icon_h)
 		color := C_IGNORED if n.ignored else C_FG
-		name_w := inner - x - g.name_x - cw / 2
-		// A changed file gets its Git status letter at the right (render_changes.odin).
+		name_x := x + g.name_x
+		// Names end before the scroll bar (when the tree has one), else before the edge.
+		name_w := (gutter.text_end if l.tbar[2] > 0 else inner - cw / 2) - name_x
+		// A changed file gets its Git status letter in the gutter (render_changes.odin);
+		// its name ends before it.
 		if !n.is_dir {
-			if status, _, changed := nav.change_status_of(app, n.path); changed {
+			if status, _, changed := nav.change_status_of(app, n.path); changed && gutter.x >= name_x {
 				letter, lcolor := change_status_letter(status)
-				push_str(r, letter, inner - cw / 2 - cw, y, lcolor)
-				name_w -= 2 * cw
+				push_str(r, letter, gutter.x, y, lcolor)
+				name_w = gutter.x - gutter.gap - name_x
 			}
 		}
-		// A closed folder that holds the open document gets a dot at the right.
-		if n.is_dir && !expanded && len(doc_path) > len(n.path) && strings.has_prefix(doc_path, n.path) && doc_path[len(n.path)] == '/' {
+		// A closed folder that holds the open document gets a dot in the same gutter.
+		if n.is_dir && !expanded && len(doc_path) > len(n.path) && strings.has_prefix(doc_path, n.path) && doc_path[len(n.path)] == '/' && gutter.x >= name_x {
 			d := max(4, cw / 3)
-			push_rect(r, inner - cw / 2 - d, y + (lh - d) / 2, d, d, C_ACCENT)
-			name_w -= cw
+			push_rect(r, gutter.x + (cw - d) / 2, y + (lh - d) / 2, d, d, C_ACCENT)
+			name_w = gutter.x - gutter.gap - name_x
 		}
+		name_w = max(name_w, 0)
 		if gc.ui_font == nil {
 			name_w = name_w / cw * cw // whole cells
 		}
@@ -757,7 +778,7 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				push_rect(r, x + g.name_x + x0, y + max(2, lh / 10), x1 - x0, lh - 2 * max(2, lh / 10), C_MATCH)
 			}
 		}
-		push_ui_clipped(r, n.name, x + g.name_x, y, color, name_w)
+		push_ui_clipped(r, n.name, name_x, y, color, name_w)
 	}
 	build_tree_bar(r, app, l)
 }
