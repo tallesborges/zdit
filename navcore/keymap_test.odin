@@ -122,6 +122,9 @@ git init -q .
 git config user.email test@example.com
 git config user.name test
 git config commit.gpgsign false
+git commit -q --allow-empty -m 'alpha one'
+git commit -q --allow-empty -m 'alpha two'
+git commit -q --allow-empty -m 'alpha three'
 git add -A && git commit -q -m base
 printf '// changed\n' >> src/main.rs
 printf 'new\n' > docs/new.md
@@ -218,6 +221,13 @@ Probe_State :: struct {
 	tq_kind:       Tree_Query_Kind,
 	tq_typing:     bool,
 	tq_text:       string,
+	cq_kind:       Tree_Query_Kind,
+	cq_typing:     bool,
+	cq_text:       string,
+	hq_kind:       Tree_Query_Kind,
+	hq_typing:     bool,
+	hq_text:       string,
+	hist_filtered: bool,
 }
 
 @(private = "file")
@@ -271,6 +281,13 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		tq_kind = app.tree.q.kind,
 		tq_typing = app.tree.q.typing,
 		tq_text = strings.clone(string(app.tree.q.text[:]), a),
+		cq_kind = app.changes.q.kind,
+		cq_typing = app.changes.q.typing,
+		cq_text = strings.clone(string(app.changes.q.text[:]), a),
+		hq_kind = app.history.q.kind,
+		hq_typing = app.history.q.typing,
+		hq_text = strings.clone(string(app.history.q.text[:]), a),
+		hist_filtered = app.history.saved.on,
 	}
 }
 
@@ -279,6 +296,8 @@ probe_state :: proc(app: ^App) -> Probe_State {
 close_all :: proc(app: ^App) {
 	keys_close(app)
 	projects_close(app)
+	side_query_cancel(app, .Changes, true)
+	side_query_cancel(app, .History, true)
 	tree_query_end(&app.tree)
 	for _ in 0 ..< 4 {
 		if app.mode == .Normal || app.mode == .Tree {
@@ -375,6 +394,9 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			}
 		}
 	case .Changes:
+		keys_close(app)
+		side_query_cancel(app, .Changes, true)
+		side_query_cancel(app, .History, true)
 		if app.mode != .Changes || app.changes.tab != .Changes {
 			close_all(app)
 			if app.doc == nil {
@@ -395,6 +417,9 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		}
 		changes_set_selected_open(app, false)
 	case .History:
+		keys_close(app)
+		side_query_cancel(app, .Changes, true)
+		side_query_cancel(app, .History, true)
 		h := &app.history
 		delete(h.want) // a diff asked for by the last key opens no more
 		h.want = ""
@@ -422,6 +447,91 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		for row, i in h.rows {
 			if row.kind == .File && row.file == 1 {
 				h.sel = i // a file in the middle: docs/notes.md
+			}
+		}
+		history_move(app, 0)
+		h.scroll = 0
+	case .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input:
+		// Find "d": docs and new.md, away from main.rs where it starts. Filter "s":
+		// every file (both sections), main.rs selected inside src.
+		if !prep(t, app, .Changes) {
+			return false
+		}
+		c := &app.changes
+		find := ctx == .Changes_Find || ctx == .Changes_Find_Input
+		side_query_start(app, .Find if find else .Filter)
+		set_text(&c.q.text, "d" if find else "s")
+		side_query_changed(app)
+		if !find {
+			for row, i in c.rows {
+				if row.kind == .File && row.path == "src/main.rs" {
+					c.sel = i
+				}
+			}
+		}
+		if ctx == .Changes_Find || ctx == .Changes_Filter {
+			side_query_enter(app)
+		}
+	case .History_Find, .History_Find_Input:
+		// Find "alpha": the three alpha commits, below the file row where it starts.
+		if !prep(t, app, .History) {
+			return false
+		}
+		// alpha three, the first match, is open: h closes it.
+		h := &app.history
+		if !h.open[h.commits[1].hash] {
+			h.open[strings.clone(h.commits[1].hash)] = true
+			history_rebuild(app)
+		}
+		if !tick_until(app, proc(app: ^App) -> bool {return app.history.commits[1].hash in app.history.files}) {
+			return false
+		}
+		history_rebuild(app)
+		side_query_start(app, .Find)
+		set_text(&app.history.q.text, "alpha")
+		side_query_changed(app)
+		if ctx == .History_Find {
+			side_query_enter(app)
+		}
+	case .History_Filter, .History_Filter_Input:
+		// Filter "alpha": three commits from git log; the middle one selected and open.
+		h := &app.history
+		reuse := h.saved.on && string(h.q.text[:]) == "alpha" && len(h.commits) == 3 && !history_searching(app) && app.mode == .Changes && h.q.kind == .Filter
+		if !reuse {
+			if !prep(t, app, .History) {
+				return false
+			}
+			side_query_start(app, .Filter)
+			set_text(&h.q.text, "alpha")
+			side_query_changed(app)
+			if !tick_until(app, proc(app: ^App) -> bool {return !history_searching(app) && len(app.history.commits) == 3}) {
+				return false
+			}
+		}
+		prefix_clear(app)
+		h.q.typing = ctx == .History_Filter_Input
+		mid := h.commits[1].hash
+		others := make([dynamic]string, context.temp_allocator)
+		for k in h.open {
+			if k != mid {
+				append(&others, k)
+			}
+		}
+		for k in others {
+			delete_key(&h.open, k)
+			delete(k)
+		}
+		if !h.open[mid] {
+			h.open[strings.clone(mid)] = true
+		}
+		history_build_rows(app, {})
+		if !tick_until(app, proc(app: ^App) -> bool {return app.history.commits[1].hash in app.history.files}) {
+			return false
+		}
+		history_build_rows(app, {})
+		for row, i in h.rows {
+			if row.kind == .Commit && row.commit == 1 {
+				h.sel = i
 			}
 		}
 		history_move(app, 0)
@@ -646,7 +756,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .History, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects}
+	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {

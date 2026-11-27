@@ -25,7 +25,15 @@ Key_Context :: enum u8 {
 	Tree_Filter, // the tree filtered by /, after the typing
 	Tree_Filter_Input, // /: typing the name to keep
 	Changes,
+	Changes_Find, // the Changes tab after f and the typing: n / N (sidebar_query.odin)
+	Changes_Find_Input, // f in Changes: typing the text to find
+	Changes_Filter, // the Changes tab filtered by /, after the typing
+	Changes_Filter_Input, // / in Changes: typing the path to keep
 	History, // the History tab of the Git sidebar
+	History_Find,
+	History_Find_Input,
+	History_Filter,
+	History_Filter_Input,
 	Files, // Ctrl-P, Space f
 	Search, // the / input
 	Line_Jump, // the : input
@@ -50,7 +58,15 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Tree_Filter     = "tree filter",
 	.Tree_Filter_Input = "tree filter: typing",
 	.Changes         = "Git changes",
+	.Changes_Find    = "changes find",
+	.Changes_Find_Input = "changes find: typing",
+	.Changes_Filter  = "changes filter",
+	.Changes_Filter_Input = "changes filter: typing",
 	.History         = "Git history",
+	.History_Find    = "history find",
+	.History_Find_Input = "history find: typing",
+	.History_Filter  = "history filter",
+	.History_Filter_Input = "history filter: typing",
 	.Files           = "find files",
 	.Search          = "/ search",
 	.Line_Jump       = ": go to line",
@@ -74,10 +90,23 @@ CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
 // Views without text entry, where Space is a prefix: Space e, Space s, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
-SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .History, .Locations, .Project_Uses}
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .Locations, .Project_Uses}
+// Each tab of the Git sidebar, also while a find goes on (n / N).
+@(private)
+CHANGES_TAB :: Key_Contexts{.Changes, .Changes_Find}
+@(private)
+HISTORY_TAB :: Key_Contexts{.History, .History_Find}
 // The Git sidebar, either tab.
 @(private)
-SIDEBAR :: Key_Contexts{.Changes, .History}
+SIDEBAR :: CHANGES_TAB + HISTORY_TAB
+// Either tab filtered by /, after the typing.
+@(private)
+SIDEBAR_FILTER :: Key_Contexts{.Changes_Filter, .History_Filter}
+// Typing the text of a find or a filter in the sidebar.
+@(private)
+SIDEBAR_FIND_INPUT :: Key_Contexts{.Changes_Find_Input, .History_Find_Input}
+@(private)
+SIDEBAR_FILTER_INPUT :: Key_Contexts{.Changes_Filter_Input, .History_Filter_Input}
 // The folder tree, also while a find goes on (n / N).
 @(private)
 TREE :: Key_Contexts{.Tree, .Tree_Find}
@@ -296,7 +325,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Down", "Ctrl-N"}, does = "next name found", ctx = {.Tree_Find_Input}, group = .Search},
 	{keys = {"Up", "Ctrl-P"}, does = "previous name found", ctx = {.Tree_Find_Input}, group = .Search},
 	{keys = {"Enter"}, does = "end the typing: then n / N go on", ctx = {.Tree_Find_Input}, group = .Search},
-	{keys = {"Backspace"}, does = "delete the last letter (empty: stop)", ctx = {.Tree_Find_Input, .Tree_Filter_Input}, group = .Search},
+	{keys = {"Backspace"}, does = "delete the last letter (empty: stop)", ctx = {.Tree_Find_Input, .Tree_Filter_Input} + SIDEBAR_FIND_INPUT + SIDEBAR_FILTER_INPUT, group = .Search},
 	{keys = {"Esc"}, does = "stop: the selection goes back", ctx = {.Tree_Find_Input}, group = .Search},
 	// The tree after f and Enter: tree keys, and these.
 	{keys = {"n"}, does = "next name found (wraps)", ctx = {.Tree_Find}, also = "find again", group = .Search},
@@ -313,25 +342,51 @@ BINDINGS := [?]Binding {
 	{keys = {"h", "Left"}, does = "go to the folder above", ctx = {.Tree_Filter}, also = "parent", group = .Files},
 	{keys = {"/"}, does = "edit the filter text", ctx = {.Tree_Filter}, group = .Search},
 	// The Git changes sidebar.
-	{keys = {"j", "Down"}, does = "next row", ctx = SIDEBAR, group = .Move},
-	{keys = {"k", "Up"}, does = "previous row", ctx = SIDEBAR, group = .Move},
-	{keys = {"G"}, does = "last row", ctx = SIDEBAR, group = .Move},
-	{keys = {"g g"}, does = "first row", ctx = SIDEBAR, act = .List_Top, group = .Move},
-	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = {.Changes}, also = "expand", group = .Git},
-	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = {.Changes}, also = "collapse", group = .Git},
-	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = {.Changes}, also = "open hunk", group = .Git},
+	{keys = {"j", "Down"}, does = "next row", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
+	{keys = {"k", "Up"}, does = "previous row", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
+	{keys = {"G"}, does = "last row", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
+	{keys = {"g g"}, does = "first row", ctx = SIDEBAR + SIDEBAR_FILTER, act = .List_Top, group = .Move},
+	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = CHANGES_TAB, also = "expand", group = .Git},
+	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = CHANGES_TAB, also = "collapse", group = .Git},
+	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = CHANGES_TAB, also = "open hunk", group = .Git},
 	{keys = {"r"}, does = "read Git again", ctx = SIDEBAR, also = "refresh reload", group = .Git},
 	{keys = {"q"}, does = "hide the sidebar", ctx = SIDEBAR, also = "close", group = .Git},
-	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = SIDEBAR, group = .Git},
-	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = SIDEBAR, group = .Move},
-	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = SIDEBAR, group = .Move},
-	{keys = {"Tab"}, does = "the History tab", ctx = {.Changes}, also = "commits log switch", group = .Git},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History}, group = .Git},
+	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
+	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
+	{keys = {"Tab"}, does = "the History tab", ctx = CHANGES_TAB, also = "commits log switch", group = .Git},
+	{keys = {"/"}, does = "filter: only changed files whose path has the text", ctx = CHANGES_TAB, also = "search narrow changes filter", group = .Search},
+	{keys = {"f"}, does = "find: select a shown folder or file that has the text", ctx = CHANGES_TAB, also = "search jump changes find", group = .Search},
 	// The History tab of the Git sidebar.
-	{keys = {"Tab"}, does = "the Changes tab", ctx = {.History}, also = "switch", group = .Git},
-	{keys = {"l", "Right"}, does = "show the commit's files, or the file's diff", ctx = {.History}, also = "expand open", group = .Git},
-	{keys = {"h", "Left"}, does = "hide the commit's files, or go to the commit", ctx = {.History}, also = "collapse", group = .Git},
-	{keys = {"o", "Enter"}, does = "show or hide the files; on a file, its diff", ctx = {.History}, also = "open commit diff load more", group = .Git},
-	{keys = {"m"}, does = "only my commits (again: all authors)", ctx = {.History}, also = "mine author filter user.email", group = .Git},
+	{keys = {"Tab"}, does = "the Changes tab", ctx = HISTORY_TAB, also = "switch", group = .Git},
+	{keys = {"l", "Right"}, does = "show the commit's files, or the file's diff", ctx = HISTORY_TAB + {.History_Filter}, also = "expand open", group = .Git},
+	{keys = {"h", "Left"}, does = "hide the commit's files, or go to the commit", ctx = HISTORY_TAB + {.History_Filter}, also = "collapse", group = .Git},
+	{keys = {"o", "Enter"}, does = "show or hide the files; on a file, its diff", ctx = HISTORY_TAB + {.History_Filter}, also = "open commit diff load more", group = .Git},
+	{keys = {"m"}, does = "only my commits (again: all authors)", ctx = HISTORY_TAB + {.History_Filter}, also = "mine author filter user.email", group = .Git},
+	{keys = {"/"}, does = "filter: commits whose subject, author, or hash has the text (all history)", ctx = HISTORY_TAB, also = "search narrow history log grep filter", group = .Search},
+	{keys = {"f"}, does = "find: select a loaded commit or file that has the text", ctx = HISTORY_TAB, also = "search jump history find", group = .Search},
+	// The sidebar: f, then typing.
+	{label = "type", does = "the text to find (every letter, n and Space too)", ctx = SIDEBAR_FIND_INPUT, text = .Letters_And_Space, group = .Search},
+	{keys = {"Down", "Ctrl-N"}, does = "next match", ctx = SIDEBAR_FIND_INPUT, group = .Search},
+	{keys = {"Up", "Ctrl-P"}, does = "previous match", ctx = SIDEBAR_FIND_INPUT, group = .Search},
+	{keys = {"Enter"}, does = "end the typing: then n / N go on", ctx = SIDEBAR_FIND_INPUT, group = .Search},
+	{keys = {"Esc"}, does = "stop: the selection goes back", ctx = SIDEBAR_FIND_INPUT, group = .Search},
+	// The sidebar after f and Enter: the tab's keys, and these.
+	{keys = {"n"}, does = "next match (wraps)", ctx = {.Changes_Find, .History_Find}, also = "find again", group = .Search},
+	{keys = {"N"}, does = "previous match (wraps)", ctx = {.Changes_Find, .History_Find}, also = "find again", group = .Search},
+	{keys = {"Esc"}, does = "stop finding: the selection goes back", ctx = {.Changes_Find, .History_Find}, group = .Search},
+	// The sidebar: /, then typing.
+	{label = "type", does = "the path to keep (every letter, Space too)", ctx = {.Changes_Filter_Input}, text = .Letters_And_Space, group = .Search},
+	{label = "type", does = "a subject, author, or hash to keep (every letter, Space too)", ctx = {.History_Filter_Input}, text = .Letters_And_Space, group = .Search},
+	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = SIDEBAR_FILTER_INPUT, group = .Move},
+	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = SIDEBAR_FILTER_INPUT, group = .Move},
+	{keys = {"Enter"}, does = "end the typing: then j / k move", ctx = SIDEBAR_FILTER_INPUT, group = .Search},
+	{keys = {"Esc"}, does = "stop filtering: the list as it was", ctx = SIDEBAR_FILTER_INPUT + SIDEBAR_FILTER, group = .Search},
+	// The sidebar after / and Enter.
+	{keys = {"l", "Right", "o", "Enter"}, does = "show the row in all changes and open it", ctx = {.Changes_Filter}, also = "open", group = .Git},
+	{keys = {"h", "Left"}, does = "go to the folder above", ctx = {.Changes_Filter}, also = "parent", group = .Git},
+	{keys = {"r"}, does = "search the history again", ctx = {.History_Filter}, also = "refresh", group = .Search},
+	{keys = {"/"}, does = "edit the filter text", ctx = SIDEBAR_FILTER, group = .Search},
 	// The gd / gr and gR lists.
 	{keys = {"j", "Down", "Ctrl-N"}, does = "next row", ctx = CMD_LISTS, group = .Move},
 	{keys = {"k", "Up", "Ctrl-P"}, does = "previous row", ctx = CMD_LISTS, group = .Move},
@@ -500,7 +555,22 @@ key_context :: proc(app: ^App) -> Key_Context {
 		}
 		return .Tree
 	case .Changes:
-		return .History if app.changes.tab == .History else .Changes
+		hist := app.changes.tab == .History
+		q := &app.history.q if hist else &app.changes.q
+		switch q.kind {
+		case .Filter:
+			if hist {
+				return .History_Filter_Input if q.typing else .History_Filter
+			}
+			return .Changes_Filter_Input if q.typing else .Changes_Filter
+		case .Find:
+			if hist {
+				return .History_Find_Input if q.typing else .History_Find
+			}
+			return .Changes_Find_Input if q.typing else .Changes_Find
+		case .None:
+		}
+		return .History if hist else .Changes
 	case .Picker:
 		return .Files
 	case .Grep:

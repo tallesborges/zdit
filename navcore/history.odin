@@ -88,6 +88,7 @@ History_Job_Kind :: enum u8 {
 	Log,
 	Files,
 	Diff,
+	Filter, // a filter's search (sidebar_query.odin)
 }
 
 @(private)
@@ -114,6 +115,14 @@ History_Job :: struct {
 	running:  bool,
 	worker:   ^thread.Thread,
 	notify:   proc(),
+	// Filter (sidebar_query.odin): gen is History.fgen, key the lowercase text, limit
+	// the matches wanted. The worker owns pending and scanned; found, nfound, and full
+	// are guarded by mutex (the main thread takes found as it grows).
+	pending:  [dynamic]u8,
+	scanned:  int,
+	found:    [dynamic]u8,
+	nfound:   int,
+	full:     bool,
 }
 
 History :: struct {
@@ -143,6 +152,10 @@ History :: struct {
 	want:        string, // owned: the diff to show when it is read
 	want_rev:    int, // rows_rev and sel when it was asked for: the user moved on otherwise
 	want_sel:    int,
+	q:           Side_Query, // f and / (sidebar_query.odin)
+	saved:       History_Saved, // the full list while a filter shows its matches
+	fgen:        int, // bumped by each filter search: older ones are dropped
+	fscanned:    int, // commits a filter's searches went through (the next page skips them)
 }
 
 // ---------------------------------------------------------------- the tab
@@ -197,6 +210,14 @@ history_reading :: proc(app: ^App) -> bool {
 
 // Whether the next page is being read.
 history_reading_more :: proc(app: ^App) -> bool {
+	if app.history.saved.on {
+		for j in app.history.jobs {
+			if j.kind == .Filter && j.gen == app.history.fgen && j.skip > 0 {
+				return true
+			}
+		}
+		return false
+	}
 	for j in app.history.jobs {
 		if j.kind == .Log && j.gen == app.history.gen && j.skip > 0 {
 			return true
@@ -208,6 +229,17 @@ history_reading_more :: proc(app: ^App) -> bool {
 // Reads the list again from the top: as many commits as are shown (at least a page).
 history_refresh :: proc(app: ^App) {
 	h := &app.history
+	if h.saved.on {
+		// A filter: its search starts again; the full list is read when it comes back.
+		h.dirty = false
+		h.refreshes += 1
+		h.saved.dirty = true
+		history_filter_stop(app)
+		history_clear_list(h)
+		history_start_filter(app, 0)
+		history_rebuild(app)
+		return
+	}
 	h.dirty = false
 	h.gen += 1
 	h.refreshes += 1
@@ -292,6 +324,8 @@ history_job_free :: proc(job: ^History_Job) {
 	delete(job.mine)
 	delete(job.key)
 	delete(job.root)
+	delete(job.pending)
+	delete(job.found)
 	free(job)
 }
 
@@ -303,6 +337,10 @@ history_worker :: proc(job: ^History_Job) {
 		if job.notify != nil {
 			job.notify()
 		}
+	}
+	if job.kind == .Filter {
+		history_filter_scan(job)
+		return
 	}
 	limit := MAX_HISTORY_DIFF if job.kind == .Diff else MAX_HISTORY_OUT
 	job.out, job.cut, job.ok = history_git(job, job.args[:], limit)
@@ -325,8 +363,38 @@ history_worker :: proc(job: ^History_Job) {
 // cut is true when it was longer. Stderr is discarded. Stops early when the job quits.
 @(private)
 history_git :: proc(job: ^History_Job, args: []string, limit: int) -> (out: []u8, cut: bool, ok: bool) {
-	if sync.atomic_load(&job.quit) {
+	Sink :: struct {
+		buf:   [dynamic]u8,
+		limit: int,
+		cut:   bool,
+	}
+	sink := Sink{buf = make([dynamic]u8, 0, 64 * 1024), limit = limit}
+	stopped: bool
+	stopped, ok = history_git_stream(job, args, &sink, proc(data: rawptr, chunk: []u8) -> bool {
+		s := (^Sink)(data)
+		if len(s.buf) + len(chunk) > s.limit {
+			append(&s.buf, ..chunk[:s.limit - len(s.buf)])
+			s.cut = true
+			return true
+		}
+		append(&s.buf, ..chunk)
+		return false
+	})
+	if !ok {
+		delete(sink.buf)
 		return nil, false, false
+	}
+	_ = stopped
+	return sink.buf[:], sink.cut, true
+}
+
+// Runs git with `args` in job.root and hands stdout to `sink` chunk by chunk; when the
+// sink returns true, git is stopped (stopped: true; not a failure). Stderr is
+// discarded. Stops early when the job quits.
+@(private)
+history_git_stream :: proc(job: ^History_Job, args: []string, data: rawptr, sink: proc(data: rawptr, chunk: []u8) -> bool) -> (stopped: bool, ok: bool) {
+	if sync.atomic_load(&job.quit) {
+		return false, false
 	}
 	cmd := make([dynamic]string, 0, len(args) + 8)
 	defer delete(cmd)
@@ -334,13 +402,13 @@ history_git :: proc(job: ^History_Job, args: []string, limit: int) -> (out: []u8
 	append(&cmd, ..args)
 	rd, wr, perr := os.pipe()
 	if perr != nil {
-		return nil, false, false
+		return false, false
 	}
 	defer os.close(rd)
 	process, serr := os.process_start({working_dir = job.root, command = cmd[:], stdout = wr})
 	os.close(wr)
 	if serr != nil {
-		return nil, false, false
+		return false, false
 	}
 	sync.mutex_lock(&job.mutex)
 	job.process, job.running = process, true
@@ -348,17 +416,12 @@ history_git :: proc(job: ^History_Job, args: []string, limit: int) -> (out: []u8
 		_ = os.process_kill(process) // history_stop ran before the process was published
 	}
 	sync.mutex_unlock(&job.mutex)
-	buf := make([dynamic]u8, 0, 64 * 1024)
 	chunk: [64 * 1024]u8
 	for {
 		n, rerr := os.read(rd, chunk[:])
-		if n > 0 {
-			if len(buf) + n > limit {
-				append(&buf, ..chunk[:limit - len(buf)])
-				cut = true
-				break
-			}
-			append(&buf, ..chunk[:n])
+		if n > 0 && sink(data, chunk[:n]) {
+			stopped = true
+			break
 		}
 		if rerr != nil || n == 0 {
 			break
@@ -366,16 +429,15 @@ history_git :: proc(job: ^History_Job, args: []string, limit: int) -> (out: []u8
 	}
 	sync.mutex_lock(&job.mutex)
 	job.running = false
-	if cut {
+	if stopped {
 		_ = os.process_kill(process)
 	}
 	sync.mutex_unlock(&job.mutex)
 	state, werr := os.process_wait(process)
-	if werr != nil || (!cut && (!state.exited || state.exit_code != 0)) {
-		delete(buf)
-		return nil, false, false
+	if werr != nil || (!stopped && (!state.exited || state.exit_code != 0)) {
+		return false, false
 	}
-	return buf[:], cut, true
+	return stopped, !sync.atomic_load(&job.quit)
 }
 
 history_stop :: proc(h: ^History) {
@@ -395,6 +457,13 @@ history_stop :: proc(h: ^History) {
 		virtual.arena_destroy(&h.arena)
 	}
 	delete(h.commits)
+	if h.saved.on {
+		if h.saved.arena_ok {
+			virtual.arena_destroy(&h.saved.arena)
+		}
+		delete(h.saved.commits)
+	}
+	side_query_destroy(&h.q)
 	for k, f in h.files {
 		delete(k)
 		virtual.arena_destroy(&f.arena)
@@ -427,6 +496,10 @@ history_poll :: proc(app: ^App) -> bool {
 	for i := 0; i < len(h.jobs); {
 		job := h.jobs[i]
 		if !sync.atomic_load(&job.done) {
+			if job.kind == .Filter && history_take_found(app, job) {
+				history_rebuild(app) // matches as they come
+				changed = true
+			}
 			i += 1
 			continue
 		}
@@ -441,6 +514,16 @@ history_poll :: proc(app: ^App) -> bool {
 			history_take_files(app, job)
 		case .Diff:
 			history_take_diff(app, job)
+		case .Filter:
+			history_take_found(app, job)
+			if job.gen == h.fgen && h.saved.on {
+				h.more = job.full
+				h.fscanned = job.skip + job.scanned
+				if !job.ok {
+					set_message(app, "filter: git log failed")
+				}
+				history_rebuild(app)
+			}
 		}
 		history_job_free(job)
 		changed = true
@@ -454,8 +537,8 @@ history_poll :: proc(app: ^App) -> bool {
 @(private)
 history_take_log :: proc(app: ^App, job: ^History_Job) {
 	h := &app.history
-	if job.gen != h.gen {
-		return // an older read: a newer one runs
+	if job.gen != h.gen || h.saved.on {
+		return // an older read: a newer one runs (or a filter shows its matches)
 	}
 	delete(h.email)
 	h.email = strings.clone(job.email)
@@ -552,6 +635,10 @@ history_parse_log :: proc(h: ^History, out: string, limit: int) {
 @(private)
 history_load_more :: proc(app: ^App) {
 	h := &app.history
+	if h.saved.on {
+		history_filter_more(app)
+		return
+	}
 	if !h.more || history_reading_more(app) {
 		return
 	}
@@ -1108,6 +1195,7 @@ history_click :: proc(app: ^App, row: int, on_mark: bool) {
 		return
 	}
 	focus_changes(app)
+	h.q.typing = false
 	r := h.rows[row]
 	if r.kind == .Info || r.kind == .Note {
 		// The commit's second line, or a note under it: the commit.
@@ -1154,6 +1242,10 @@ history_event :: proc(app: ^App, ev: Event) {
 			history_activate(app)
 		case 'm':
 			history_toggle_mine(app)
+		case 'f':
+			side_query_start(app, .Find)
+		case '/':
+			side_query_start(app, .Filter)
 		case 'r':
 			history_refresh(app)
 			set_message(app, "history: reading Git again…")

@@ -33,7 +33,9 @@ layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: i
 	if !overlay {
 		l.code_r = l.pane[0]
 	}
-	nav.changes_set_rows(app, max(rows - 1, 1)) // the first row is the title
+	// The first row is the title; a find or filter takes the last one (its text).
+	query := 1 if nav.side_query(app).kind != .None else 0
+	nav.changes_set_rows(app, max(rows - 1 - query, 1))
 }
 
 // ---------------------------------------------------------------- hit testing
@@ -196,6 +198,7 @@ Pane_Mouse :: struct {
 	laid_tab:    nav.Sidebar_Tab,
 }
 
+@(thread_local) // main thread only; tests drive it from several threads
 pane_mouse: Pane_Mouse
 
 // The sidebar takes clicks only when no panel (file picker, search, symbols, ...) is
@@ -326,6 +329,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	title_x := inner_x + g.pad
 	pt := build_pane_title(r, app, l)
 	push_rect(r, inner_x, lh - bw, pw - bw, bw, C_BORDER)
+	defer build_pane_query(r, app, l)
 	if c.tab == .History {
 		build_history(r, app, l, pt)
 		return
@@ -363,6 +367,8 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			msg, sub = "Not a Git repository.", "Open a folder inside a Git work tree."
 		case len(res.error) > 0:
 			msg, color = res.error, C_ERROR
+		case nav.changes_filtering(app):
+			msg, sub = "No changed file path has it.", "Esc: all changes."
 		case:
 			msg, sub = "No changes.", "The files match HEAD; no untracked files."
 		}

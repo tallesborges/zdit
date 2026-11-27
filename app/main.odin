@@ -293,6 +293,14 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        a staged hunk under unstaged edits (the line is near). Deleted files are listed
        but cannot be opened. While shown it refreshes when files or the Git index
        change (from a subfolder of a repository, staging needs r).
+       f finds a shown folder or file by its name, as in the tree: the rows stay, the
+       selection goes to the first match, n/N go on (wrapping), Esc puts the
+       selection back. / filters: only the changed files whose path has the text,
+       also inside closed folders, under their folders (shown open), in their own
+       sections (a file staged and unstaged shows in both). Enter, l, or a click
+       ends the filter and shows the row in all changes, then opens it as Enter does;
+       h goes to the folder above; / edits the text; Esc, or leaving the sidebar,
+       shows all changes with the selection, scroll, and opened folders from before.
 History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        commits reachable from HEAD, newest first, unpushed ones too: the subject, then
        the short hash, author, and date. Cmd-9 shows it and gives it the keyboard
@@ -305,6 +313,17 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        keeps only commits whose author email is your user.email; without one it stays
        off. r reads again; HEAD, branch, and index changes read it again by themselves.
        Read-only: nothing stages, checks out, or rewrites history. No branch graph.
+       f finds a loaded commit (its subject, author name or email, or the start of
+       its hash) or a file of an opened commit; n/N go on, Esc goes back. / filters
+       all the commits reachable from HEAD, not only the loaded ones: git log runs in
+       the background from the newest commit and 200 matches show at a time (the
+       last row searches older commits); more typing, HEAD or branch changes, r, and
+       m (Only mine, which combines with it) start the search again. Commit bodies
+       and diffs are not searched. In the filter, commits and files open as usual,
+       and the filter stays while the code shows a diff; Esc, a click on the Changes
+       tab, or hiding the sidebar shows all commits with the selection, scroll, and
+       opened commits from before. In both tabs the text is literal and matched without ASCII case;
+       typing works as in the tree (Space is a letter, Down/Up move, Enter ends it).
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes). Rust, Go, and Odin functions

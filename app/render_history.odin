@@ -87,6 +87,11 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 		msg, sub: string
 		color := C_DIM
 		switch {
+		case nav.history_filtering(app) && nav.history_searching(app):
+			msg = "Searching the history…"
+		case nav.history_filtering(app):
+			msg = "No commit has it."
+			sub = "Esc: all commits. m: all authors." if h.only_mine else "Esc: all commits."
 		case !h.loaded:
 			msg = "Reading git…"
 		case h.error == nav.CHANGES_NOT_GIT:
@@ -195,6 +200,9 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 			build_pane_row_text(r, label, counts, x + g.name_x, right, y, C_FG, selected)
 		case .More:
 			text := "Reading more commits…" if nav.history_reading_more(app) else fmt.tprintf("Load %d more commits", nav.HISTORY_PAGE)
+			if nav.history_filtering(app) {
+				text = "Searching older commits…" if nav.history_reading_more(app) else "Search older commits for more matches"
+			}
 			push_ui_clipped(r, text, text_x, y, C_FG if selected else C_ACCENT, max(right - text_x, cw))
 		}
 	}
@@ -204,6 +212,39 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 		start := (track - tlen) * h.scroll / max(total - h.view_rows, 1)
 		w := max(2, cw * 3 / 8)
 		push_rect(r, px + pw - w - bw, lh + start, w, tlen, C_BAR_THUMB)
+	}
+}
+
+// The find or filter of the shown tab, on the sidebar's last row: what it is and its
+// text in the accent color (a cursor while it is typed), then how many rows match.
+build_pane_query :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
+	label, info, on := nav.side_query_info(app)
+	if !on {
+		return
+	}
+	gc := &r.gc
+	cw, lh := gc.cell_w, gc.line_h
+	q := nav.side_query(app)
+	rows := app.history.view_rows if app.changes.tab == .History else app.changes.view_rows
+	bw := pane_edge(gc)
+	x0, w := l.pane[0] + bw, l.pane[2] - bw
+	y := lh + rows * lh
+	if y + lh > l.pane[3] {
+		return
+	}
+	push_rect(r, x0, y, w, lh, C_STATUS)
+	push_rect(r, x0, y, w, bw, C_BORDER)
+	x := x0 + tree_geom(gc).pad
+	right := l.pane[0] + l.pane[2] - cw / 2
+	iw := ui_width(gc, info)
+	room := right - x
+	if room - iw - cw >= 6 * cw {
+		push_ui_str(r, info, right - iw, y, C_DIM)
+		room -= iw + cw
+	}
+	lw := push_ui_clipped(r, label, x, y, C_ACCENT, room - (cw if q.typing else 0))
+	if q.typing && lw + cw <= room {
+		push_rect(r, x + lw, y, max(2, cw / 6), lh, C_CURSOR)
 	}
 }
 

@@ -191,6 +191,9 @@ app_tick :: proc(app: ^App) -> bool {
 		tree_query_check(app)
 		hl_changed = true
 	}
+	if app.changes.q.kind != .None || app.history.q.kind != .None {
+		side_query_check(app)
+	}
 	if app.files_done {
 		return hl_changed
 	}
@@ -248,6 +251,7 @@ set_viewport :: proc(app: ^App, rows, cols, picker_rows: int) {
 handle_event :: proc(app: ^App, ev: Event) {
 	defer key_hint_after_event(app)
 	defer tree_query_check(app)
+	defer side_query_check(app)
 	defer visual_check(app)
 	defer preview_check(app)
 	ev := ev

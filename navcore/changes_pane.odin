@@ -237,17 +237,21 @@ changes_build_rows :: proc(app: ^App, old: ^Changes_Result) {
 		c.sel, c.scroll = 0, 0
 		return
 	}
+	filtering := changes_filtering(app)
 	for sec in Change_Section {
 		if r.files_in[sec] == 0 {
 			continue
 		}
-		append(&c.rows, Change_Row{kind = .Header, section = sec})
 		files := make([dynamic]int, 0, r.files_in[sec], context.temp_allocator)
 		for f, i in r.files {
-			if f.section == sec {
+			if f.section == sec && (!filtering || changes_path_match(c, f.path)) {
 				append(&files, i)
 			}
 		}
+		if len(files) == 0 {
+			continue // a filter: nothing of this section has the text
+		}
+		append(&c.rows, Change_Row{kind = .Header, section = sec})
 		sort_files(r, files[:])
 		emit_folder(c, r, sec, files[:], 0, 0)
 	}
@@ -361,7 +365,8 @@ emit_folder :: proc(c: ^Changes, r: ^Changes_Result, sec: Change_Section, files:
 			end += 1 + s
 		}
 		row := Change_Row{kind = .Folder, section = sec, index = group[0], depth = depth, path = p[:end], label = p[base:end]}
-		row.open = row_is_open(c, sec, .Folder, row.path)
+		// A filter shows the folders above its files open.
+		row.open = c.q.kind == .Filter && len(c.q.lower) > 0 || row_is_open(c, sec, .Folder, row.path)
 		append(&c.rows, row)
 		if row.open {
 			emit_folder(c, r, sec, group, end + 1, depth + 1)
@@ -503,6 +508,11 @@ changes_click :: proc(app: ^App, row: int, on_mark: bool) {
 		return
 	}
 	focus_changes(app)
+	if changes_filtering(app) && !on_mark {
+		changes_filter_open(app, row) // as Enter in the filter
+		return
+	}
+	c.q.typing = false
 	c.sel = row
 	changes_move(app, 0)
 	r := c.rows[row]
@@ -517,6 +527,9 @@ changes_click :: proc(app: ^App, row: int, on_mark: bool) {
 changes_event :: proc(app: ^App, ev: Event) {
 	c := &app.changes
 	if key_prefix_event(app, ev, 0) {
+		return
+	}
+	if side_query_event(app, ev) {
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Tab {
@@ -553,6 +566,10 @@ changes_event :: proc(app: ^App, ev: Event) {
 			changes_refresh(app)
 		case 'q':
 			hide_changes(app)
+		case 'f':
+			side_query_start(app, .Find)
+		case '/':
+			side_query_start(app, .Filter)
 		}
 	case Key:
 		#partial switch e {

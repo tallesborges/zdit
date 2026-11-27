@@ -158,6 +158,7 @@ Changes :: struct {
 	refreshes: int, // refreshes started (tests and diagnostics)
 	result_gen: int, // `refreshes` when the refresh that made `result` started
 	mark:      Change_Mark,
+	q:         Side_Query, // f and / (sidebar_query.odin)
 }
 
 // True while git runs for the sidebar.
@@ -265,6 +266,7 @@ changes_stop :: proc(c: ^Changes) {
 		delete(k)
 	}
 	delete(c.toggled)
+	side_query_destroy(&c.q)
 }
 
 // Whether a file row can be opened in the working tree.

@@ -342,6 +342,17 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		build_terminal_button(r, app, l)
 		x = bx + bw + gc.cell_w / 2
 	}
+	if q := nav.side_query(app); app.mode == .Changes && q.typing && !app.keys.open && !app.projects.open {
+		// The sidebar's / or f text, typed here.
+		n := push_str(r, "filter: " if q.kind == .Filter else "find: ", x, y, C_ACCENT)
+		n += push_str(r, string(q.text[:]), x + n * gc.cell_w, y, C_FG)
+		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		if len(app.message) > 0 {
+			push_str(r, app.message, x + (n + 3) * gc.cell_w, y, C_DIM)
+		}
+		build_status_right(r, app, l, "")
+		return
+	}
 	if q := &app.tree.q; app.mode == .Tree && q.typing && !app.keys.open {
 		// The tree's / or f text, typed here.
 		n := push_str(r, "filter: " if q.kind == .Filter else "find: ", x, y, C_ACCENT)
