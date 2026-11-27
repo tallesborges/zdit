@@ -423,10 +423,25 @@ printf 'a\nB\nc\n' > f.txt
 	testing.expect(t, !marked)
 	testing.expect(t, app.changes.mark.doc == nil)
 
-	// Hidden: an edit starts no git run; showing it again reads the changes.
+	// Hidden with a file shown: an edit reads the changes again (its gutter marks).
 	testing.expect(t, wait_changes(&e))
 	toggle_changes_pane(app)
 	testing.expect(t, !app.changes.shown)
+	refreshes = app.changes.refreshes
+	sh(t, e.dir, "printf 'y\\n' > h.txt")
+	start = time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 5 && !("h.txt" in app.changes.by_path && app.changes.job == nil) {
+		app_tick(app)
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, "h.txt" in app.changes.by_path)
+	testing.expect(t, app.changes.refreshes > refreshes)
+	// Hidden with no file shown: an edit starts no git run; showing it again reads the
+	// changes.
+	for len(app.tabs) > 0 {
+		tab_close(app)
+	}
+	testing.expect(t, app.doc == nil)
 	refreshes = app.changes.refreshes
 	sh(t, e.dir, "printf 'z\\n' > g.txt")
 	start = time.tick_now()
@@ -613,6 +628,9 @@ i=1; while [ $i -le 9 ]; do printf 'a\nB\nc\nd\ne\n' > src/f$i.txt; i=$((i+1)); 
 	testing.expect(t, c.job != nil)
 	changes_refresh(app) // queued behind the running one
 	testing.expect(t, c.again)
+	for len(app.tabs) > 0 {
+		tab_close(app) // no file shown: the gutter does not want the changes either
+	}
 	hide_changes(app)
 	refreshes = c.refreshes
 	settle(&e, 2)

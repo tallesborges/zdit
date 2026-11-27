@@ -139,6 +139,7 @@ App :: struct {
 	visual:       Visual, // reader selection (visual.odin)
 	keys:         Keys_Screen, // the Cmd-/ list (keys.odin)
 	projects:     Projects, // the recent projects list (projects.odin)
+	gutter:       Change_Gutter, // the open file's Git marks (gutter.odin)
 	hint:         Key_Hint, // the which-key hint after a prefix (keymap.odin)
 	// Puts text on the clipboard; set by the UI. Returns false on failure.
 	copy:         proc(text: string) -> bool,
@@ -178,6 +179,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= watch_tick(app)
 	hl_changed |= apply_fs_changes(app)
 	hl_changed |= finish_rescan(app)
+	gutter_tick(app)
 	hl_changed |= changes_poll(app)
 	hl_changed |= history_poll(app)
 	hl_changed |= review_poll(app)
@@ -1054,6 +1056,7 @@ app_destroy :: proc(app: ^App) {
 	delete(app.tabs)
 	keys_destroy(&app.keys)
 	projects_destroy(&app.projects)
+	gutter_destroy(&app.gutter)
 	watcher_stop(&app.watcher)
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)

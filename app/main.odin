@@ -402,6 +402,14 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        ends (top-level declarations; Markdown headings), from this file's gs symbols.
        Hunk, function, and section moves are jumps (Ctrl-O). ]b [b next / previous
        tab, ]B [B last / first tab (tab order, not jumps).
+       Git gutter: an opened file in a Git folder shows its changes at the left of the
+       line numbers, with the Git sidebar hidden too: a green bar on added lines, a
+       blue bar on changed lines, a red tick where lines were removed. Staged changes
+       are dimmer; a staged change under unstaged edits shows a short dash near its
+       place. The first file opened starts one Git read; while a file is shown it
+       stays fresh as files and the index change, and other files reuse it. A file
+       changed on disk shows no marks until the next read. Not for a commit's diff
+       or outside Git.
        d o (or Space h p, preview hunk) shows the Git change at the cursor in place,
        read-only: removed lines as rows between the lines, added working-tree lines
        tinted, with a header that says staged (HEAD → index) or unstaged (index →

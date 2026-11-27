@@ -149,6 +149,7 @@ reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 		return d
 	}
 	nd := doc_from_bytes(strings.clone(d.path), data)
+	nd.reloaded = true
 	df := text_diff(d.text, nd.text)
 	nd.last = map_view(d, nd, df, d.last)
 	nd.has_last = d.has_last

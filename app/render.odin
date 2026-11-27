@@ -418,6 +418,9 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	sel_lo, sel_hi, has_sel := nav.visual_range(app) // v / V selection, byte range
 	mk_lo, mk_hi, has_mk := nav.preview_mark(app) // gr / gR preview: the name shown
 	num_buf: [24]u8
+	// Where each line on screen was drawn, for the Git marks drawn after the lines.
+	shown := make([dynamic][2]int, 0, app.rows + 2, context.temp_allocator)
+	defer build_git_gutter(r, app, l, shown[:], mark_first, mark_last, mark_removed, marked)
 	defer if row <= app.rows {
 		build_inline_rows(r, app, l, blocks, n_lines, &row) // below the last line
 	}
@@ -437,10 +440,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		} else if line == cur_line {
 			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_CURLINE)
 		}
-		if marked && line >= mark_first && line <= mark_last {
-			// The hunk opened from the Git changes view.
-			push_rect(r, l.code_x, y, max(2, gc.cell_w / 3), gc.line_h, C_ERROR if mark_removed else C_ADD)
-		}
+		append(&shown, [2]int{line, y})
 		num := strconv.write_int(num_buf[:], i64(line + 1), 10)
 		push_str(r, num, l.gutter_w - (len(num) + 1) * gc.cell_w, y, C_FG if line == cur_line else C_DIM)
 
@@ -520,6 +520,71 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		if line == cur_line && v.cursor >= le && app.mode == .Normal {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		}
+	}
+}
+
+// The Git marks of the open file (navcore/gutter.odin), in the gutter's left edge: a bar
+// along added lines (green) and changed lines (blue), a red tick where lines were
+// removed. A staged change is dimmer; one whose working-tree place is only near shows a
+// short dash on that line. Over them, the last hunk jumped to, wider (]c, Enter in the
+// sidebar). `shown`: each line drawn and its y.
+C_GUTTER_ADD :: Color{112, 153, 92, 255}
+C_GUTTER_MOD :: Color{86, 132, 186, 255}
+C_GUTTER_DEL :: Color{196, 92, 102, 255}
+
+gutter_color :: proc(m: nav.Gutter_Mark) -> Color {
+	c := C_GUTTER_ADD
+	switch m.kind {
+	case .Added:
+	case .Modified:
+		c = C_GUTTER_MOD
+	case .Removed:
+		c = C_GUTTER_DEL
+	}
+	if m.staged {
+		// Halfway to the background.
+		c = {u8((int(c.r) + int(C_BG.r)) / 2), u8((int(c.g) + int(C_BG.g)) / 2), u8((int(c.b) + int(C_BG.b)) / 2), 255}
+	}
+	return c
+}
+
+build_git_gutter :: proc(r: ^Renderer, app: ^nav.App, l: Layout, shown: [][2]int, jump_first, jump_last: int, jump_removed, jumped: bool) {
+	if len(shown) == 0 {
+		return
+	}
+	gc := &r.gc
+	lh := gc.line_h
+	w := max(2, gc.cell_w / 4)
+	tick_h := max(2, lh / 6)
+	tick_w := max(w * 2, gc.cell_w * 2 / 3)
+	last_line := nav.line_count(app.doc) - 1
+	for m in nav.gutter_marks(app, app.doc) {
+		color := gutter_color(m)
+		for s in shown {
+			line, y := s[0], s[1]
+			switch {
+			case m.kind == .Removed:
+				// The removed lines' place: the top edge of the line under it, or the
+				// bottom edge of the last line.
+				if line == m.first + 1 {
+					push_rect(r, l.code_x, max(y - tick_h / 2, l.text_y), tick_w, tick_h, color)
+				} else if line == m.first && line == last_line {
+					push_rect(r, l.code_x, y + lh - tick_h, tick_w, tick_h, color)
+				}
+			case line < m.first || line > m.last:
+			case m.approx:
+				push_rect(r, l.code_x, y + lh / 3, w, lh / 3, color) // near here
+			case:
+				push_rect(r, l.code_x, y, w, lh, color)
+			}
+		}
+	}
+	if jumped {
+		for s in shown {
+			if s[0] >= jump_first && s[0] <= jump_last {
+				push_rect(r, l.code_x, s[1], max(2, gc.cell_w / 3), lh, C_ERROR if jump_removed else C_ADD)
+			}
 		}
 	}
 }

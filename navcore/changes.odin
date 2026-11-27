@@ -133,6 +133,7 @@ Changes_Job :: struct {
 	done:    bool, // atomic
 	quit:    bool, // atomic
 	gen:     int, // Changes.refreshes when it started
+	started: time.Tick,
 	mutex:   sync.Mutex,
 	git:     [4]Git_Run, // guarded by mutex
 	worker:  ^thread.Thread,
@@ -157,6 +158,7 @@ Changes :: struct {
 	ret:       Mode, // where the focus was before the sidebar got it
 	refreshes: int, // refreshes started (tests and diagnostics)
 	result_gen: int, // `refreshes` when the refresh that made `result` started
+	result_started: time.Tick, // when the refresh that made `result` started
 	mark:      Change_Mark,
 	q:         Side_Query, // f and / (sidebar_query.odin)
 }
@@ -179,6 +181,7 @@ changes_refresh :: proc(app: ^App) {
 	job := new(Changes_Job)
 	job.root = strings.clone(app.root)
 	job.gen = c.refreshes
+	job.started = time.tick_now()
 	job.notify = app.hl.notify
 	job.result = new(Changes_Result)
 	if virtual.arena_init_growing(&job.result.arena) != nil {
@@ -211,6 +214,7 @@ changes_poll :: proc(app: ^App) -> bool {
 		old := c.result
 		c.result = job.result
 		c.result_gen = job.gen
+		c.result_started = job.started
 		changes_build_rows(app, old)
 		changes_index_paths(c)
 		changes_result_destroy(old)
@@ -219,15 +223,23 @@ changes_poll :: proc(app: ^App) -> bool {
 		changed = true
 		change_mark_reconcile(app)
 		inline_after_read(app)
-		if c.again && (c.shown || app.review.follow) {
+		if c.again && changes_wanted(app) {
 			changes_refresh(app)
 		}
 	}
-	// Hidden, the changes stay fresh once ]c used them (review.odin).
-	if c.dirty && (c.shown || app.review.follow) {
+	// Hidden, the changes stay fresh once ]c used them (review.odin) or a file was
+	// opened (its gutter marks, gutter.odin).
+	if c.dirty && changes_wanted(app) {
 		changes_refresh(app)
 	}
 	return changed
+}
+
+// Whether the Git changes must be kept fresh: the sidebar is shown, ]c used them, or a
+// file of the folder is shown (its gutter marks).
+@(private)
+changes_wanted :: proc(app: ^App) -> bool {
+	return app.changes.shown || app.review.follow || app.gutter.follow && app.doc != nil && !app.doc.git_view
 }
 
 @(private)

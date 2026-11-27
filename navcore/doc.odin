@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:bytes"
 import "core:os"
 import "core:strings"
+import "core:time"
 import "core:unicode/utf8"
 
 import "../syntax"
@@ -28,6 +29,8 @@ Document :: struct {
 	missing:     bool, // deleted on disk; the last version stays on screen
 	max_cols:    int, // widest line in cells plus one; 0 until doc_max_cols (main thread)
 	git_view:    bool, // a commit's diff (history.odin): not a file on disk, never re-read
+	born:        time.Tick, // when this version was read
+	reloaded:    bool, // it replaced an older version that changed on disk (refresh.odin)
 }
 
 View_State :: struct {
@@ -41,6 +44,7 @@ doc_from_bytes :: proc(path: string, text: []u8) -> ^Document {
 	d := new(Document)
 	d.path = path
 	d.text = text
+	d.born = time.tick_now()
 	probe := text[:min(len(text), 8192)]
 	d.binary = bytes.index_byte(probe, 0) >= 0
 	build_line_index(d)
