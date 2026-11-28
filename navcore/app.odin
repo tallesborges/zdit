@@ -583,6 +583,12 @@ scroll_cursor_line :: proc(app: ^App, where_: u8) {
 		app.view.top = inline_top_for(blocks, line, want)
 		return
 	}
+	if fold_active(app) {
+		// Shown lines: a closed fold counts as one.
+		want := rows / 2 if where_ == 'z' else so if where_ == 't' else rows - 1 - so
+		app.view.top = min(fold_step(d, line, -want), reader_max_top(app))
+		return
+	}
 	top := line - rows / 2
 	switch where_ {
 	case 't':
@@ -593,11 +599,24 @@ scroll_cursor_line :: proc(app: ^App, where_: u8) {
 	app.view.top = clamp(top, 0, max(0, line_count(d) - rows))
 }
 
+// Moves the cursor `delta` lines; a closed fold counts as one line.
 @(private)
 move_lines :: proc(app: ^App, delta: int) {
 	d := app.doc
 	line := clamp(line_of(d, app.view.cursor) + delta, 0, line_count(d) - 1)
+	if fold_active(app) {
+		line = fold_step(d, line_of(d, app.view.cursor), delta)
+	}
 	app.view.cursor = offset_at_col(d, line, app.view.want_col)
+}
+
+// The first line shown `delta` lines below (above) the shown top line.
+@(private)
+top_step :: proc(app: ^App, delta: int) -> int {
+	if fold_active(app) {
+		return min(fold_step(app.doc, app.view.top, delta), reader_max_top(app))
+	}
+	return clamp(app.view.top + delta, 0, reader_max_top(app))
 }
 
 @(private)
@@ -605,7 +624,7 @@ scroll_cursor :: proc(app: ^App, delta: int) {
 	if app.doc == nil {
 		return
 	}
-	app.view.top = clamp(app.view.top + delta, 0, reader_max_top(app))
+	app.view.top = top_step(app, delta)
 	move_lines(app, delta)
 	ensure_visible(app, false)
 }
@@ -617,7 +636,7 @@ scroll_view :: proc(app: ^App, delta: int) {
 	}
 	d := app.doc
 	last := line_count(d) - 1
-	app.view.top = clamp(app.view.top + delta, 0, reader_max_top(app))
+	app.view.top = top_step(app, delta)
 	line := line_of(d, app.view.cursor)
 	so := min(SCROLL_OFF, (app.rows - 1) / 2)
 	lo := reader_line_at(app, so) if app.view.top > 0 else 0
@@ -635,8 +654,23 @@ ensure_visible :: proc(app: ^App, center: bool) {
 	rows := max(app.rows, 1)
 	line := line_of(d, v.cursor)
 	so := min(SCROLL_OFF, (rows - 1) / 2)
+	if !inline_on_here(app) {
+		fold_reveal(d, line) // a jump, a search, or a click on a hidden line opens its folds
+	}
 	if blocks := inline_blocks(app); len(blocks) > 0 {
 		inline_scroll(app, blocks, center)
+	} else if fold_active(app) {
+		// Shown lines: a closed fold counts as one.
+		v.top = fold_shown_line(d, clamp(v.top, 0, line_count(d) - 1))
+		row := fold_rows_between(d, v.top, line) if line >= v.top else -1
+		switch {
+		case center && (row < 0 || row >= rows):
+			v.top = fold_step(d, line, -(rows / 2))
+		case row < so:
+			v.top = fold_step(d, line, -so)
+		case row > rows - 1 - so:
+			v.top = min(fold_step(d, line, -(rows - 1 - so)), reader_max_top(app))
+		}
 	} else if center && (line < v.top || line >= v.top + rows) {
 		v.top = max(0, line - rows / 2)
 	} else {

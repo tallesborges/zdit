@@ -394,6 +394,19 @@ inline_top_for :: proc(blocks: []Inline_Block, line, want: int) -> int {
 // the line below it, or with `above` the line above it.
 reader_line_at :: proc(app: ^App, row: int, above := false) -> int {
 	top := app.view.top
+	if fold_active(app) {
+		// Shown lines: a closed fold is its first line.
+		d := app.doc
+		line := fold_shown_line(d, clamp(top, 0, line_count(d) - 1))
+		for r := 0; r < row; r += 1 {
+			next := fold_step(d, line, 1)
+			if next == line {
+				return line_count(d) + (row - r - 1) // below the last line
+			}
+			line = next
+		}
+		return line
+	}
 	blocks := inline_blocks(app)
 	if len(blocks) == 0 {
 		return top + row
@@ -425,7 +438,22 @@ reader_extra_rows :: proc(app: ^App) -> int {
 // The highest first line the reader scrolls to: the inline diff's rows push the end of
 // the file down.
 reader_max_top :: proc(app: ^App) -> int {
+	if fold_active(app) {
+		d := app.doc
+		return fold_step(d, line_count(d) - 1, -(app.rows - 1))
+	}
 	return max(0, line_count(app.doc) - app.rows + reader_extra_rows(app))
+}
+
+// The reader's rows (shown lines and the inline diff's rows) and the row the first
+// shown line is, for the scroll bar.
+reader_rows :: proc(app: ^App) -> (total, top: int) {
+	d := app.doc
+	if fold_active(app) {
+		t := fold_shown_line(d, clamp(app.view.top, 0, line_count(d) - 1))
+		return fold_shown_count(d), fold_rows_between(d, 0, t)
+	}
+	return line_count(d) + reader_extra_rows(app), app.view.top
 }
 
 // The vertical part of ensure_visible while the inline diff has rows on screen.

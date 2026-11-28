@@ -31,6 +31,10 @@ Document :: struct {
 	git_view:    bool, // a commit's diff (history.odin): not a file on disk, never re-read
 	born:        time.Tick, // when this version was read
 	reloaded:    bool, // it replaced an older version that changed on disk (refresh.odin)
+	// Closed folds (fold.odin): [first, last] lines; the first stays shown. `hidden` are
+	// the lines they hide, merged and sorted (fold_changed keeps it in step).
+	folds:       [dynamic][2]int,
+	hidden:      [dynamic][2]int,
 }
 
 View_State :: struct {
@@ -66,6 +70,8 @@ doc_destroy :: proc(d: ^Document) {
 	delete(d.interim, runtime.heap_allocator())
 	delete(d.text)
 	delete(d.line_starts)
+	delete(d.folds)
+	delete(d.hidden)
 	delete(d.path)
 	free(d)
 }

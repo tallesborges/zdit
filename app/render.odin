@@ -34,6 +34,7 @@ C_DIFF_DEL_BG :: Color{70, 38, 43, 255} // inline diff: a removed line
 C_DIFF_ADD_BG :: Color{39, 60, 43, 255} // inline diff: an added line
 C_DIFF_ADD_CUR :: Color{48, 72, 52, 255} // an added line under the cursor
 C_RENAME :: Color{86, 182, 194, 255}
+C_FOLD :: Color{36, 39, 45, 255} // a closed fold's first line
 
 // Text color for each syntax kind (a One Dark-like palette).
 KIND_COLOR := [syntax.Kind]Color {
@@ -435,7 +436,15 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	defer if row <= app.rows {
 		build_inline_rows(r, app, l, blocks, n_lines, &row) // below the last line
 	}
-	for line := v.top; line < n_lines && row <= app.rows; line += 1 {
+	folds := nav.fold_active(app)
+	start := nav.fold_shown_line(d, clamp(v.top, 0, n_lines - 1)) if folds else v.top
+	for line := start; line < n_lines && row <= app.rows; line += 1 {
+		if folds {
+			if _, last, hidden := nav.fold_hidden_at(d, line); hidden {
+				line = last // a closed fold's lines: not drawn
+				continue
+			}
+		}
 		build_inline_rows(r, app, l, blocks, line, &row)
 		if row > app.rows {
 			break
@@ -446,10 +455,16 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		for b in blocks {
 			tinted ||= line >= b.tint_first && line <= b.tint_last
 		}
+		folded := nav.fold_hidden_below(d, line) if folds else 0
 		if tinted {
 			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_DIFF_ADD_CUR if line == cur_line else C_DIFF_ADD_BG)
 		} else if line == cur_line {
 			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_CURLINE)
+		} else if folded > 0 {
+			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_FOLD)
+		}
+		if folded > 0 {
+			push_rect(r, l.code_x, y + gc.line_h - max(1, gc.line_h / 16), l.code_r - l.code_x, max(1, gc.line_h / 16), C_BORDER)
 		}
 		append(&shown, [2]int{line, y})
 		num := strconv.write_int(num_buf[:], i64(line + 1), 10)
@@ -531,6 +546,14 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		}
+		if folded > 0 {
+			// A closed fold: how many lines it hides, after the line's text.
+			mark := fmt.tprintf(" ⋯ %d %s", folded, "line" if folded == 1 else "lines")
+			at := max(col - v.left + 1, 0)
+			if at < app.cols {
+				push_clipped(r, mark, l.gutter_w + at * gc.cell_w, y, C_DIM, app.cols - at + 1)
+			}
 		}
 	}
 }

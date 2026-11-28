@@ -299,6 +299,18 @@ Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        back; past the end: the last line). A bare 0 is the line start. Esc cancels a
        count; other keys ignore it. zz, zt, zb scroll the cursor line to the middle,
        top, or bottom (keeping 3 lines of margin) without moving the cursor.
+Folds: za opens or closes the fold at the cursor, zo opens it, zc closes it (on a closed
+       fold's line: the fold around it), zM closes every fold of the file, zR opens them
+       all. Folds are the file's declarations that span lines (functions, methods,
+       types, impls, classes, modules; Markdown sections to the next heading of their
+       level), from the same Tree-sitter query as gs, so only the languages gs lists
+       have them (Rust, Go, Odin, Python, Bash, Just, Swift, Kotlin, Java,
+       Objective-C, Markdown). A closed fold shows its first line with how many lines
+       it hides. j/k, counts, and the scroll keys step over it; a search, a jump, a line
+       number, or anything else that lands in it opens the folds around that place.
+       Selections, search, and copy see every line. Each file keeps its folds while it
+       stays open; a change on disk keeps them on the same text. While the inline diff
+       (d o) shows, every line shows; a fold key hides the inline diff first.
 Search: Ctrl-Shift-F finds literal, case-sensitive text in all files (ripgrep, honors
        .gitignore); Up/Down choose, Enter jumps to the line, Esc closes.
 Changes: a sidebar on the right lists the Git changes, read-only: Staged (index vs

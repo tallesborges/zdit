@@ -156,6 +156,7 @@ reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 	nd.lang = syntax.language_for_file(nd.path, nd.text)
 	if !nd.binary {
 		doc_carry_spans(d, nd, df)
+		fold_carry(d, nd, df)
 	}
 
 	delete_key(&app.docs, d.path)

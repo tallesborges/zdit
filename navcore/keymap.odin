@@ -150,6 +150,11 @@ Key_Action :: enum u8 {
 	Changed_File_Next,
 	Changed_File_Prev,
 	Inline_Diff,
+	Fold_Toggle, // za (fold.odin)
+	Fold_Open, // zo
+	Fold_Close, // zc
+	Fold_Close_All, // zM
+	Fold_Open_All, // zR
 	// Global shortcuts (Cmd, Ctrl-Shift, and Ctrl-`): global_event, or the app for the
 	// last six.
 	Palette_Toggle,
@@ -188,6 +193,7 @@ Key_Text :: enum u8 {
 Key_Group :: enum u8 {
 	Unset, // never in the table (a test checks)
 	Move,
+	Fold,
 	Jump,
 	Search,
 	Select,
@@ -204,6 +210,7 @@ Key_Group :: enum u8 {
 KEY_GROUP_NAMES := [Key_Group]string {
 	.Unset    = "",
 	.Move     = "Move",
+	.Fold     = "Folds",
 	.Jump     = "Jump",
 	.Search   = "Search",
 	.Select   = "Select & copy",
@@ -221,6 +228,7 @@ KEY_GROUP_NAMES := [Key_Group]string {
 KEY_GROUP_ALSO := [Key_Group]string {
 	.Unset    = "",
 	.Move     = "motion cursor scroll page rows navigate",
+	.Fold     = "folding collapse expand outline hide",
 	.Jump     = "go to places history line function section",
 	.Search   = "find filter match",
 	.Select   = "selection visual yank clipboard",
@@ -273,6 +281,12 @@ BINDINGS := [?]Binding {
 	{keys = {"z z"}, does = "cursor line to the middle", ctx = READ, act = .Scroll_Middle, also = "center scroll", group = .Move},
 	{keys = {"z t"}, does = "cursor line to the top", ctx = READ, act = .Scroll_Top, also = "scroll", group = .Move},
 	{keys = {"z b"}, does = "cursor line to the bottom", ctx = READ, act = .Scroll_Bottom, also = "scroll", group = .Move},
+	// The code: folds.
+	{keys = {"z a"}, does = "open or close the fold at the cursor", ctx = READ, act = .Fold_Toggle, also = "toggle collapse expand function block", group = .Fold},
+	{keys = {"z o"}, does = "open the fold at the cursor", ctx = READ, act = .Fold_Open, also = "expand unfold", group = .Fold},
+	{keys = {"z c"}, does = "close the fold at the cursor", ctx = READ, act = .Fold_Close, also = "collapse", group = .Fold},
+	{keys = {"z M"}, does = "close every fold of the file", ctx = READ, act = .Fold_Close_All, also = "collapse all outline", group = .Fold},
+	{keys = {"z R"}, does = "open every fold of the file", ctx = READ, act = .Fold_Open_All, also = "expand all unfold", group = .Fold},
 	// The code: searching.
 	{keys = {"/"}, does = "search in this file", ctx = READ, also = "find", group = .Search},
 	{keys = {":"}, does = "go to a line number", ctx = READ, also = "jump", group = .Jump},
@@ -775,6 +789,16 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		}
 	case .Tab_Next, .Tab_Prev, .Tab_Last, .Tab_First:
 		review_tab(app, act == .Tab_Next || act == .Tab_Last, act == .Tab_Last || act == .Tab_First)
+	case .Fold_Toggle:
+		review_request(app, .Fold_Toggle)
+	case .Fold_Open:
+		review_request(app, .Fold_Open)
+	case .Fold_Close:
+		review_request(app, .Fold_Close)
+	case .Fold_Close_All:
+		review_request(app, .Fold_Close_All)
+	case .Fold_Open_All:
+		fold_open_all(app)
 	case .Hunk_Next:
 		review_request(app, .Hunk_Next)
 	case .Hunk_Prev:

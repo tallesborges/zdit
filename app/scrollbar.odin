@@ -82,7 +82,8 @@ code_vbar :: proc(app: ^nav.App, l: Layout) -> Bar {
 	if app.doc == nil {
 		return {}
 	}
-	return {track = l.vbar, vertical = true, total = nav.line_count(app.doc) + nav.reader_extra_rows(app), visible = app.rows, pos = app.view.top}
+	total, top := nav.reader_rows(app) // a closed fold is one row
+	return {track = l.vbar, vertical = true, total = total, visible = app.rows, pos = top}
 }
 
 code_hbar :: proc(app: ^nav.App, l: Layout) -> Bar {
@@ -132,7 +133,8 @@ bar_scroll_to :: proc(app: ^nav.App, kind: Bar_Kind, pos: int) {
 	switch kind {
 	case .None:
 	case .Code_V:
-		nav.scroll_view(app, pos - app.view.top)
+		_, top := nav.reader_rows(app)
+		nav.scroll_view(app, pos - top)
 	case .Code_H:
 		nav.scroll_columns(app, pos - app.view.left)
 	case .Tree_V:

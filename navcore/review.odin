@@ -47,6 +47,10 @@ Review_Motion :: enum u8 {
 	File_Next, // tree
 	File_Prev,
 	Diff_Here, // d o: the inline diff (inline_diff.odin)
+	Fold_Toggle, // za (fold.odin)
+	Fold_Open, // zo
+	Fold_Close, // zc
+	Fold_Close_All, // zM
 }
 
 Outline_Result :: struct {
@@ -130,6 +134,14 @@ motion_name :: proc(m: Review_Motion) -> string {
 		return "[c"
 	case .Diff_Here:
 		return "do"
+	case .Fold_Toggle:
+		return "za"
+	case .Fold_Open:
+		return "zo"
+	case .Fold_Close:
+		return "zc"
+	case .Fold_Close_All:
+		return "zM"
 	}
 	return ""
 }
@@ -169,7 +181,8 @@ review_request :: proc(app: ^App, m: Review_Motion) {
 	}
 	lang := syntax.language_for_file(d.path, d.text)
 	if d.binary || !syntax.symbols_supported(lang) || len(d.text) > syntax.MAX_BYTES {
-		set_message(app, "%s: no functions or sections for this file type", motion_name(m))
+		folds := m == .Fold_Toggle || m == .Fold_Open || m == .Fold_Close || m == .Fold_Close_All
+		set_message(app, "%s: no %s for this file type", motion_name(m), "folds" if folds else "functions or sections")
 		return
 	}
 	if outline_matches(r.outline, d, lang) {
@@ -318,6 +331,8 @@ review_run :: proc(app: ^App, m: Review_Motion) {
 		inline_open(app)
 	case .Func_Start_Next, .Func_Start_Prev, .Func_End_Next, .Func_End_Prev, .Section_Start_Next, .Section_Start_Prev, .Section_End_Next, .Section_End_Prev:
 		outline_motion(app, m)
+	case .Fold_Toggle, .Fold_Open, .Fold_Close, .Fold_Close_All:
+		fold_run(app, m)
 	}
 }
 
