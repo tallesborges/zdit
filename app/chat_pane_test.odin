@@ -325,72 +325,7 @@ test_chat_pane :: proc(t: ^testing.T) {
 	relayout(st)
 	testing.expect_value(t, st.layout.chat[2], 0)
 
-	// Code selected, Cmd-L: the pane opens with the keyboard and the selection is
-	// attached to the message (nothing is sent); the selection in the code ends.
-	app.view.cursor = nav.line_start(app.doc, 2) // "main :: proc() {}"
-	type :: proc(st: ^State, s: string) {
-		for ch in s {
-			buf, n := utf8.encode_rune(ch)
-			handle_key(st, key_event(string(buf[:n]), string(buf[:n]), 0, {}))
-		}
-	}
-	type(st, "vll")
-	testing.expect(t, app.visual.kind == .Char)
-	handle_key(st, key_event("l", "l", L, {.Command}))
-	testing.expect(t, c.shown && c.keys && app.visual.kind == .None)
-	testing.expect_value(t, len(c.draft), 1)
-	testing.expect_value(t, c.draft[0].text, "mai")
-	// Esc, a second selection (a line), Cmd-L: two attachments, one row each over
-	// the input.
-	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
-	app.view.cursor = 0
-	type(st, "V")
-	handle_key(st, key_event("l", "l", L, {.Command}))
-	testing.expect_value(t, len(c.draft), 2)
-	relayout(st)
-	g = chat_geom(app, gc, st.layout)
-	testing.expect_value(t, g.chip_rows, 2)
-	testing.expect(t, g.chips_y + 2 * LH <= g.input_y && g.status_y < g.chips_y)
-	// A click on the second's × drops it; a click on the first opens its place.
-	testing.expect(t, chat_mouse_down(st, g.text_x + (g.cols - 2) * CW + CW / 2, g.chips_y + LH + LH / 2, 1))
-	testing.expect_value(t, len(c.draft), 1)
-	relayout(st)
-	g = chat_geom(app, gc, st.layout)
-	app.view.cursor = 0
-	testing.expect(t, chat_mouse_down(st, g.text_x + 4 * CW, g.chips_y + LH / 2, 1))
-	testing.expect_value(t, nav.line_of(app.doc, app.view.cursor), 2)
-	testing.expect(t, !c.keys && len(c.draft) == 1)
-	// Back in the pane: the question, then Enter sends both.
-	handle_key(st, key_event("l", "l", L, {.Command}))
-	testing.expect(t, c.keys)
-	clear(&c.input) // the "j" typed earlier
-	c.cur = 0
-	type(st, "what is it?")
-	handle_key(st, key_event("\r", "\r", 36, {}))
-	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.saved && !app.chat.sending}))
-	testing.expect_value(t, len(c.draft), 0)
-	sync.mutex_lock(&f.mutex)
-	sent := strings.clone(f.submits[len(f.submits) - 1], context.temp_allocator) if len(f.submits) > 0 else ""
-	sync.mutex_unlock(&f.mutex)
-	block := "what is it?\n\n<zdit-selection v=\"1\" path=\"src/main.odin\" start=\"3:1\" end=\"3:4\" bytes=\"3\">\n```odin\nmai\n```\n</zdit-selection>"
-	testing.expect(t, strings.contains(sent, fmt.tprintf(`"text":%s,`, nav.jq(block))), sent)
-	// The message shows its reference; Ctrl-E shows the saved text.
-	handle_key(st, key_event("\x05", "e", 14, {.Control}))
-	nav.app_tick(app)
-	testing.expect(t, strings.contains(string(c.doc.text), "what is it?\n▾ src/main.odin:3:1-4\n```odin\nmai\n```"), string(c.doc.text))
-	// Backspace on the empty message drops the last attachment.
-	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
-	app.view.cursor = 0
-	type(st, "vl")
-	handle_key(st, key_event("l", "l", L, {.Command}))
-	testing.expect_value(t, len(c.draft), 1)
-	handle_key(st, key_event("", "", 51, {}))
-	testing.expect_value(t, len(c.draft), 0)
-	// One more for the frame below.
-	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
-	app.view.cursor = nav.line_start(app.doc, 2)
-	type(st, "V")
-	handle_key(st, key_event("l", "l", L, {.Command}))
+	handle_key(st, key_event("l", "l", L, {.Command})) // shown again
 
 	// A real frame, offscreen.
 	device := MTL.CreateSystemDefaultDevice()
@@ -425,4 +360,227 @@ i_visible :: proc(c: ^nav.Chat, rows: [][2]int, pos: int) -> bool {
 		}
 	}
 	return false
+}
+
+// Code chips, by keyboard only: Cmd-L with code selected puts a chip at the message's
+// cursor and gives the keyboard back to the message right after it; Esc gives it to
+// the code, and the cursor waits. Two chips between words, Left steps over a chip,
+// Ctrl-E shows its code (Esc: back), Ctrl-G opens it in the code, Cmd-L comes back to
+// the same place, Backspace removes a chip at once. Option-Up/Down set the input's
+// height, Option-0 gives it back to its text. Enter sends the text in order. A width
+// change keeps the transcript where it was. A frame is drawn offscreen (saved as
+// chat-inline-chips.png under ZDIT_PREVIEW_DIR when set).
+@(test)
+test_chat_chips_keyboard :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zcc-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.make_directory(fmt.tprintf("%s/src", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/cart.py", dir), "from items import price\n\ndef cart_total(items, discount=0, tax=0.08):\n    discounted = sum(price(i) for i in items) * (1 - discount / 100)\n    return round(discounted * (1 + tax), 2)\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/src/refund.py", dir), "def refund_total(items, fee=1.5):\n    return sum(price(i) for i in items) - fee\n")
+	f := fake_start(dir)
+	defer fake_stop(f)
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	gc := &st.r.gc
+	gc.cell_w, gc.line_h, gc.scale = CW, LH, 2
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	app.chat.socket = strings.clone(f.path)
+	c := &app.chat
+	W := 2400
+	relayout :: proc(st: ^State, w: int) {st.layout = layout(&st.app, &st.r.gc, w, 1400)}
+	wait :: proc(app: ^nav.App, done: proc(app: ^nav.App) -> bool) -> bool {
+		start := time.tick_now()
+		for time.duration_seconds(time.tick_since(start)) < 5 {
+			nav.app_tick(app)
+			if done(app) {
+				return true
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		return false
+	}
+	key :: proc(st: ^State, chars: string, code: u16, flags: NS.EventModifierFlags = {}, ign := "") {
+		handle_key(st, key_event(chars, ign if len(ign) > 0 else chars, code, flags))
+		relayout(st, 2400)
+	}
+	type :: proc(st: ^State, s: string) {
+		for ch in s {
+			buf, n := utf8.encode_rune(ch)
+			handle_key(st, key_event(string(buf[:n]), string(buf[:n]), 0, {}))
+		}
+		relayout(st, 2400)
+	}
+	cmd_l :: proc(st: ^State) {handle_key(st, key_event("l", "l", 37, {.Command})); relayout(st, 2400)}
+	esc :: proc(st: ^State) {key(st, "\x1b", 53)}
+	open_file :: proc(st: ^State, name: string) {
+		handle_key(st, key_event("\x10", "p", 35, {.Control})) // Ctrl-P
+		type(st, name)
+		key(st, "\r", 36)
+	}
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.files_done}))
+	relayout(st, W)
+
+	// No selection: Cmd-L opens the pane with the keyboard; the question starts.
+	cmd_l(st)
+	testing.expect(t, c.shown && c.keys)
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.sub_ready}))
+	type(st, "Why does ")
+	// Esc: the code has the keyboard. Lines 3-5 of cart.py, selected with V and j.
+	esc(st)
+	testing.expect(t, !c.keys)
+	open_file(st, "cart")
+	testing.expect(t, app.doc != nil && app.doc.path == "src/cart.py")
+	type(st, "3GVjj")
+	cmd_l(st)
+	testing.expect(t, c.keys && app.visual.kind == .None)
+	testing.expect_value(t, len(c.draft), 1)
+	testing.expect_value(t, nav.code_sel_chip(c.draft[0]), "cart.py:3–5")
+	type(st, " round but ")
+	// The second, from another file: part of line 2 of refund.py ("sum").
+	esc(st)
+	open_file(st, "refund")
+	type(st, "2Gwvll")
+	cmd_l(st)
+	type(st, " does not?")
+	testing.expect_value(t, len(c.draft), 2)
+	testing.expect_value(t, c.draft[1].text, "sum")
+	testing.expect_value(t, string(c.input[:]), "Why does " + nav.SEL_CHIP + " round but " + nav.SEL_CHIP + " does not?")
+
+	// Left over " does not?" and onto the second chip: Ctrl-E shows its code, Esc goes
+	// back to the message; Ctrl-G opens it in the code, Cmd-L comes back to that place.
+	for _ in 0 ..< len(" does not?") {
+		key(st, "", 123)
+	}
+	after := c.cur
+	key(st, "\x05", 14, {.Control}, "e")
+	testing.expect_value(t, c.peek, 2)
+	esc(st)
+	testing.expect(t, c.peek == 0 && c.keys && c.cur == after)
+	key(st, "\x07", 5, {.Control}, "g")
+	testing.expect(t, !c.keys && app.doc.path == "src/refund.py")
+	testing.expect_value(t, nav.line_of(app.doc, app.view.cursor), 1)
+	cmd_l(st)
+	testing.expect(t, c.keys && c.cur == after && len(c.draft) == 2)
+	// Left once steps over the whole chip; Right back; Backspace removes it at once.
+	key(st, "", 123)
+	testing.expect_value(t, c.cur, after - len(nav.SEL_CHIP))
+	key(st, "", 124)
+	key(st, "", 51)
+	testing.expect_value(t, len(c.draft), 1)
+	testing.expect_value(t, string(c.input[:]), "Why does " + nav.SEL_CHIP + " round but  does not?")
+	// Put back from the code, at the same place (the cursor in refund.py where Ctrl-G
+	// left it: the word's start).
+	esc(st)
+	type(st, "vll")
+	cmd_l(st)
+	testing.expect_value(t, c.draft[1].text, "sum")
+	testing.expect_value(t, string(c.input[:]), "Why does " + nav.SEL_CHIP + " round but " + nav.SEL_CHIP + " does not?")
+
+	// The input's height: Option-Up taller, Option-Down shorter, Option-0 by its text.
+	g := chat_geom(app, gc, st.layout)
+	auto := g.input_rows
+	key(st, "", 126, {.Option})
+	key(st, "", 126, {.Option})
+	key(st, "", 126, {.Option})
+	testing.expect_value(t, chat_geom(app, gc, st.layout).input_rows, auto + 3)
+	key(st, "", 125, {.Option})
+	testing.expect_value(t, chat_geom(app, gc, st.layout).input_rows, auto + 2)
+	key(st, "º", 29, {.Option})
+	testing.expect_value(t, chat_geom(app, gc, st.layout).input_rows, auto)
+	// Smaller than its text: one row; the cursor's row stays in view.
+	c.cur = len(c.input)
+	for _ in 0 ..< 10 {
+		key(st, "", 125, {.Option})
+	}
+	g = chat_geom(app, gc, st.layout)
+	testing.expect_value(t, g.input_rows, 1)
+	rows := chat_input_rows(c, chat_input_cols(g))
+	testing.expect(t, chat_input_cursor_row(c, rows) == c.input_scroll)
+	key(st, "º", 29, {.Option})
+	// The pointer too: the line over the input dragged up, a double click resets it.
+	g = chat_geom(app, gc, st.layout)
+	mouse_down(st, g.x + g.w / 2, g.split_y, 1, false)
+	testing.expect(t, mouse.drag == .Chat_Split)
+	mouse_dragged(st, g.x + g.w / 2, g.split_y - 4 * LH)
+	mouse.drag = .None
+	relayout(st, W)
+	testing.expect(t, chat_geom(app, gc, st.layout).input_rows >= auto + 3)
+	g = chat_geom(app, gc, st.layout)
+	mouse_down(st, g.x + g.w / 2, g.split_y, 2, false)
+	relayout(st, W)
+	testing.expect_value(t, chat_geom(app, gc, st.layout).input_rows, auto)
+
+	// Enter sends: the chips in their places, the code after the question in order.
+	key(st, "\r", 36)
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.saved && !app.chat.sending}))
+	sync.mutex_lock(&f.mutex)
+	sent := strings.clone(f.submits[len(f.submits) - 1], context.temp_allocator) if len(f.submits) > 0 else ""
+	sync.mutex_unlock(&f.mutex)
+	v, _ := nav.json_line(sent, context.temp_allocator)
+	text := nav.jstr(v, "text")
+	testing.expect(t, strings.has_prefix(text, "Why does [src/cart.py:3-5](#zdit-sel-"), text)
+	testing.expect(t, strings.contains(text, ") round but [src/refund.py:2](#zdit-sel-"), text)
+	testing.expect(t, strings.index(text, `path="src/cart.py"`) < strings.index(text, `path="src/refund.py"`), text)
+	nav.app_tick(app)
+	testing.expect(t, strings.contains(string(c.doc.text), "Why does ▸cart.py:3–5 round but ▸refund.py:2 does not?"), string(c.doc.text))
+
+	// Ctrl-E with the cursor on no chip: the code of the thread's chips shows.
+	key(st, "\x05", 14, {.Control}, "e")
+	nav.app_tick(app)
+	testing.expect(t, strings.contains(string(c.doc.text), "▾ src/refund.py:2:12-15\n```py\nsum\n```"), string(c.doc.text))
+
+	// A narrower window keeps the transcript's first row on the same text.
+	relayout(st, W)
+	nav.chat_scroll(c, -2, len(c.rows))
+	relayout(st, W)
+	at := c.anchor
+	relayout(st, 1800)
+	g = chat_geom(app, gc, st.layout)
+	narrow := nav.chat_wrap(c, chat_wrap_cols(g))
+	if c.scroll < len(narrow) {
+		testing.expectf(t, narrow[c.scroll][0] <= at && at <= narrow[c.scroll][1], "byte %d not on row %v", at, narrow[c.scroll])
+	}
+	c.follow = true
+	relayout(st, W)
+
+	// A new message for the frame: two chips between words, the input taller by hand.
+	type(st, "And should ")
+	esc(st)
+	type(st, "1GVj")
+	cmd_l(st)
+	type(st, " round like ")
+	esc(st)
+	open_file(st, "cart")
+	type(st, "5GV")
+	cmd_l(st)
+	type(st, " does, or keep the fee exact? Answer in two short sentences.")
+	key(st, "", 126, {.Option})
+	key(st, "", 126, {.Option})
+	key(st, "", 123) // the cursor in the text, after "sentences"
+	testing.expect_value(t, len(c.draft), 2)
+
+	device := MTL.CreateSystemDefaultDevice()
+	if device == nil || !renderer_init(&st.r, device) {
+		return
+	}
+	glyph_cache_init(&st.r.gc, device, DEFAULT_FONT_SIZE, 2)
+	defer delete(st.r.insts)
+	c.cols = 70
+	png := ""
+	if d, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator); ok {
+		png = fmt.tprintf("%s/chat-inline-chips.png", d)
+	}
+	cap := offscreen_capture(t, st, 2000, 1400, png)
+	if cap.buffer != nil {
+		cap.buffer->release()
+	}
+	fmt.printfln("CHAT_RECT %d %d %d %d", st.layout.chat[0], st.layout.chat[1], st.layout.chat[2], st.layout.chat[3])
 }

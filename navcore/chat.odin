@@ -95,10 +95,12 @@ Chat_Link :: struct {
 	col:        int, // from 1, in characters; 0: the line's first non-blank
 }
 
-// A transcript line that names an attached selection: its bytes, and which one.
+// Transcript bytes that name an attached selection (a chip in a message, or the head
+// line of its shown text), and which one.
 Chat_Sel_Row :: struct {
 	start, end: int,
 	item, sel:  int,
+	chip:       bool, // a chip in the message's text
 }
 
 Chat_Msg_Kind :: enum u8 {
@@ -195,11 +197,17 @@ Chat :: struct {
 	scroll:     int, // first row shown
 	follow:     bool, // keep the last row in view
 	view_rows:  int, // rows the transcript area shows, set by the UI
-	// The message being typed: bytes, the cursor a byte offset; and the selections
-	// attached to it (Cmd-L in the code with a selection).
+	anchor:     int, // byte of the first row shown: kept in view when the width changes
+	anchor_cols: int, // the wrap width `anchor` was taken at (0: none)
+	// The message being typed: bytes, the cursor a byte offset; and the code chips in
+	// it (Cmd-L in the code with a selection): draft[k] is the k-th SEL_CHIP of input.
 	input:      [dynamic]u8,
 	cur:        int,
 	draft:      [dynamic]Code_Sel,
+	input_set:  int, // rows of the input set by hand (drag, Option-Up/Down); 0: by its text
+	input_scroll: int, // first input row shown
+	peek:       int, // the draft chip whose saved text shows in place of the transcript, plus one
+	peek_scroll: int, // its first line shown
 	has_pending: bool, // a message waits for the subscription
 	pending_sels: [dynamic]Code_Sel, // its selections
 	sel_rows:   [dynamic]Chat_Sel_Row,
@@ -317,6 +325,7 @@ chat_switch :: proc(app: ^App, id: string) {
 	c.has_pending = false
 	code_sels_free(&c.pending_sels)
 	clear(&c.expanded)
+	c.peek, c.anchor_cols = 0, 0
 	chat_models_clear(&c.models) // the picked model belongs to the thread left
 	c.pick, c.pick_wanted = .None, .None
 	chat_items_clear(c)
@@ -368,7 +377,7 @@ chat_send :: proc(app: ^App) {
 		return
 	}
 	item := Chat_Item{kind = .User, who = strings.clone("You", runtime.heap_allocator())}
-	append(&item.text, ..transmute([]u8)text)
+	append(&item.text, ..transmute([]u8)text) // its chips, in order: item.sels
 	for sel in c.draft {
 		append(&item.sels, code_sel_clone(sel))
 	}
@@ -379,7 +388,7 @@ chat_send :: proc(app: ^App) {
 	code_sels_free(&c.pending_sels)
 	c.pending_sels, c.draft = c.draft, {}
 	clear(&c.input)
-	c.cur = 0
+	c.cur, c.input_scroll, c.peek = 0, 0, 0
 	c.follow = true
 	c.dirty = true
 	if c.sub == nil {
@@ -411,7 +420,7 @@ chat_flush :: proc(app: ^App) {
 	chat_job(app, .Submit, line, pre = pre)
 	if !c.saved && !c.titled && c.can_title {
 		c.titled = true
-		title_text := c.pending if len(c.pending) > 0 else text
+		title_text := sel_text_plain(c.pending, c.pending_sels[:])
 		chat_job(app, .Title_Gen, engine_request("generate", {"kind", jq("title")}, {"root", jq(c.root)}, {"text", jq(title_text)}, {"thread_id", jq(c.thread_id)}), timeout = CHAT_TITLE_TIMEOUT)
 	}
 	delete(c.pending)
@@ -1196,19 +1205,54 @@ chat_build_doc :: proc(app: ^App) {
 			if len(text) == 0 {
 				text = "…" if it.open else ""
 			}
+			next := 0 // the next chip
 			for l in strings.split_lines_iterator(&text) {
-				line(c, &b, kind, l)
+				if strings.index(l, SEL_CHIP) < 0 || len(it.sels) == 0 {
+					line(c, &b, kind, l)
+					continue
+				}
+				// Each chip as ▸name:lines (▾ when its text shows): ▸ shows or hides the
+				// text, the name opens the file there.
+				Span :: struct {
+					lo, name, hi, k: int,
+				}
+				spans := make([dynamic]Span, context.temp_allocator)
+				lb := strings.builder_make(context.temp_allocator)
+				for r in l {
+					if r != SEL_CHIP_RUNE || next >= len(it.sels) {
+						if r != SEL_CHIP_RUNE {
+							strings.write_rune(&lb, r)
+						}
+						continue
+					}
+					lo := len(lb.buf)
+					strings.write_string(&lb, "▾" if c.expanded[{i, next}] else "▸")
+					name := len(lb.buf)
+					strings.write_string(&lb, code_sel_chip(it.sels[next]))
+					append(&spans, Span{lo, name, len(lb.buf), next})
+					next += 1
+				}
+				at := line(c, &b, kind, strings.to_string(lb))
+				for sp in spans {
+					sel := it.sels[sp.k]
+					append(&c.sel_rows, Chat_Sel_Row{at + sp.lo, at + sp.hi, i, sp.k, true})
+					append(&sel_links, Chat_Link{start = at + sp.name, end = at + sp.hi, path = sel.path, line = sel.start_line, col = sel.start_col})
+				}
 			}
-			// Attached code: one line each; expanded, its saved text as a code block.
+			// Shown code: under the message, its head line (the whole reference) and its
+			// saved text as a code block.
 			for sel, k in it.sels {
-				ref := code_sel_ref(sel)
 				open := c.expanded[{i, k}]
-				at := line(c, &b, .Sel_Head, fmt.tprintf("%s %s", "▾" if open else "▸", ref))
+				if !open {
+					continue
+				}
+				ref := code_sel_ref(sel)
+				at := line(c, &b, .Sel_Head, fmt.tprintf("▾ %s", ref))
 				head_end := len(b.buf)
 				ref_at := head_end - len(ref)
-				append(&c.sel_rows, Chat_Sel_Row{at, head_end, i, k})
+				append(&c.sel_rows, Chat_Sel_Row{at, head_end, i, k, false})
 				append(&sel_links, Chat_Link{start = ref_at, end = head_end, path = sel.path, line = sel.start_line, col = sel.start_col})
-				if open {
+				{
 					fence := sel_fence(sel.text)
 					line(c, &b, .Excerpt, fmt.tprintf("%s%s", fence, sel_fence_lang(sel.path)))
 					excerpt := strings.trim_suffix(sel.text, "\n")
@@ -1483,37 +1527,75 @@ chat_open_link :: proc(app: ^App, l: Chat_Link) -> bool {
 
 // ---------------------------------------------------------------- the input
 
+// Inserts typed or pasted text at the cursor. A chip's character in it is dropped:
+// only Cmd-L makes chips.
 chat_input_insert :: proc(c: ^Chat, s: string) {
-	inject_at(&c.input, c.cur, ..transmute([]u8)s)
-	c.cur += len(s)
+	clean, _ := strings.remove_all(s, SEL_CHIP, context.temp_allocator)
+	inject_at(&c.input, c.cur, ..transmute([]u8)clean)
+	c.cur += len(clean)
+	c.peek = 0
 }
 
-// Backspace: the character before the cursor; with `word`, the word before it.
+// Inserts a chip for `sel` (heap strings, now the draft's) at the cursor; the cursor
+// goes after it.
+chat_input_insert_chip :: proc(c: ^Chat, sel: Code_Sel) {
+	k := chat_chips_before(c, c.cur)
+	inject_at(&c.draft, k, sel)
+	inject_at(&c.input, c.cur, ..transmute([]u8)string(SEL_CHIP))
+	c.cur += len(SEL_CHIP)
+	c.peek = 0
+}
+
+// How many chips the input holds before byte `pos`.
+chat_chips_before :: proc(c: ^Chat, pos: int) -> int {
+	return strings.count(string(c.input[:min(pos, len(c.input))]), SEL_CHIP)
+}
+
+// Removes input bytes [lo, hi) and the chips in them.
+chat_input_remove :: proc(c: ^Chat, from, to: int) {
+	lo, hi := clamp(from, 0, len(c.input)), clamp(to, 0, len(c.input))
+	if lo >= hi {
+		return
+	}
+	k := chat_chips_before(c, lo)
+	n := strings.count(string(c.input[lo:hi]), SEL_CHIP)
+	for i in k ..< k + n {
+		code_sel_free(c.draft[i])
+	}
+	remove_range(&c.draft, k, k + n)
+	remove_range(&c.input, lo, hi)
+	if c.cur >= hi {
+		c.cur -= hi - lo
+	} else if c.cur > lo {
+		c.cur = lo
+	}
+	c.peek = 0
+}
+
+// Backspace: the character (or chip) before the cursor; with `word`, the word before it.
 chat_input_backspace :: proc(c: ^Chat, word: bool) {
 	if c.cur == 0 {
 		return
 	}
-	from := prev_cp(c.input[:], c.cur)
-	if word {
-		from = chat_word_left(c)
-	}
-	remove_range(&c.input, from, c.cur)
-	c.cur = from
+	chat_input_remove(c, chat_word_left(c) if word else prev_cp(c.input[:], c.cur), c.cur)
 }
 
+// Delete (fn-Backspace): the character (or chip) after the cursor; with `word`, the
+// word after it.
+chat_input_delete :: proc(c: ^Chat, word: bool) {
+	if c.cur >= len(c.input) {
+		return
+	}
+	chat_input_remove(c, c.cur, chat_word_right(c) if word else next_cp(c.input[:], c.cur))
+}
+
+// Moves the cursor a character (a chip is one) or, with `word`, a word (a chip is one).
 chat_input_move :: proc(c: ^Chat, delta: int, word: bool) {
 	switch {
 	case word && delta < 0:
 		c.cur = chat_word_left(c)
 	case word:
-		p := c.cur
-		for p < len(c.input) && c.input[p] == ' ' {
-			p += 1
-		}
-		for p < len(c.input) && c.input[p] != ' ' && c.input[p] != '\n' {
-			p = next_cp(c.input[:], p)
-		}
-		c.cur = p
+		c.cur = chat_word_right(c)
 	case delta < 0:
 		c.cur = prev_cp(c.input[:], c.cur)
 	case:
@@ -1522,15 +1604,81 @@ chat_input_move :: proc(c: ^Chat, delta: int, word: bool) {
 }
 
 @(private = "file")
+chat_is_space :: proc(b: u8) -> bool {
+	return b == ' ' || b == '\n'
+}
+
+@(private = "file")
+chat_chip_at :: proc(c: ^Chat, p: int) -> bool {
+	return p >= 0 && strings.has_prefix(string(c.input[p:]), SEL_CHIP)
+}
+
+@(private = "file")
 chat_word_left :: proc(c: ^Chat) -> int {
 	p := c.cur
-	for p > 0 && (c.input[p - 1] == ' ' || c.input[p - 1] == '\n') {
+	for p > 0 && chat_is_space(c.input[p - 1]) {
 		p -= 1
 	}
-	for p > 0 && c.input[p - 1] != ' ' && c.input[p - 1] != '\n' {
+	if chat_chip_at(c, p - len(SEL_CHIP)) {
+		return p - len(SEL_CHIP)
+	}
+	for p > 0 && !chat_is_space(c.input[p - 1]) && !chat_chip_at(c, p - len(SEL_CHIP)) {
 		p = prev_cp(c.input[:], p)
 	}
 	return p
+}
+
+@(private = "file")
+chat_word_right :: proc(c: ^Chat) -> int {
+	p := c.cur
+	for p < len(c.input) && chat_is_space(c.input[p]) {
+		p += 1
+	}
+	if chat_chip_at(c, p) {
+		return p + len(SEL_CHIP)
+	}
+	for p < len(c.input) && !chat_is_space(c.input[p]) && !chat_chip_at(c, p) {
+		p = next_cp(c.input[:], p)
+	}
+	return p
+}
+
+// The draft chip the cursor is on: just before it, else just after it; -1 when none.
+chat_chip_at_cursor :: proc(c: ^Chat) -> int {
+	switch {
+	case chat_chip_at(c, c.cur - len(SEL_CHIP)):
+		return chat_chips_before(c, c.cur) - 1
+	case chat_chip_at(c, c.cur):
+		return chat_chips_before(c, c.cur)
+	}
+	return -1
+}
+
+// Ctrl-E in the input: on a chip, shows its saved text in place of the transcript
+// (again, or any other key: back); elsewhere, shows or hides the code of the thread.
+chat_peek_toggle :: proc(c: ^Chat) {
+	switch k := chat_chip_at_cursor(c); {
+	case c.peek > 0:
+		c.peek = 0
+	case k >= 0:
+		c.peek = k + 1
+	case:
+		chat_sel_toggle_all(c)
+	}
+}
+
+// Ctrl-G in the input: opens the chip the cursor is on in the code, at its place (the
+// keyboard goes to the code; Cmd-L comes back to the draft, the cursor where it was).
+chat_open_chip :: proc(app: ^App) -> bool {
+	c := &app.chat
+	k := c.peek - 1 if c.peek > 0 else chat_chip_at_cursor(c)
+	if k < 0 || k >= len(c.draft) {
+		chat_set_status(c, "no code chip at the cursor (Cmd-L in the code adds one)", false)
+		return false
+	}
+	sel := c.draft[k]
+	c.peek = 0
+	return chat_open_link(app, {path = sel.path, line = sel.start_line, col = sel.start_col})
 }
 
 // Scrolls the transcript by `n` rows (of `total`); at the end it follows new text.
@@ -1960,15 +2108,9 @@ chat_attach_selection :: proc(app: ^App) -> bool {
 	c.tab = .Chat
 	chat_pick_close(c)
 	chat_start(app)
-	for old in c.draft {
-		if old.path == sel.path && old.start_line == sel.start_line && old.start_col == sel.start_col && old.end_line == sel.end_line && old.end_col == sel.end_col && old.text == sel.text {
-			code_sel_free(sel)
-			chat_set_status(c, fmt.tprintf("%s is attached already", code_sel_ref(old)), false)
-			return true
-		}
-	}
-	append(&c.draft, sel)
-	chat_set_status(c, fmt.tprintf("attached %s; type the question, Enter sends both", code_sel_ref(sel)), false)
+	c.cur = clamp(c.cur, 0, len(c.input))
+	chat_input_insert_chip(c, sel)
+	chat_set_status(c, fmt.tprintf("added %s · Ctrl-E shows it · Ctrl-G opens it", code_sel_ref(sel)), false)
 	return true
 }
 
@@ -2033,16 +2175,6 @@ code_sels_free :: proc(sels: ^[dynamic]Code_Sel) {
 		code_sel_free(sel)
 	}
 	clear(sels)
-}
-
-// Removes attachment `i` of the message being typed.
-chat_draft_remove :: proc(c: ^Chat, i: int) {
-	if i < 0 || i >= len(c.draft) {
-		return
-	}
-	code_sel_free(c.draft[i])
-	ordered_remove(&c.draft, i)
-	chat_set_status(c, "", false)
 }
 
 // Shows or hides the saved text of selection `sel` of item `item`.

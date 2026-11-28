@@ -505,18 +505,27 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        it waits for the first one. Default clears the thread's own model and level.
        Other threads and the ZDX config are not changed. A model keeps the thinking
        level shown when it has it.
-       Code: with code selected (v or V, or a drag), Cmd-L opens the pane and attaches
-       the selection to the message being typed; nothing is sent. It shows over the
-       input as path:line:column-range (partial lines are kept as selected); a click
-       opens that place, × or Backspace on an empty message drops it; select more and
-       Cmd-L again to attach another (from the code: the pane must not have the
-       keyboard). Enter sends the question with the exact text taken, in the message's
-       own text: after the question, one <zdit-selection v="1" ...> block per selection
-       holding the path, the range, and the text in a fenced code block (the format is
-       documented in navcore/selection_text.odin), so the model, the ZDX terminal chat,
-       and other surfaces see it as written. In zdit's transcript a message shows each
-       valid block as ▸ path:range: a click on it opens the file there, a click on ▸
-       (or Ctrl-E for all) shows the saved text, also when the file changed since.
+       Code: with code selected (v or V, or a drag), Cmd-L puts a chip of it (the file's
+       name and lines, e.g. cart.py:19–27) at the message's cursor and gives the
+       keyboard back to the message right after it; nothing is sent. The exact text is
+       kept, partial lines too. Esc gives the keyboard to the code and the message's
+       cursor waits there, so text and chips mix: type, Esc, select, Cmd-L, type on.
+       In the message a chip is one character: Left/Right and Option-Left/Right step
+       over it, Backspace or Delete removes it. With the cursor on a chip (just after
+       it, else just before it), Ctrl-E shows its code in place of the transcript
+       (Up/Down scroll, Esc back) and Ctrl-G opens it in the code at its place; Cmd-L
+       comes back to the message where it was. A click on a chip opens it too. Enter
+       sends the question with the chips in place: in the message's own text each chip
+       is a Markdown link and its code a <zdit-selection v="2" ...> block after the
+       question (the format is documented in navcore/selection_text.odin), so the
+       model, the ZDX terminal chat, and other surfaces read it as written; messages
+       from before (v="1") still show their code. In the transcript a sent chip shows
+       as ▸name:lines in its place: its name opens the file there, ▸ shows its saved
+       text under the message (also when the file changed since); Ctrl-E with the
+       cursor on no chip shows or hides all of them.
+       The input takes 1 to 6 rows by its text. Option-Up / Option-Down make it a row
+       taller / shorter (down to one; the transcript keeps two), Option-0 gives it back
+       to its text; or drag the line over it, and double-click that line to reset.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell, in the folder) starts the first time and

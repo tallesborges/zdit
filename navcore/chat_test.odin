@@ -191,13 +191,17 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 			// A saved message with its selections: one partial line, one through a line
 			// break (the file changed since: the saved text is what shows).
 			// The blocks are in the message's text, as zdit sent them.
-			text := sel_text_compose("why?", {
+			// Version 2 (chips in place), then an older version 1 message.
+			sels := []Code_Sel {
 				{path = "src/main.odin", start_line = 3, start_col = 1, end_line = 3, end_col = 5, text = "main"},
 				{path = "notes.md", start_line = 1, start_col = 3, end_line = 2, end_col = 1, text = "Old notes ``` x\n"},
-			})
+			}
+			text := sel_text_compose("Why does " + SEL_CHIP + " differ from " + SEL_CHIP + "?", sels)
+			old := sel_text_v1("an old one", sels[:1])
 			fake_send(fd, fmt.tprintf(`{{"reply":"view","body":{{"id":"s","title":"Selections","run":null,"activity":[` +
 				`{{"type":"message","role":"user","speaker":"You","time":"09:00 PM","text":%s}},` +
-				`{{"type":"message","role":"assistant","speaker":"Z","time":"09:00 PM","text":"Because."}}]}}}}`, jq(text)))
+				`{{"type":"message","role":"assistant","speaker":"Z","time":"09:00 PM","text":"Because."}},` +
+				`{{"type":"message","role":"user","speaker":"You","time":"09:01 PM","text":%s}}]}}}}`, jq(text), jq(old)))
 		case id == new_id:
 			fake_send(fd, `{"reply":"view","body":{"id":"n","title":"Greeting","run":null,"activity":[` +
 				`{"type":"message","role":"user","speaker":"You","time":"08:00 PM","text":"hi"},` +
@@ -591,10 +595,12 @@ test_chat_models :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(c.models.pending), 0)
 }
 
-// Code attached with Cmd-L: a snapshot of the selection (partial lines kept, exact
-// text), shown over the input until sent, removable; sent with the question as
-// structured selections; a saved message shows each as a reference that opens the
-// file at its place, and expands to the saved text, also when the file changed.
+// Code chips with Cmd-L: a snapshot of the selection (partial lines kept, exact text)
+// put at the message's cursor, which stays where it was while the code has the
+// keyboard; several chips between words; each one character for the cursor and
+// Backspace; Ctrl-E shows its code, Ctrl-G opens it. Sent in order in the message's
+// own text; a saved message shows each chip in its place, which opens the file there
+// and expands to the saved text, also when the file changed; version 1 messages too.
 @(test)
 test_chat_selections :: proc(t: ^testing.T) {
 	tmp, _ := os.temp_directory(context.temp_allocator)
@@ -618,90 +624,134 @@ test_chat_selections :: proc(t: ^testing.T) {
 	c.socket = strings.clone(f.path)
 	testing.expect(t, open_path(&app, "src/main.odin"))
 	app.mode = .Normal
-
-	// No selection: nothing to attach (Cmd-L shows the pane as before).
-	testing.expect(t, !chat_attach_selection(&app))
-	// A partial selection over a line break, with a non-ASCII character: `x := "é"\n}`
-	// from line 4 column 2 to line 5 column 1 (inclusive, as v selects).
 	d := app.doc
-	from := line_start(d, 3) + 1
-	app.view.cursor = from
-	handle_event(&app, 'v')
-	app.view.cursor = line_start(d, 4)
+	select :: proc(app: ^App, from, to: int, kind: rune = 'v') {
+		app.chat.keys = false // the code has the keyboard
+		handle_event(app, Key.Escape)
+		app.view.cursor = from
+		handle_event(app, kind)
+		app.view.cursor = to
+	}
+
+	// No selection: nothing to add (Cmd-L shows the pane as before).
+	testing.expect(t, !chat_attach_selection(&app))
+	// Typed text, then a chip at the cursor: a partial selection over a line break with
+	// a non-ASCII character (`x := "é"\n}`, line 4 column 2 to line 5 column 1).
+	chat_input_insert(c, "Why does  differ from ?")
+	c.cur = len("Why does ")
+	select(&app, line_start(d, 3) + 1, line_start(d, 4))
 	testing.expect(t, chat_attach_selection(&app))
 	testing.expect(t, c.shown && c.keys && app.visual.kind == .None)
 	testing.expect_value(t, len(c.draft), 1)
-	sel := c.draft[0]
-	testing.expect_value(t, sel.text, "x := \"é\"\n}")
-	testing.expect_value(t, code_sel_ref(sel), "src/main.odin:4:2-5:2")
-	// The same selection again is not attached twice; another one is.
-	app.chat.keys = false
-	app.view.cursor = from
-	handle_event(&app, 'v')
-	app.view.cursor = line_start(d, 4)
-	testing.expect(t, chat_attach_selection(&app))
-	testing.expect_value(t, len(c.draft), 1)
-	app.chat.keys = false
-	handle_event(&app, Key.Escape)
-	app.view.cursor = line_start(d, 2)
-	handle_event(&app, 'V') // a whole line, through its break
+	testing.expect_value(t, c.draft[0].text, "x := \"é\"\n}")
+	testing.expect_value(t, code_sel_ref(c.draft[0]), "src/main.odin:4:2-5:2")
+	testing.expect_value(t, code_sel_chip(c.draft[0]), "main.odin:4–5")
+	testing.expect_value(t, c.cur, len("Why does ") + len(SEL_CHIP)) // right after it
+	// Back to the code: the message's cursor stays. A second chip (a whole line) at the
+	// cursor after moving it to the second gap with the keys.
+	for _ in 0 ..< len(" differ from ") {
+		chat_input_move(c, 1, false)
+	}
+	select(&app, line_start(d, 2), line_start(d, 2), 'V')
 	testing.expect(t, chat_attach_selection(&app))
 	testing.expect_value(t, len(c.draft), 2)
 	testing.expect_value(t, c.draft[1].text, "main :: proc() {\n")
 	testing.expect_value(t, code_sel_ref(c.draft[1]), "src/main.odin:3:1-4:1")
-	// Removed, and attached again.
-	chat_draft_remove(c, 1)
+	testing.expect_value(t, string(c.input[:]), "Why does " + SEL_CHIP + " differ from " + SEL_CHIP + "?")
+	// A third one between them, then removed with one Backspace; the others keep their
+	// order. Left steps over a chip at once; Option-Left too.
+	c.cur = len("Why does ") + len(SEL_CHIP) + len(" differ")
+	select(&app, line_start(d, 0), line_start(d, 0) + 6)
+	testing.expect(t, chat_attach_selection(&app))
+	testing.expect_value(t, len(c.draft), 3)
+	testing.expect_value(t, c.draft[1].text, "package")
+	chat_input_backspace(c, false)
+	testing.expect_value(t, len(c.draft), 2)
+	testing.expect_value(t, c.draft[1].text, "main :: proc() {\n")
+	c.cur = len("Why does ") + len(SEL_CHIP)
+	chat_input_move(c, -1, false)
+	testing.expect_value(t, c.cur, len("Why does "))
+	chat_input_move(c, 1, true) // a word to the right: the chip
+	testing.expect_value(t, c.cur, len("Why does ") + len(SEL_CHIP))
+	// Typed or pasted text never makes a chip.
+	chat_input_insert(c, SEL_CHIP)
+	testing.expect_value(t, len(c.draft), 2)
+	testing.expect_value(t, strings.count(string(c.input[:]), SEL_CHIP), 2)
+	// Ctrl-E on the chip: its saved code; again: back. Ctrl-G opens it in the code at
+	// its line and column; the message's cursor stays.
+	chat_peek_toggle(c)
+	testing.expect_value(t, c.peek, 1)
+	chat_peek_toggle(c)
+	testing.expect_value(t, c.peek, 0)
+	keep := c.cur
+	testing.expect(t, chat_open_chip(&app))
+	testing.expect_value(t, line_of(app.doc, app.view.cursor), 3)
+	testing.expect_value(t, app.view.cursor, line_start(app.doc, 3) + 1)
+	testing.expect(t, !c.keys && c.cur == keep)
+	// Forward Delete on a chip removes it too; put it back.
+	c.cur = len("Why does ")
+	chat_input_delete(c, false)
 	testing.expect_value(t, len(c.draft), 1)
+	select(&app, line_start(d, 3) + 1, line_start(d, 4))
+	testing.expect(t, chat_attach_selection(&app))
 
-	// Sent with the question as one ordinary submit (no new field or capability): the
-	// selection is a block in the message's text; the draft is empty.
+	// Sent as one ordinary submit: the chips as links in their places, the blocks after
+	// the question in chip order.
 	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.sub_ready}))
-	chat_input_insert(c, "what is x?")
 	chat_send(&app)
 	testing.expect_value(t, len(c.draft), 0)
 	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.saved && !app.chat.sending}))
 	sync.mutex_lock(&f.mutex)
 	submit := strings.clone(f.lines[len(f.lines) - 1], context.temp_allocator) if len(f.lines) > 0 else ""
 	sync.mutex_unlock(&f.mutex)
-	want := "what is x?\n\n<zdit-selection v=\"1\" path=\"src/main.odin\" start=\"4:2\" end=\"5:2\" bytes=\"11\">\n```odin\nx := \"é\"\n}\n```\n</zdit-selection>"
-	testing.expect(t, strings.contains(submit, fmt.tprintf(`"text":%s,`, jq(want))), submit)
+	v, _ := json_line(submit, context.temp_allocator)
+	sent := jstr(v, "text")
 	testing.expect(t, !strings.contains(submit, `"selections"`), submit)
+	testing.expect(t, strings.has_prefix(sent, "Why does [src/main.odin:4-5](#zdit-sel-"), sent)
+	testing.expect(t, strings.contains(sent, ") differ from [src/main.odin:3](#zdit-sel-"), sent)
+	i1 := strings.index(sent, `path="src/main.odin" start="4:2"`)
+	i2 := strings.index(sent, `path="src/main.odin" start="3:1"`)
+	testing.expect(t, i1 > 0 && i2 > i1, sent)
+	q, back := sel_text_parse(sent)
+	testing.expect_value(t, q, "Why does " + SEL_CHIP + " differ from " + SEL_CHIP + "?")
+	testing.expect(t, len(back) == 2 && back[0].text == "x := \"é\"\n}" && back[1].text == "main :: proc() {\n")
+	code_sels_free(&back)
+	delete(back)
 
-	// A saved thread: its references and their saved text.
+	// A saved thread: chips in place (version 2) and at the end (version 1).
 	chat_open_thread(&app, SEL_ID, "Selections")
-	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return !app.chat.loading && app.chat.doc != nil && len(app.chat.items) == 2}))
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return !app.chat.loading && app.chat.doc != nil && len(app.chat.items) == 3}))
 	text := string(c.doc.text)
-	testing.expect(t, strings.contains(text, "why?\n▸ src/main.odin:3:1-5\n▸ notes.md:1:3-2:1\n"), text)
+	testing.expect(t, strings.contains(text, "Why does ▸main.odin:3 differ from ▸notes.md:1?"), text)
+	testing.expect(t, strings.contains(text, "an old one\n▸main.odin:3"), text)
 	testing.expect(t, !strings.contains(text, "Old notes"))
-	// The reference opens the file at its line and column.
-	var_link := -1
+	// The chip's name opens the file at its line and column.
+	link := -1
 	for l, i in c.links {
-		if l.path == "src/main.odin" && l.line == 3 {
-			var_link = i
+		if l.path == "src/main.odin" && l.line == 3 && link < 0 {
+			link = i
 		}
 	}
-	testing.expect(t, var_link >= 0)
-	if var_link >= 0 {
-		l := c.links[var_link]
-		testing.expect_value(t, text[l.start:l.end], "src/main.odin:3:1-5")
+	testing.expect(t, link >= 0)
+	if link >= 0 {
+		l := c.links[link]
+		testing.expect_value(t, text[l.start:l.end], "main.odin:3")
 		testing.expect(t, chat_open_link(&app, l))
 		testing.expect_value(t, app.doc.path, "src/main.odin")
-		testing.expect_value(t, line_of(app.doc, app.view.cursor), 2)
 		testing.expect_value(t, app.view.cursor, line_start(app.doc, 2))
 	}
-	// Ctrl-E: the saved text, as a code block (a fence longer than the text's).
-	chat_sel_toggle_all(c)
+	// Ctrl-E (the cursor on no chip): every chip's saved text, under its message.
+	chat_peek_toggle(c)
 	app_tick(&app)
 	text = string(c.doc.text)
-	testing.expect(t, strings.contains(text, "▾ notes.md:1:3-2:1\n````md\nOld notes ``` x\n````"), text)
-	testing.expect(t, strings.contains(text, "▾ src/main.odin:3:1-5\n```odin\nmain\n```"), text)
-	// One closes on its own (a click on its ▸ mark).
-	row, on := chat_sel_row_at(c, strings.index(text, "▾ notes.md"))
-	testing.expect(t, on && row.sel == 1)
+	testing.expect(t, strings.contains(text, "▾notes.md:1?\n▾ src/main.odin:3:1-5\n```odin\nmain\n```\n▾ notes.md:1:3-2:1\n````md\nOld notes ``` x\n````"), text)
+	// One closes with its ▸ mark.
+	row, on := chat_sel_row_at(c, strings.index(text, "▾notes.md"))
+	testing.expect(t, on && row.sel == 1 && row.chip)
 	chat_sel_toggle(c, row.item, row.sel)
 	app_tick(&app)
 	testing.expect(t, !strings.contains(string(c.doc.text), "Old notes"))
-	testing.expect(t, strings.contains(string(c.doc.text), "```odin\nmain\n```"))
+	testing.expect(t, strings.contains(string(c.doc.text), "▸notes.md:1?"))
 }
 
 @(private = "file")
@@ -709,46 +759,74 @@ sel_eq :: proc(a, b: Code_Sel) -> bool {
 	return a.path == b.path && a.start_line == b.start_line && a.start_col == b.start_col && a.end_line == b.end_line && a.end_col == b.end_col && a.text == b.text
 }
 
-// The text format of attached code (selection_text.odin) gives back the question and
-// every selection exactly: partial lines, non-ASCII text, line breaks or none at the
-// end, CRLF, fences and block markers inside the excerpt, text ZDX's thread view would
-// strip, odd paths, several blocks. Anything that is not a whole valid block stays text.
+// A version 1 message (the blocks after the question, no chips), as zdit wrote it.
+sel_text_v1 :: proc(question: string, sels: []Code_Sel) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, question)
+	for sel in sels {
+		strings.write_string(&b, "\n\n")
+		sel_text_block(&b, sel, "")
+	}
+	return strings.to_string(b)
+}
+
+// The text format of code chips (selection_text.odin) gives back the question with
+// each chip in its place and every selection exactly: partial lines, non-ASCII text,
+// line breaks or none at the end, CRLF, fences, chip links, and block markers inside
+// the excerpt, text ZDX's thread view would strip, odd paths. Version 1 messages read
+// as before. Anything that is not a whole valid block stays text.
 @(test)
 test_selection_text :: proc(t: ^testing.T) {
 	sels := []Code_Sel {
 		{path = "src/a.odin", start_line = 4, start_col = 2, end_line = 5, end_col = 2, text = "x := \"é\"\n}"},
-		{path = "dir with space/q\"uote\\.md", start_line = 1, start_col = 1, end_line = 3, end_col = 1, text = "````\n<zdit-selection v=\"1\" path=\"x\" start=\"1:1\" end=\"1:2\" bytes=\"1\">\n</zdit-selection>\n"},
+		{path = "dir with space/q\"uote\\[x].md", start_line = 1, start_col = 1, end_line = 3, end_col = 1, text = "````\n<zdit-selection v=\"2\" ref=\"a-1\" path=\"x\" start=\"1:1\" end=\"1:2\" bytes=\"1\">\n[x](#zdit-sel-a-1)\n</zdit-selection>\n"},
 		{path = "Makefile", start_line = 2, start_col = 7, end_line = 2, end_col = 20, text = "a\r\nb <media>/tmp/x</media> & &lt; <followups>"},
 		{path = "z.txt", start_line = 9, start_col = 1, end_line = 9, end_col = 2, text = "\n"},
 	}
-	text := sel_text_compose("why does it fail?\nsecond line", sels)
+	prose := "Why does " + SEL_CHIP + " fail\nwhen " + SEL_CHIP + SEL_CHIP + " and [a](#b) " + SEL_CHIP + "?"
+	text := sel_text_compose(prose, sels)
 	question, got := sel_text_parse(text)
-	defer {
-		code_sels_free(&got)
-		delete(got)
-	}
-	testing.expect_value(t, question, "why does it fail?\nsecond line")
+	testing.expect_value(t, question, prose)
 	testing.expect_value(t, len(got), len(sels))
 	for s, i in sels {
 		if i < len(got) {
 			testing.expectf(t, sel_eq(got[i], s), "selection %d: %v", i, got[i])
 		}
 	}
+	code_sels_free(&got)
+	delete(got)
+	// For people: links in the question, the path's brackets kept out of the label.
+	testing.expect(t, strings.has_prefix(text, "Why does [src/a.odin:4-5](#zdit-sel-"), text)
+	testing.expect(t, strings.contains(text, "[dir with space/q\"uote\\(x).md:1-2](#zdit-sel-"), text)
+	testing.expect_value(t, sel_text_plain(prose, sels[:]), "Why does src/a.odin:4-5 fail\nwhen dir with space/q\"uote\\(x).md:1-2Makefile:2 and [a](#b) z.txt:9?")
 	// The thread view strips <media> and <followups>: the escaped excerpt holds neither.
 	testing.expect(t, !strings.contains(text, "<media>") && !strings.contains(text, "<followups>"))
-	testing.expect(t, strings.contains(text, ` bytes="`) && strings.contains(text, `esc="html"`))
-	// The fence is longer than the excerpt's backticks.
-	testing.expect(t, strings.contains(text, "`````md\n````\n"), text)
-	// Selections alone, and a message the view trimmed (leading and trailing space).
-	q2, g2 := sel_text_parse(strings.concatenate({"  \n", sel_text_compose("", sels[:1]), "\n  "}, context.temp_allocator))
-	testing.expect(t, q2 == "" && len(g2) == 1 && sel_eq(g2[0], sels[0]))
+	// Trimmed as the thread view trims, and a message of chips only.
+	q2, g2 := sel_text_parse(strings.concatenate({"  \n", sel_text_compose(SEL_CHIP, sels[:1]), "\n  "}, context.temp_allocator))
+	testing.expect(t, q2 == SEL_CHIP && len(g2) == 1 && sel_eq(g2[0], sels[0]), q2)
 	code_sels_free(&g2)
 	delete(g2)
+	// Version 1: the chips at the end of the question.
+	q1, g1 := sel_text_parse(sel_text_v1("why?\nreally", sels[:2]))
+	testing.expect_value(t, q1, "why?\nreally\n" + SEL_CHIP + " " + SEL_CHIP)
+	testing.expect(t, len(g1) == 2 && sel_eq(g1[0], sels[0]) && sel_eq(g1[1], sels[1]))
+	code_sels_free(&g1)
+	delete(g1)
+	// A block whose chip is gone from the question goes at the end; a chip whose block
+	// is gone stays text.
+	one := sel_text_compose("a " + SEL_CHIP + " b " + SEL_CHIP, sels[:2])
+	link_end := strings.index(one, ")") + 1
+	lost_chip := strings.concatenate({one[:2], one[link_end:]}, context.temp_allocator)
+	q3, g3 := sel_text_parse(lost_chip)
+	testing.expect(t, len(g3) == 2 && sel_eq(g3[0], sels[1]) && sel_eq(g3[1], sels[0]), q3)
+	testing.expect(t, strings.has_prefix(q3, "a  b " + SEL_CHIP + "\n" + SEL_CHIP), q3)
+	code_sels_free(&g3)
+	delete(g3)
 	// Invalid blocks stay text: another version, a wrong byte count, no closing tag, a
 	// block that does not start a line, a bad range.
-	good := sel_text_compose("", sels[:1])
+	good := sel_text_v1("", sels[:1])[2:]
 	bad := []string {
-		strings.concatenate({"q\n\n", `<zdit-selection v="2"`, good[len(`<zdit-selection v="1"`):]}, context.temp_allocator),
+		strings.concatenate({"q\n\n", `<zdit-selection v="3"`, good[len(`<zdit-selection v="1"`):]}, context.temp_allocator),
 		strings.concatenate({"q\n\n", strings.replace_all(good, `bytes="11"`, `bytes="10"`, context.temp_allocator) or_else ""}, context.temp_allocator),
 		strings.concatenate({"q\n\n", good[:len(good) - len(SEL_TEXT_CLOSE)]}, context.temp_allocator),
 		strings.concatenate({"q ", good}, context.temp_allocator),
@@ -760,9 +838,4 @@ test_selection_text :: proc(t: ^testing.T) {
 		code_sels_free(&g)
 		delete(g)
 	}
-	// A valid block next to a bad one: only the valid one folds.
-	q3, g3 := sel_text_parse(strings.concatenate({bad[0], "\n\n", good}, context.temp_allocator))
-	testing.expect(t, len(g3) == 1 && q3 == strings.trim_space(bad[0]))
-	code_sels_free(&g3)
-	delete(g3)
 }

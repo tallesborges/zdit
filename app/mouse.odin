@@ -13,6 +13,7 @@ Drag :: enum u8 {
 	Divider, // resizing the folder tree
 	Pane_Divider, // resizing the Git sidebar (its left edge)
 	Chat_Divider, // resizing the chat pane (its left edge)
+	Chat_Split, // resizing the chat pane's input (the line over it)
 	Code, // selecting text
 	Bar, // moving a scroll bar thumb (drag_bar)
 }
@@ -26,7 +27,8 @@ Mouse :: struct {
 	on_chat_divider: bool, // over the chat pane's left edge
 	chat_row:      int, // the chat pane's Threads or picker row under the pointer plus one; 0 when none
 	chat_model:    bool, // over the chat pane's model label
-	chat_chip:     int, // the chat pane's attachment under the pointer plus one; 0 when none
+	chat_chip:     int, // the chat input's chip under the pointer plus one; 0 when none
+	on_chat_split: bool, // over the line over the chat input
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	on_terminal:   bool, // over the terminal button, right of it
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
@@ -40,7 +42,7 @@ Mouse :: struct {
 	on_tab:        int, // with .Tab: the tab plus one
 	scroll_acc:    f64, // scrolled lines not applied yet (trackpads scroll by pixels)
 	scroll_target: int, // 1: tree, 2: code
-	cursor:        int, // 0: arrow, 1: I-beam, 2: resize, 3: hand; the one last set
+	cursor:        int, // 0: arrow, 1: I-beam, 2: resize, 3: hand, 4: resize up-down; the one last set
 	events:        int, // mouse events handled, except drags (for --selftest-mouse)
 }
 
@@ -371,6 +373,8 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 			app.tree_cols = cols
 			st.dirty = true
 		}
+	case .Chat_Split:
+		chat_split_drag(st, y)
 	case .Chat_Divider:
 		tree_cols := l.side_cols if l.side_w > 0 else 0
 		cols := nav.chat_drag_cols(st.px_w / gc.cell_w, tree_cols, (st.px_w - x - gc.cell_w / 4) / gc.cell_w)
@@ -559,6 +563,8 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 			msgSend(^NS.Cursor, NS.Cursor, "resizeLeftRightCursor")->set()
 		case 3:
 			NS.Cursor.pointingHandCursor()->set()
+		case 4:
+			msgSend(^NS.Cursor, NS.Cursor, "resizeUpDownCursor")->set()
 		case:
 			NS.Cursor.arrowCursor()->set()
 		}

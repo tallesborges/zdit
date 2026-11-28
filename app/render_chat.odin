@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:strings"
 import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 
@@ -18,7 +19,7 @@ CHAT_TAB_NAMES := [nav.Chat_Tab]string {
 }
 
 CHAT_INPUT_MAX_ROWS :: 6
-CHAT_CHIPS_MAX :: 4 // attachment rows shown over the input; the last says how many more
+CHAT_BODY_MIN :: 2 // transcript rows the input leaves at least
 
 // Where the pane's parts are.
 Chat_Geom :: struct {
@@ -30,8 +31,8 @@ Chat_Geom :: struct {
 	status_y:    int,
 	input_y:     int, // the input box (its top line)
 	input_rows:  int,
-	chips_y:     int, // the attachments of the message being typed, over the input
-	chip_rows:   int,
+	input_max:   int, // most rows the input may take (the transcript keeps two)
+	split_y:     int, // the line over the input: drag it to set the input's height
 	tab_x, tab_w: [nav.Chat_Tab]int,
 }
 
@@ -51,12 +52,49 @@ layout_chat_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout) {
 	}
 	g := chat_geom(app, gc, l^)
 	c.view_rows = g.body_rows
-	rows := nav.chat_wrap(c, chat_wrap_cols(g))
+	wrap := chat_wrap_cols(g)
+	rows := nav.chat_wrap(c, wrap)
 	last := max(len(rows) - g.body_rows, 0)
-	if c.follow {
+	switch {
+	case c.follow:
 		c.scroll = last
+	case c.anchor_cols > 0 && c.anchor_cols != wrap:
+		// The width changed: the row that holds the text shown first before.
+		for row, i in rows {
+			if row[1] > c.anchor || i == len(rows) - 1 {
+				c.scroll = i
+				break
+			}
+		}
 	}
 	c.scroll = clamp(c.scroll, 0, last)
+	if c.scroll < len(rows) {
+		c.anchor, c.anchor_cols = rows[c.scroll][0], wrap
+	}
+	// The input shows the cursor's row.
+	irows := chat_input_rows(c, chat_input_cols(g))
+	cur := chat_input_cursor_row(c, irows)
+	if cur < c.input_scroll {
+		c.input_scroll = cur
+	} else if cur >= c.input_scroll + g.input_rows {
+		c.input_scroll = cur - g.input_rows + 1
+	}
+	c.input_scroll = clamp(c.input_scroll, 0, max(len(irows) - g.input_rows, 0))
+}
+
+// Text cells per input row (after the › mark).
+chat_input_cols :: proc(g: Chat_Geom) -> int {
+	return max(g.cols - 2, 1)
+}
+
+// The input row that holds the cursor.
+chat_input_cursor_row :: proc(c: ^nav.Chat, rows: [][2]int) -> int {
+	for row, i in rows {
+		if c.cur >= row[0] && c.cur <= row[1] && (c.cur < row[1] || i == len(rows) - 1 || rows[i + 1][0] > row[1]) {
+			return i
+		}
+	}
+	return max(len(rows) - 1, 0)
 }
 
 // Transcript text is indented two cells under its headers.
@@ -75,13 +113,16 @@ chat_geom :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (g: Chat_Geom) 
 		g.tab_x[tab], g.tab_w[tab] = x - cw / 2, w + cw
 		x += w + 2 * cw
 	}
-	g.input_rows = clamp(len(chat_input_rows(&app.chat, g.cols - 2)), 1, CHAT_INPUT_MAX_ROWS)
 	bottom := l.text_h - lh / 4
-	g.input_y = bottom - g.input_rows * lh - lh / 4
-	g.chip_rows = min(len(app.chat.draft), CHAT_CHIPS_MAX)
-	g.chips_y = g.input_y - lh / 4 - g.chip_rows * lh
-	g.status_y = (g.chips_y if g.chip_rows > 0 else g.input_y) - lh
 	g.body_y = lh + lh / 4
+	// The input's height: its text's rows (1 to 6), or the rows set by hand, never so
+	// many that the transcript has fewer than two.
+	g.input_max = max((bottom - lh / 4 - lh - g.body_y) / lh - CHAT_BODY_MIN, 1)
+	auto := clamp(len(chat_input_rows(&app.chat, chat_input_cols(g))), 1, CHAT_INPUT_MAX_ROWS)
+	g.input_rows = clamp(app.chat.input_set if app.chat.input_set > 0 else auto, 1, g.input_max)
+	g.input_y = bottom - g.input_rows * lh - lh / 4
+	g.split_y = g.input_y - lh / 8
+	g.status_y = g.input_y - lh
 	g.body_rows = max((g.status_y - g.body_y) / lh, 1)
 	return
 }
@@ -90,26 +131,46 @@ in_chat_pane :: proc(l: Layout, x, y: int) -> bool {
 	return l.chat[2] > 0 && pane_in_rect(x, y, l.chat)
 }
 
-// The input's rows at `cols` cells: byte ranges, a line break ends a row.
+// The input's rows at `cols` cells: byte ranges. A line break ends a row; a chip is
+// never split: one that does not fit starts the next row.
 chat_input_rows :: proc(c: ^nav.Chat, cols: int) -> [][2]int {
 	rows := make([dynamic][2]int, context.temp_allocator)
 	text := c.input[:]
 	w := max(cols, 1)
-	p, start, col := 0, 0, 0
+	p, start, col, k := 0, 0, 0, 0
+	brk, brk_k := -1, 0 // after the row's last space, and the chips before it
 	for p < len(text) {
 		if text[p] == '\n' {
 			append(&rows, [2]int{start, p})
 			p += 1
-			start, col = p, 0
+			start, col, brk = p, 0, -1
 			continue
 		}
-		_, n := utf8.decode_rune(text[p:])
-		if col == w {
-			append(&rows, [2]int{start, p})
-			start, col = p, 0
+		ch, n := utf8.decode_rune(text[p:])
+		cells := 1
+		chip := ch == nav.SEL_CHIP_RUNE && k < len(c.draft)
+		if chip {
+			cells = nav.code_sel_chip_cells(c.draft[k])
 		}
-		col += 1
+		if col > 0 && col + cells > w {
+			if ch != ' ' && brk > start {
+				// Back to the last space: the word goes to the next row whole.
+				append(&rows, [2]int{start, brk})
+				start, p, k, col, brk = brk, brk, brk_k, 0, -1
+				continue
+			}
+			append(&rows, [2]int{start, p})
+			start, col, brk = p, 0, -1
+		}
+		if chip {
+			k += 1
+			brk, brk_k = p + max(n, 1), k // a chip ends a word too
+		}
+		col += cells
 		p += max(n, 1)
+		if ch == ' ' {
+			brk, brk_k = p, k
+		}
 	}
 	append(&rows, [2]int{start, len(text)})
 	return rows[:]
@@ -152,6 +213,8 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	switch {
 	case c.pick != .None:
 		build_chat_pick(r, app, g)
+	case c.peek > 0 && c.peek <= len(c.draft):
+		build_chat_peek(r, app, g)
 	case c.tab == .Chat:
 		build_chat_transcript(r, app, g)
 	case:
@@ -179,8 +242,10 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status, color = "ZDX is working… (Ctrl-C stops)", C_ACCENT
 	case len(status) == 0 && c.keys && c.tab == .Threads:
 		status = "Enter opens · n new · r reload · Tab chat"
+	case c.peek > 0 && c.peek <= len(c.draft):
+		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
 	case len(status) == 0 && c.keys && len(c.draft) > 0:
-		status = "Enter sends the question with the code · Backspace on an empty line drops the last"
+		status = "Enter sends · on a chip: Ctrl-E its code, Ctrl-G open, Backspace remove"
 	case len(status) == 0 && c.keys:
 		status = "Enter sends · Ctrl-L model · Ctrl-T thinking · Cmd-N new · Tab threads"
 	}
@@ -191,55 +256,87 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	typing := c.keys && c.pick == .None
 
-	// The attachments, one row each: the reference (a click opens it) and × (drops it).
-	for i in 0 ..< g.chip_rows {
-		y := g.chips_y + i * lh
-		if i == CHAT_CHIPS_MAX - 1 && len(c.draft) > CHAT_CHIPS_MAX {
-			push_clipped(r, fmt.tprintf("+%d more attached", len(c.draft) - i), g.text_x + 2 * cw, y, C_DIM, g.cols - 2)
-			continue
-		}
-		hover := mouse.chat_chip == i + 1
-		push_rect(r, g.text_x, y + lh / 10, (g.cols) * cw, lh - lh / 5, C_TREE_HOVER if hover else C_SELECT_DIM)
-		push_str(r, "▸", g.text_x + cw / 2, y, C_ACCENT)
-		push_clipped(r, nav.code_sel_ref(c.draft[i]), g.text_x + 2 * cw, y, KIND_COLOR[.Link], g.cols - 5)
-		push_str(r, "×", g.text_x + (g.cols - 2) * cw, y, C_FG if hover else C_DIM)
-	}
-
-	// The input box.
-	push_rect(r, g.x + pane_edge(gc), g.input_y - lh / 8, g.w - pane_edge(gc), max(1, cw / 8), C_BORDER)
+	// The line over the input (drag it to set the input's height), then the input:
+	// text, and each chip as its file's name and lines on a tinted box.
+	split := C_SELECT if mouse.on_chat_split || mouse.drag == .Chat_Split else C_BORDER
+	push_rect(r, g.x + pane_edge(gc), g.split_y, g.w - pane_edge(gc), max(1, cw / 8), split)
 	push_str(r, "›", g.text_x, g.input_y, C_ACCENT if c.keys else C_DIM)
 	ix := g.text_x + 2 * cw
-	rows := chat_input_rows(c, g.cols - 2)
-	cur_row := len(rows) - 1
-	for row, i in rows {
-		if c.cur >= row[0] && c.cur <= row[1] {
-			cur_row = i
-			break
-		}
-	}
-	first := clamp(cur_row - g.input_rows + 1, 0, max(len(rows) - g.input_rows, 0))
+	rows := chat_input_rows(c, chat_input_cols(g))
+	cur_row := chat_input_cursor_row(c, rows)
+	first := c.input_scroll
 	if len(c.input) == 0 && !c.keys {
 		push_str(r, "Message ZDX (Cmd-L)", ix, g.input_y, C_DIM)
 	}
+	caret := max(2, cw / 6)
 	for i in first ..< min(first + g.input_rows, len(rows)) {
 		y := g.input_y + (i - first) * lh
 		row := rows[i]
 		col := 0
+		k := nav.chat_chips_before(c, row[0])
 		for p := row[0]; p < row[1]; {
 			ch, n := utf8.decode_rune(c.input[p:row[1]])
 			at_cur := typing && p == c.cur
-			if at_cur {
-				push_rect(r, ix + col * cw, y, cw, lh, C_CURSOR)
+			x := ix + col * cw
+			if ch == nav.SEL_CHIP_RUNE && k < len(c.draft) {
+				label := nav.code_sel_chip(c.draft[k])
+				cells := nav.code_sel_chip_cells(c.draft[k])
+				on := typing && nav.chat_chip_at_cursor(c) == k
+				hover := mouse.chat_chip == k + 1
+				push_rect(r, x + cw / 4, y + lh / 10, cells * cw - cw / 2, lh - lh / 5, C_SELECT if on else (C_TREE_HOVER if hover else C_SELECT_DIM))
+				push_clipped(r, label, x + cw, y, KIND_COLOR[.Link], max(chat_input_cols(g) - col - 1, 1))
+				if at_cur {
+					push_rect(r, x, y, caret, lh, C_CURSOR) // before the chip
+				}
+				col += cells
+				k += 1
+			} else {
+				if at_cur {
+					push_rect(r, x, y, cw, lh, C_CURSOR)
+				}
+				if ch != ' ' {
+					push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, C_BG if at_cur else C_FG)
+				}
+				col += 1
 			}
-			if ch != ' ' {
-				push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, ix + col * cw, y, C_BG if at_cur else C_FG)
-			}
-			col += 1
 			p += max(n, 1)
 		}
 		if typing && i == cur_row && c.cur == row[1] {
 			push_rect(r, ix + col * cw, y, cw, lh, C_CURSOR)
 		}
+	}
+}
+
+// The saved text of the draft chip at the cursor (Ctrl-E), in place of the transcript.
+@(private = "file")
+build_chat_peek :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
+	gc := &r.gc
+	c := &app.chat
+	cw, lh := gc.cell_w, gc.line_h
+	sel := c.draft[c.peek - 1]
+	push_clipped(r, fmt.tprintf("▾ %s", nav.code_sel_ref(sel)), g.text_x, g.body_y, KIND_COLOR[.Link], g.cols)
+	push_clipped(r, "the code as it was taken", g.text_x, g.body_y + lh, C_DIM, g.cols)
+	top := g.body_y + 2 * lh + lh / 4
+	visible := max(g.body_rows - 3, 1)
+	lines := strings.split_lines(strings.trim_suffix(sel.text, "\n"), context.temp_allocator)
+	c.peek_scroll = clamp(c.peek_scroll, 0, max(len(lines) - visible, 0))
+	for i in c.peek_scroll ..< min(c.peek_scroll + visible, len(lines)) {
+		y := top + (i - c.peek_scroll) * lh
+		push_rect(r, g.text_x - cw / 2, y, (g.cols + 1) * cw, lh, C_CURLINE)
+		col := 0
+		for ch in lines[i] {
+			cells := nav.TAB_WIDTH - col % nav.TAB_WIDTH if ch == '\t' else 1
+			if col >= g.cols {
+				break
+			}
+			if ch != ' ' && ch != '\t' && ch != '\r' {
+				push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, g.text_x + col * cw, y, C_FG)
+			}
+			col += cells
+		}
+	}
+	if len(lines) > visible {
+		push_clipped(r, fmt.tprintf("lines %d-%d of %d", c.peek_scroll + 1, min(c.peek_scroll + visible, len(lines)), len(lines)), g.text_x, top + visible * lh, C_DIM, g.cols)
 	}
 }
 
@@ -505,21 +602,82 @@ chat_pos_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> in
 	return -1
 }
 
-// The attachment row at a point (-1 none), and whether the point is on its ×.
-chat_chip_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> (i: int, remove: bool) {
+// The input at a point: the draft chip under it (-1 none) and the byte the cursor
+// goes to there; ok is false outside the input.
+chat_input_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> (chip, pos: int, ok: bool) {
 	c := &app.chat
-	if !in_chat_pane(l, x, y) || len(c.draft) == 0 {
-		return -1, false
+	if !in_chat_pane(l, x, y) || c.tab != .Chat || c.pick != .None {
+		return -1, 0, false
 	}
 	g := chat_geom(app, gc, l)
-	if y < g.chips_y || y >= g.chips_y + g.chip_rows * gc.line_h {
-		return -1, false
+	if y < g.input_y || y >= g.input_y + g.input_rows * gc.line_h {
+		return -1, 0, false
 	}
-	i = (y - g.chips_y) / gc.line_h
-	if i == CHAT_CHIPS_MAX - 1 && len(c.draft) > CHAT_CHIPS_MAX {
-		return -1, false // "+N more"
+	rows := chat_input_rows(c, chat_input_cols(g))
+	i := c.input_scroll + (y - g.input_y) / gc.line_h
+	if i >= len(rows) {
+		return -1, len(c.input), true
 	}
-	return i, x >= g.text_x + (g.cols - 3) * gc.cell_w
+	row := rows[i]
+	want := (x - g.text_x - 2 * gc.cell_w) / gc.cell_w
+	col := 0
+	k := nav.chat_chips_before(c, row[0])
+	for p := row[0]; p < row[1]; {
+		ch, n := utf8.decode_rune(c.input[p:row[1]])
+		cells := 1
+		if ch == nav.SEL_CHIP_RUNE && k < len(c.draft) {
+			cells = nav.code_sel_chip_cells(c.draft[k])
+			if want >= col && want < col + cells {
+				return k, p, true
+			}
+			k += 1
+		}
+		if want < col + (cells + 1) / 2 {
+			return -1, p, true
+		}
+		col += cells
+		p += max(n, 1)
+	}
+	return -1, row[1], true
+}
+
+// On the line over the input (a little either side of it).
+on_chat_split :: proc(st: ^State, x, y: int) -> bool {
+	app := &st.app
+	if !in_chat_pane(st.layout, x, y) || app.chat.tab != .Chat {
+		return false
+	}
+	g := chat_geom(app, &st.r.gc, st.layout)
+	slop := divider_slop(&st.r.gc)
+	return y >= g.split_y - slop / 2 && y <= g.split_y + slop / 2 && x > g.x + pane_edge(&st.r.gc) * 4
+}
+
+// Dragging the line over the input to `y`: the input's height by hand.
+chat_split_drag :: proc(st: ^State, y: int) {
+	app := &st.app
+	gc := &st.r.gc
+	g := chat_geom(app, gc, st.layout)
+	bottom := st.layout.text_h - gc.line_h / 4
+	rows := clamp((bottom - gc.line_h / 4 - y + gc.line_h / 2) / gc.line_h, 1, g.input_max)
+	if rows != app.chat.input_set {
+		app.chat.input_set = rows
+		st.dirty = true
+	}
+}
+
+// Option-Up / Option-Down: the input one row taller or shorter (from its height now);
+// Option-0: its height by its text again.
+chat_input_resize :: proc(st: ^State, delta: int) {
+	app := &st.app
+	c := &app.chat
+	g := chat_geom(app, &st.r.gc, st.layout)
+	if delta == 0 {
+		c.input_set = 0
+		nav.chat_set_status(c, "input height: by its text", false)
+		return
+	}
+	c.input_set = clamp(g.input_rows + delta, 1, g.input_max)
+	nav.chat_set_status(c, fmt.tprintf("input height: %d %s (Option-0: by its text)", c.input_set, "row" if c.input_set == 1 else "rows"), false)
 }
 
 // The Threads row at a point plus one (1: New conversation), or 0.
@@ -569,6 +727,14 @@ chat_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 		chat_take_keys(st)
 	}
 	g := chat_geom(app, gc, l)
+	if on_chat_split(st, x, y) {
+		if clicks >= 2 {
+			c.input_set = 0 // a double click: the height by the text again
+		} else {
+			mouse.drag = .Chat_Split
+		}
+		return true
+	}
 	if y < gc.line_h {
 		for tab in nav.Chat_Tab {
 			if x >= g.tab_x[tab] && x < g.tab_x[tab] + g.tab_w[tab] {
@@ -592,12 +758,14 @@ chat_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 		nav.chat_pick_open(app, .Model)
 		return true
 	}
-	if i, remove := chat_chip_at(app, gc, l, x, y); i >= 0 {
-		if remove {
-			nav.chat_draft_remove(c, i)
-		} else {
-			sel := c.draft[i]
+	if chip, pos, on := chat_input_at(app, gc, l, x, y); on {
+		c.peek = 0
+		if chip >= 0 {
+			sel := c.draft[chip]
+			c.cur = pos + len(nav.SEL_CHIP) // after it, as Cmd-L leaves it
 			nav.chat_open_link(app, {path = sel.path, line = sel.start_line, col = sel.start_col})
+		} else {
+			c.cur = pos
 		}
 		return true
 	}
@@ -650,14 +818,21 @@ chat_hover :: proc(st: ^State, x, y: int, inside: bool) -> int {
 	cursor := 0
 	on_model := false
 	chip := -1
+	split := inside && on_chat_split(st, x, y)
+	if split != mouse.on_chat_split {
+		mouse.on_chat_split = split
+		st.dirty = true
+	}
 	if inside && in_chat_pane(l, x, y) {
-		chip, _ = chat_chip_at(app, gc, l, x, y)
+		chip, _, _ = chat_input_at(app, gc, l, x, y)
 		g := chat_geom(app, gc, l)
 		row = chat_pick_row_at(app, gc, l, x, y) if app.chat.pick != .None else chat_thread_row_at(app, gc, l, x, y)
 		if mx, mw := chat_model_button(app, gc, g); app.chat.pick == .None && mw > 0 && y >= g.status_y && y < g.status_y + gc.line_h && x >= mx && x < mx + mw {
 			on_model = true
 		}
 		switch {
+		case split || mouse.drag == .Chat_Split:
+			cursor = 4
 		case row > 0 || on_model || chip >= 0:
 			cursor = 3
 		case y >= g.input_y:
@@ -725,8 +900,7 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			for from > 0 && c.input[from - 1] != '\n' {
 				from -= 1
 			}
-			remove_range(&c.input, from, c.cur)
-			c.cur = from
+			nav.chat_input_remove(c, from, c.cur) // chips in it go too
 			return
 		case code == 123 || code == 124: // Cmd-Left, Cmd-Right: the line's start or end
 			chat_line_edge(c, code == 124)
@@ -749,6 +923,22 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		}
 		return
 	}
+	if c.peek > 0 && !(ctrl && (chars == "e" || chars == "g")) {
+		// The chip's code shows: Esc and the scroll keys stay on it; others go back to
+		// the message first.
+		switch code {
+		case 53:
+			c.peek = 0
+			return
+		case 125, 126:
+			c.peek_scroll += 3 if code == 125 else -3
+			return
+		case 116, 121:
+			c.peek_scroll += max(c.view_rows - 4, 1) * (1 if code == 121 else -1)
+			return
+		}
+		c.peek = 0
+	}
 	if ctrl {
 		switch chars {
 		case "c":
@@ -758,7 +948,10 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		case "t":
 			nav.chat_pick_open(app, .Thinking)
 		case "e":
-			nav.chat_sel_toggle_all(c)
+			c.peek_scroll = 0
+			nav.chat_peek_toggle(c) // on a chip: its code; else the thread's code
+		case "g":
+			nav.chat_open_chip(app)
 		case "n", "p":
 			if c.pick != .None {
 				nav.chat_pick_move(c, 1 if chars == "n" else -1)
@@ -808,18 +1001,22 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			nav.chat_send(app)
 		}
 	case 51:
-		switch {
-		case threads:
-		case c.cur == 0 && len(c.draft) > 0:
-			nav.chat_draft_remove(c, len(c.draft) - 1) // the last attachment
-		case:
-			nav.chat_input_backspace(c, option)
+		if !threads {
+			nav.chat_input_backspace(c, option) // a chip goes at once
+		}
+	case 117: // Delete (fn-Backspace)
+		if !threads {
+			nav.chat_input_delete(c, option)
 		}
 	case 123, 124:
 		if !threads {
 			nav.chat_input_move(c, -1 if code == 123 else 1, option)
 		}
-	case 125, 126: // Down, Up
+	case 125, 126: // Down, Up; with Option the input's height
+		if option && !threads {
+			chat_input_resize(st, 1 if code == 126 else -1)
+			return
+		}
 		if threads {
 			nav.chat_threads_move(c, 1 if code == 125 else -1)
 		} else {
@@ -831,6 +1028,10 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 	case 115, 119: // Home, End
 		nav.chat_scroll(c, -len(c.rows) if code == 115 else len(c.rows), len(c.rows))
 	case:
+		if option && code == 29 && !threads { // Option-0: the input's height by its text
+			chat_input_resize(st, 0)
+			return
+		}
 		text := ev->characters()->odinString()
 		if threads {
 			switch text {
