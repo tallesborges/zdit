@@ -67,6 +67,9 @@ layout_chat_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout) {
 			}
 		}
 	}
+	if c.vim == .Normal && c.focus == .Transcript && c.keys {
+		nav.chat_trow_show(c)
+	}
 	c.scroll = clamp(c.scroll, 0, last)
 	if c.scroll < len(rows) {
 		c.anchor, c.anchor_cols = rows[c.scroll][0], wrap
@@ -244,17 +247,34 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status = "Enter opens · n new · r reload · Tab chat"
 	case c.peek > 0 && c.peek <= len(c.draft):
 		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
+	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript:
+		status = "j/k move · Enter open · za code · yy copy · i message · Esc code"
+	case len(status) == 0 && c.keys && c.vim == .Normal:
+		status = "i/a type · hjkl w b e move · d c y x p edit · u undo · k up · Esc code"
 	case len(status) == 0 && c.keys && len(c.draft) > 0:
-		status = "Enter sends · on a chip: Ctrl-E its code, Ctrl-G open, Backspace remove"
+		status = "Enter sends · on a chip: Ctrl-E its code, Ctrl-G open · Esc Normal mode"
 	case len(status) == 0 && c.keys:
-		status = "Enter sends · Ctrl-L model · Ctrl-T thinking · Cmd-N new · Tab threads"
+		status = "Enter sends · Esc Normal mode · Ctrl-L model · Cmd-N new · Tab threads"
 	}
-	push_clipped(r, status, g.text_x, g.status_y, color, cols)
+	sx := g.text_x
+	if c.keys && c.tab == .Chat && c.pick == .None {
+		// The mode, first: NORMAL (in the transcript: VIEW) or INSERT.
+		tag := "INSERT" if c.vim == .Insert else ("VIEW" if c.focus == .Transcript else "NORMAL")
+		tw := (utf8.rune_count(tag) + 2) * cw
+		push_rect(r, sx, g.status_y + lh / 10, tw, lh - lh / 5, C_ACCENT if c.vim == .Normal else C_SELECT)
+		push_str(r, tag, sx + cw, g.status_y, C_BG if c.vim == .Normal else C_FG)
+		sx += tw + cw
+		cols = max(cols - (tw + cw) / cw, 0)
+	}
+	push_clipped(r, status, sx, g.status_y, color, cols)
 	if c.pick != .None && c.keys {
 		// The filter is typed here: its cursor.
 		push_rect(r, g.text_x + min(utf8.rune_count(status), cols - 1) * cw, g.status_y, cw, lh, C_CURSOR)
 	}
-	typing := c.keys && c.pick == .None
+	// The message's cursor: a bar in Insert mode, a block on its character in Normal
+	// mode; none while the transcript has the cursor.
+	typing := c.keys && c.pick == .None && c.focus == .Draft
+	block := c.vim == .Normal
 
 	// The line over the input (drag it to set the input's height), then the input:
 	// text, and each chip as its file's name and lines on a tinted box.
@@ -285,24 +305,24 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				hover := mouse.chat_chip == k + 1
 				push_rect(r, x + cw / 4, y + lh / 10, cells * cw - cw / 2, lh - lh / 5, C_SELECT if on else (C_TREE_HOVER if hover else C_SELECT_DIM))
 				push_clipped(r, label, x + cw, y, KIND_COLOR[.Link], max(chat_input_cols(g) - col - 1, 1))
-				if at_cur {
+				if at_cur && !block {
 					push_rect(r, x, y, caret, lh, C_CURSOR) // before the chip
 				}
 				col += cells
 				k += 1
 			} else {
 				if at_cur {
-					push_rect(r, x, y, cw, lh, C_CURSOR)
+					push_rect(r, x, y, cw if block else caret, lh, C_CURSOR)
 				}
 				if ch != ' ' {
-					push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, C_BG if at_cur else C_FG)
+					push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, C_BG if at_cur && block else C_FG)
 				}
 				col += 1
 			}
 			p += max(n, 1)
 		}
-		if typing && i == cur_row && c.cur == row[1] {
-			push_rect(r, ix + col * cw, y, cw, lh, C_CURSOR)
+		if typing && i == cur_row && c.cur == row[1] && (c.cur == len(c.input) || c.input[c.cur] == '\n') {
+			push_rect(r, ix + col * cw, y, cw if block else caret, lh, C_CURSOR)
 		}
 	}
 }
@@ -365,10 +385,16 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	rows := nav.chat_wrap(c, chat_wrap_cols(g))
 	spans := nav.doc_spans(d)
 	li := 0
+	trow := nav.chat_trow(c) if c.keys && c.vim == .Normal && c.focus == .Transcript else -1
 	for i in c.scroll ..< min(c.scroll + g.body_rows, len(rows)) {
 		row := rows[i]
 		y := g.body_y + (i - c.scroll) * lh
 		kind := nav.chat_line_kind(c, row[0])
+		if i == trow {
+			// The transcript's cursor row (Normal mode, k from the message).
+			push_rect(r, g.x + pane_edge(gc), y, g.w - pane_edge(gc), lh, C_CURLINE)
+			push_rect(r, g.x + pane_edge(gc), y, max(2, cw / 5), lh, C_ACCENT)
+		}
 		x0 := g.text_x if kind == .User_Head || kind == .Agent_Head else g.text_x + 2 * cw
 		base := C_FG
 		#partial switch kind {
@@ -760,6 +786,7 @@ chat_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 	}
 	if chip, pos, on := chat_input_at(app, gc, l, x, y); on {
 		c.peek = 0
+		nav.chat_insert_mode(c) // a click in the input: Insert mode there
 		if chip >= 0 {
 			sel := c.draft[chip]
 			c.cur = pos + len(nav.SEL_CHIP) // after it, as Cmd-L leaves it
@@ -952,6 +979,10 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			nav.chat_peek_toggle(c) // on a chip: its code; else the thread's code
 		case "g":
 			nav.chat_open_chip(app)
+		case "r", "d", "u":
+			if c.vim == .Normal && c.tab == .Chat && c.pick == .None {
+				nav.chat_vim_ctrl(app, rune(chars[0])) // redo; half a page
+			}
 		case "n", "p":
 			if c.pick != .None {
 				nav.chat_pick_move(c, 1 if chars == "n" else -1)
@@ -983,9 +1014,43 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		return
 	}
 	threads := c.tab == .Threads
+	if !threads && c.vim == .Normal {
+		// Normal mode (chat_vim.odin); Tab and the input's height as in Insert mode.
+		switch {
+		case option && (code == 125 || code == 126):
+			chat_input_resize(st, 1 if code == 126 else -1)
+		case option && code == 29:
+			chat_input_resize(st, 0)
+		case code == 48:
+			c.tab = .Threads
+			nav.chat_refresh_threads(app)
+		case code == 53:
+			nav.chat_vim_key(app, nav.Key.Escape)
+		case code == 36 || code == 76:
+			nav.chat_vim_key(app, nav.Key.Enter)
+		case code == 51:
+			nav.chat_vim_key(app, nav.Key.Backspace)
+		case code == 123 || code == 124 || code == 125 || code == 126:
+			arrows := [4]nav.Key{.Left, .Right, .Down, .Up}
+			nav.chat_vim_key(app, arrows[code - 123])
+		case code == 116 || code == 121:
+			nav.chat_vim_ctrl(app, 'u' if code == 116 else 'd')
+		case:
+			for ch in ev->characters()->odinString() {
+				if ch >= 32 && ch != 0x7f && !(ch >= 0xF700 && ch <= 0xF8FF) {
+					nav.chat_vim_key(app, ch)
+				}
+			}
+		}
+		return
+	}
 	switch code {
-	case 53: // Esc: the keyboard back to the code; the pane stays
-		c.keys = false
+	case 53: // Esc: in the message, Normal mode; in the Threads tab, the code
+		if threads {
+			c.keys = false
+		} else {
+			nav.chat_normal_mode(c)
+		}
 	case 48: // Tab: the other tab
 		c.tab = .Chat if threads else .Threads
 		if c.tab == .Threads {

@@ -222,7 +222,9 @@ test_chat_pane :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.view.cursor, cursor)
 	handle_key(st, key_event("", "", 51, {})) // Backspace
 	testing.expect_value(t, string(c.input[:]), "j")
-	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // Normal mode
+	testing.expect(t, c.keys && c.vim == .Normal)
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // the code
 	testing.expect(t, !c.keys && c.shown)
 	handle_key(st, key_event("j", "j", 38, {}))
 	testing.expect(t, app.view.cursor != cursor) // j moved the code's cursor
@@ -304,6 +306,7 @@ test_chat_pane :: proc(t: ^testing.T) {
 	handle_key(st, key_event("\x14", "t", 17, {.Control}))
 	testing.expect_value(t, c.pick, nav.Chat_Pick.Thinking)
 	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // Normal mode
 	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // and the keyboard back to the code
 	testing.expect(t, !c.keys)
 
@@ -420,6 +423,13 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 	}
 	cmd_l :: proc(st: ^State) {handle_key(st, key_event("l", "l", 37, {.Command})); relayout(st, 2400)}
 	esc :: proc(st: ^State) {key(st, "\x1b", 53)}
+	// The keyboard to the code: Esc gives Normal mode, Esc again the code.
+	leave :: proc(st: ^State) {
+		if st.app.chat.keys && st.app.chat.vim == .Insert && st.app.chat.peek == 0 {
+			key(st, "\x1b", 53)
+		}
+		key(st, "\x1b", 53)
+	}
 	open_file :: proc(st: ^State, name: string) {
 		handle_key(st, key_event("\x10", "p", 35, {.Control})) // Ctrl-P
 		type(st, name)
@@ -433,8 +443,8 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 	testing.expect(t, c.shown && c.keys)
 	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.sub_ready}))
 	type(st, "Why does ")
-	// Esc: the code has the keyboard. Lines 3-5 of cart.py, selected with V and j.
-	esc(st)
+	// Esc, Esc: the code has the keyboard. Lines 3-5 of cart.py, selected with V and j.
+	leave(st)
 	testing.expect(t, !c.keys)
 	open_file(st, "cart")
 	testing.expect(t, app.doc != nil && app.doc.path == "src/cart.py")
@@ -445,7 +455,7 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 	testing.expect_value(t, nav.code_sel_chip(c.draft[0]), "cart.py:3–5")
 	type(st, " round but ")
 	// The second, from another file: part of line 2 of refund.py ("sum").
-	esc(st)
+	leave(st)
 	open_file(st, "refund")
 	type(st, "2Gwvll")
 	cmd_l(st)
@@ -478,7 +488,7 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(c.input[:]), "Why does " + nav.SEL_CHIP + " round but  does not?")
 	// Put back from the code, at the same place (the cursor in refund.py where Ctrl-G
 	// left it: the word's start).
-	esc(st)
+	leave(st)
 	type(st, "vll")
 	cmd_l(st)
 	testing.expect_value(t, c.draft[1].text, "sum")
@@ -553,11 +563,11 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 
 	// A new message for the frame: two chips between words, the input taller by hand.
 	type(st, "And should ")
-	esc(st)
+	leave(st)
 	type(st, "1GVj")
 	cmd_l(st)
 	type(st, " round like ")
-	esc(st)
+	leave(st)
 	open_file(st, "cart")
 	type(st, "5GV")
 	cmd_l(st)
@@ -584,3 +594,171 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 	}
 	fmt.printfln("CHAT_RECT %d %d %d %d", st.layout.chat[0], st.layout.chat[1], st.layout.chat[2], st.layout.chat[3])
 }
+
+// The chat input's modes through the real key handler: Insert at Cmd-L, Esc to Normal
+// mode (b w dw u i a x on a chip), Esc to the code and Cmd-L back to the same place,
+// Enter sends from Normal mode, k up into the read-only transcript (Enter opens a chip's
+// code, yy copies a line, x is refused), i back to the message. A frame is drawn
+// offscreen (chat-normal-mode.png under ZDIT_PREVIEW_DIR when set).
+@(test)
+test_chat_vim_keys :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zcv-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.make_directory(fmt.tprintf("%s/src", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/cart.py", dir), "def cart_total(items, tax=0.08):\n    return round(sum(items) * (1 + tax), 2)\n")
+	f := fake_start(dir)
+	defer fake_stop(f)
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	gc := &st.r.gc
+	gc.cell_w, gc.line_h, gc.scale = CW, LH, 2
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	app.chat.socket = strings.clone(f.path)
+	app.copy = proc(text: string) -> bool {
+		vim_copied = strings.clone(text, context.temp_allocator)
+		return true
+	}
+	c := &app.chat
+	relayout :: proc(st: ^State) {st.layout = layout(&st.app, &st.r.gc, 2400, 1400)}
+	key :: proc(st: ^State, chars: string, code: u16, flags: NS.EventModifierFlags = {}, ign := "") {
+		handle_key(st, key_event(chars, ign if len(ign) > 0 else chars, code, flags))
+		relayout(st)
+	}
+	type :: proc(st: ^State, s: string) {
+		for ch in s {
+			buf, n := utf8.encode_rune(ch)
+			handle_key(st, key_event(string(buf[:n]), string(buf[:n]), 0, {}))
+		}
+		relayout(st)
+	}
+	esc :: proc(st: ^State) {key(st, "\x1b", 53)}
+	cmd_l :: proc(st: ^State) {key(st, "l", 37, {.Command})}
+	wait :: proc(app: ^nav.App, done: proc(app: ^nav.App) -> bool) -> bool {
+		start := time.tick_now()
+		for time.duration_seconds(time.tick_since(start)) < 5 {
+			nav.app_tick(app)
+			if done(app) {
+				return true
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		return false
+	}
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.files_done}))
+	testing.expect(t, nav.open_path(app, "src/cart.py"))
+	app.mode = .Normal
+	relayout(st)
+	at :: proc(c: ^nav.Chat) -> string {
+		s := string(c.input[:])
+		return strings.concatenate({s[:c.cur], "|", s[c.cur:]}, context.temp_allocator)
+	}
+
+	// Cmd-L: Insert mode, ready to type.
+	cmd_l(st)
+	testing.expect(t, c.keys && c.vim == .Insert)
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.sub_ready}))
+	type(st, "Why does it always round here?")
+	// Esc: Normal mode. b w move; dw deletes `always `; u brings it back.
+	esc(st)
+	testing.expect(t, c.keys && c.vim == .Normal)
+	type(st, "bbb")
+	testing.expect_value(t, at(c), "Why does it |always round here?")
+	type(st, "dw")
+	testing.expect_value(t, string(c.input[:]), "Why does it round here?")
+	type(st, "u")
+	testing.expect_value(t, string(c.input[:]), "Why does it always round here?")
+	// w twice, then Esc Esc to the code and V on line 2: Cmd-L puts the chip at the
+	// Normal cursor (it moved), in Insert mode.
+	type(st, "ww")
+	testing.expect_value(t, at(c), "Why does it always round |here?")
+	esc(st)
+	testing.expect(t, !c.keys)
+	type(st, "2GV")
+	cmd_l(st)
+	testing.expect(t, c.keys && c.vim == .Insert && len(c.draft) == 1)
+	testing.expect_value(t, at(c), "Why does it always round " + nav.SEL_CHIP + "|here?")
+	type(st, " ")
+	// Esc, x on the chip removes it, u brings it back; the code: Ctrl-E shows it.
+	esc(st) // Normal mode: on the space just typed
+	type(st, "h")
+	testing.expect_value(t, nav.chat_chip_at_cursor(c), 0)
+	type(st, "x")
+	testing.expect_value(t, len(c.draft), 0)
+	type(st, "u")
+	testing.expect_value(t, len(c.draft), 1)
+	key(st, "\x05", 14, {.Control}, "e")
+	testing.expect_value(t, c.peek, 1)
+	esc(st) // the peek closes; Normal mode stays
+	testing.expect(t, c.peek == 0 && c.keys && c.vim == .Normal)
+
+	// Enter sends from Normal mode too; Insert mode again, the message empty.
+	key(st, "\r", 36)
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.saved && !app.chat.sending}))
+	testing.expect(t, c.vim == .Insert && len(c.input) == 0)
+	nav.app_tick(app)
+	relayout(st)
+	// The transcript: Esc then k goes up into it (VIEW); Enter on the chip's line shows
+	// its code under the message; yy copies a line; x changes nothing.
+	esc(st)
+	type(st, "k")
+	testing.expect(t, c.focus == .Transcript)
+	before := strings.clone(string(c.doc.text), context.temp_allocator)
+	for _ in 0 ..< 10 {
+		if strings.contains(string(c.doc.text[c.rows[nav.chat_trow(c)][0]:c.rows[nav.chat_trow(c)][1]]), "▸") {
+			break
+		}
+		type(st, "k")
+	}
+	type(st, "za")
+	nav.app_tick(app)
+	relayout(st)
+	testing.expect(t, strings.contains(string(c.doc.text), "▾ src/cart.py:2:1-3:1\n```py\n    return round"), string(c.doc.text))
+	type(st, "yy")
+	testing.expect(t, strings.contains(vim_copied, "Why does it always round"), vim_copied)
+	text := strings.clone(string(c.doc.text), context.temp_allocator)
+	type(st, "x")
+	testing.expect_value(t, string(c.doc.text), text)
+	testing.expect(t, strings.contains(c.status, "read-only"), c.status)
+	_ = before
+
+	// The frame: Normal mode in the transcript (VIEW), its cursor row marked.
+	device := MTL.CreateSystemDefaultDevice()
+	if device != nil && renderer_init(&st.r, device) {
+		glyph_cache_init(&st.r.gc, device, DEFAULT_FONT_SIZE, 2)
+		defer delete(st.r.insts)
+		png := ""
+		if d, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator); ok {
+			png = fmt.tprintf("%s/chat-normal-mode.png", d)
+		}
+		cap := offscreen_capture(t, st, 2400, 1400, png)
+		if cap.buffer != nil {
+			cap.buffer->release()
+		}
+	}
+	// Enter on the chip's line opens its file at its place; Cmd-L comes back to the
+	// message in Insert mode.
+	key(st, "\r", 36)
+	testing.expect(t, !c.keys && app.doc.path == "src/cart.py" && nav.line_of(app.doc, app.view.cursor) == 1)
+	cmd_l(st)
+	testing.expect(t, c.keys && c.focus == .Draft && c.vim == .Insert)
+	esc(st)
+	type(st, "k")
+	testing.expect(t, c.focus == .Transcript)
+	// i: back to the message, Insert mode; Esc Esc: the code.
+	type(st, "i")
+	testing.expect(t, c.focus == .Draft && c.vim == .Insert)
+	esc(st)
+	esc(st)
+	testing.expect(t, !c.keys)
+}
+
+@(private = "file")
+vim_copied: string

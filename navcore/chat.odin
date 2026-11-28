@@ -208,6 +208,19 @@ Chat :: struct {
 	input_scroll: int, // first input row shown
 	peek:       int, // the draft chip whose saved text shows in place of the transcript, plus one
 	peek_scroll: int, // its first line shown
+	// The input's modes (chat_vim.odin).
+	vim:        Chat_Vim,
+	focus:      Chat_Focus,
+	vim_count:  int,
+	vim_op:     u8, // 'd', 'c', or 'y' waiting for its motion; 0: none
+	vim_op_count: int,
+	vim_g:      bool, // g typed: gg follows
+	vim_z:      bool, // z typed in the transcript: za follows
+	want:       int, // the column (in characters) j and k keep
+	reg:        Chat_Register,
+	undo, redo: [dynamic]Chat_Snap,
+	tpos:       int, // Normal mode in the transcript: where its cursor row starts
+	ins_cur, ins_at, ins_len: int, // where Insert mode stopped, the cursor and length after its Esc
 	has_pending: bool, // a message waits for the subscription
 	pending_sels: [dynamic]Code_Sel, // its selections
 	sel_rows:   [dynamic]Chat_Sel_Row,
@@ -248,6 +261,8 @@ chat_toggle :: proc(app: ^App) {
 	}
 	c.shown = true
 	c.keys = true
+	chat_snap(c)
+	chat_resume_insert(c) // ready to type, where typing stopped
 	chat_start(app)
 }
 
@@ -389,6 +404,9 @@ chat_send :: proc(app: ^App) {
 	c.pending_sels, c.draft = c.draft, {}
 	clear(&c.input)
 	c.cur, c.input_scroll, c.peek = 0, 0, 0
+	chat_snaps_clear(&c.undo) // a sent message is not undone
+	chat_snaps_clear(&c.redo)
+	chat_insert_mode(c, false)
 	c.follow = true
 	c.dirty = true
 	if c.sub == nil {
@@ -642,6 +660,7 @@ chat_stop :: proc(app: ^App) {
 		highlight_retire(&app.hl, c.doc)
 	}
 	delete(c.input)
+	chat_vim_free(c)
 	code_sels_free(&c.draft)
 	delete(c.draft)
 	code_sels_free(&c.pending_sels)
@@ -1646,6 +1665,8 @@ chat_word_right :: proc(c: ^Chat) -> int {
 // The draft chip the cursor is on: just before it, else just after it; -1 when none.
 chat_chip_at_cursor :: proc(c: ^Chat) -> int {
 	switch {
+	case c.vim == .Normal && chat_chip_at(c, c.cur):
+		return chat_chips_before(c, c.cur) // Normal mode: the chip under the cursor
 	case chat_chip_at(c, c.cur - len(SEL_CHIP)):
 		return chat_chips_before(c, c.cur) - 1
 	case chat_chip_at(c, c.cur):
@@ -2108,7 +2129,9 @@ chat_attach_selection :: proc(app: ^App) -> bool {
 	c.tab = .Chat
 	chat_pick_close(c)
 	chat_start(app)
+	chat_resume_insert(c) // the chip where typing stopped
 	c.cur = clamp(c.cur, 0, len(c.input))
+	chat_snap(c)
 	chat_input_insert_chip(c, sel)
 	chat_set_status(c, fmt.tprintf("added %s · Ctrl-E shows it · Ctrl-G opens it", code_sel_ref(sel)), false)
 	return true

@@ -498,9 +498,10 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        (zdx service start engine; $ZDX_HOME/run/engine.sock): ZDX works in this folder
        with its usual tools and settings, as in its terminal chat. Enter sends,
        Shift-Enter or Option-Enter adds a line, Cmd-V pastes; the reply streams in with
-       its tool calls (✓ done, ✗ failed). Ctrl-C stops the running turn, Esc gives the
-       keyboard back to the code (a click in the pane takes it again), Cmd-W or Cmd-L
-       hides the pane. Up/Down, PageUp/PageDown, Home/End, and the wheel scroll it.
+       its tool calls (✓ done, ✗ failed). Ctrl-C stops the running turn, Cmd-W or Cmd-L
+       hides the pane. In Insert mode Up/Down, PageUp/PageDown, Home/End, and the
+       wheel scroll the transcript. Esc gives Normal mode (below); Esc again gives the
+       keyboard to the code (a click in the pane takes it again).
        File references in the text (src/app.odin, src/app.odin:12, path:12-20,
        path#L12, absolute paths in the folder) are underlined: a click opens the file
        at that line (Ctrl-O comes back). Cmd-N starts a new conversation. Tab shows
@@ -520,8 +521,9 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        Code: with code selected (v or V, or a drag), Cmd-L puts a chip of it (the file's
        name and lines, e.g. cart.py:19–27) at the message's cursor and gives the
        keyboard back to the message right after it; nothing is sent. The exact text is
-       kept, partial lines too. Esc gives the keyboard to the code and the message's
-       cursor waits there, so text and chips mix: type, Esc, select, Cmd-L, type on.
+       kept, partial lines too. Esc Esc gives the keyboard to the code and the message's
+       cursor waits there, so text and chips mix: type, Esc Esc, select, Cmd-L, type
+       on (moved in Normal mode first: the chip goes before the cursor's character).
        In the message a chip is one character: Left/Right and Option-Left/Right step
        over it, Backspace or Delete removes it. With the cursor on a chip (just after
        it, else just before it), Ctrl-E shows its code in place of the transcript
@@ -538,6 +540,24 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        The input takes 1 to 6 rows by its text. Option-Up / Option-Down make it a row
        taller / shorter (down to one; the transcript keeps two), Option-0 gives it back
        to its text; or drag the line over it, and double-click that line to reset.
+       Modes: a small part of Vim, not all of it. The input starts in Insert mode
+       (keys type; the status line says INSERT). Esc gives Normal mode (NORMAL): in
+       the message h j k l (and the arrows, Backspace), w b e, 0 ^ $, gg G (12G: line
+       12) move; x X delete a character, D C to the line's end, s S; d c y take a
+       motion (w b e 0 ^ $ h l j k) or double (dd cc yy), with a count before either
+       (2dw, d2w, 3x); p P put what d, c, or y took, after or before (whole lines for
+       dd/yy; chips too); u undoes (a stretch of Insert typing is one change) and
+       Ctrl-R redoes; i a I A o O type again (before, after, line start, line end, a
+       new line below, above). A chip is one character and one word. Deleted and
+       copied text stays in the chat (not the clipboard). Enter sends in both modes.
+       k on the message's first line goes up into the transcript (VIEW), read-only:
+       j k (and the arrows), gg G, Ctrl-D Ctrl-U move its cursor row; Enter opens the
+       row's file reference or chip in the code; za shows or hides the row's chip's
+       code; yy copies the row's line to the clipboard; j on the last row, or i a I A
+       o O, go back to the message. Edits there are refused: sent messages never
+       change. Ctrl-D and Ctrl-U also scroll the transcript from the message. Esc in
+       Normal mode gives the keyboard to the code. Cmd-L (and a click in the input)
+       comes back in Insert mode, where typing stopped when nothing moved since.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the
        code, as wide as the window, and gives it the keyboard; Cmd-J again hides the
        panel. The shell (the login shell, in the folder) starts the first time and
