@@ -417,7 +417,10 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 		}
 		si := first_span_after(spans, row[0])
 		col := 0
-		first_word := kind == .Tool
+		mark, name: [2]int
+		if kind == .Tool {
+			mark, name = nav.chat_tool_head(c, row[0])
+		}
 		for p := row[0]; p < row[1]; {
 			ch, n := utf8.decode_rune(d.text[p:row[1]])
 			cells := nav.TAB_WIDTH - col % nav.TAB_WIDTH if ch == '\t' else 1
@@ -432,18 +435,15 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 				}
 			}
 			if kind == .Tool {
-				// The outcome mark, then the tool's name, then what it worked on.
+				// The outcome mark, then the tool's name, then what it worked on. By
+				// place in the whole line: a wrapped row of the summary keeps its color.
 				switch {
-				case p == row[0] && ch == '✓':
+				case p >= mark[0] && p < mark[1] && ch == '✓':
 					color = C_ADD
-				case p == row[0] && ch == '✗':
+				case p >= mark[0] && p < mark[1] && ch == '✗':
 					color = C_ERROR
-				case p > row[0] && first_word:
-					if ch == ' ' && col > 2 {
-						first_word = false
-					} else {
-						color = KIND_COLOR[.Function]
-					}
+				case p >= name[0] && p < name[1]:
+					color = KIND_COLOR[.Function]
 				}
 			}
 			for li < len(c.links) && c.links[li].end <= p {

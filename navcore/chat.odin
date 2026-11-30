@@ -1383,6 +1383,27 @@ chat_line_kind :: proc(c: ^Chat, pos: int) -> Chat_Line {
 	return c.kinds[ln] if ln < len(c.kinds) else .Blank
 }
 
+// The outcome mark and the tool's name of the tool line that holds byte `pos`, as byte
+// ranges of the document ("✓ grep pattern in path": ✓ and grep). They come from the
+// whole line, so a row that wrapping starts later in the line gets neither.
+chat_tool_head :: proc(c: ^Chat, pos: int) -> (mark, name: [2]int) {
+	d := c.doc
+	if d == nil {
+		return
+	}
+	ln := line_of(d, pos)
+	ls, le := line_start(d, ln), line_end(d, ln)
+	_, n := utf8.decode_rune(d.text[ls:le])
+	mark = {ls, ls + n}
+	start := min(mark[1] + 1, le)
+	end := start
+	for end < le && d.text[end] != ' ' {
+		end += 1
+	}
+	name = {start, end}
+	return
+}
+
 // The file reference at byte `pos`, if any.
 chat_link_at :: proc(c: ^Chat, pos: int) -> (Chat_Link, bool) {
 	for l in c.links {
