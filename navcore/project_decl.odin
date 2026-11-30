@@ -3,7 +3,7 @@ package navcore
 import "core:strings"
 
 // gD: the declarations of the name under the cursor in all files, from the index of
-// Cmd-Shift-R and gS (project_symbols.odin). A declaration matches when its name is the
+// gS (project_symbols.odin). A declaration matches when its name is the
 // same text, so a row can be another thing with the same name: no language server, and
 // no scope. gd stays the file's own lookup, by scope.
 // - The name is the run of word characters at the cursor (motion.odin).
@@ -11,7 +11,7 @@ import "core:strings"
 //   after a change on disk), the request waits and runs once nothing is left to parse,
 //   if the file, the cursor, and the mode did not change. The UI never waits for it.
 // - One declaration: the cursor goes to it, as a jump (Ctrl-O comes back). Several: the
-//   Cmd-Shift-R list with only them, each with its file and line (typing there lists by
+//   gS list with only them, each with its file and line (typing there lists by
 //   name again). None: a message.
 
 Project_Decl :: struct {

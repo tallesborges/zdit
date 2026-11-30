@@ -13,7 +13,7 @@ import "core:unicode/utf8"
 
 import "../syntax"
 
-// Symbols in all project files (Cmd-Shift-R, Cmd-Option-O): the declarations of every
+// Symbols in all project files (gS; outside the code, the Cmd-P palette): the declarations of every
 // listed file whose language has a symbol query (syntax/languages.manifest),
 // fuzzy-filtered by name. Go to type (Cmd-O) is the same list over the same index with
 // only the type declarations (TYPE_KINDS); `types` says which one is open, and opening
@@ -703,7 +703,7 @@ psym_open_selected :: proc(app: ^App) {
 	psym_goto(app, f, e)
 }
 
-// Typing in a gD list: it lists by name again, like Cmd-Shift-R.
+// Typing in a gD list: it lists by name again, like gS.
 @(private)
 psym_by_name :: proc(ps: ^Project_Symbols) {
 	if ps.exact {

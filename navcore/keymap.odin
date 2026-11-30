@@ -39,7 +39,7 @@ Key_Context :: enum u8 {
 	Line_Jump, // the : input
 	Grep, // Cmd-Shift-F
 	Symbols, // gs
-	Project_Symbols, // Cmd-Shift-R
+	Project_Symbols, // g S (outside the code and the tree: the Cmd-P palette)
 	Locations, // gd / gr with several places
 	Project_Uses, // gR
 	Keys, // the Cmd-/ list
@@ -90,7 +90,7 @@ FILTER_LISTS :: Key_Contexts{.Files, .Grep, .Symbols, .Project_Symbols}
 CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 @(private)
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
-// Views without text entry, where Space is a prefix: Space e, Space s, ..., and a pause
+// Views without text entry, where Space is a prefix: Space e, Space f, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
 SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .Locations, .Project_Uses}
 // Each tab of the Git sidebar, also while a find goes on (n / N).
@@ -259,7 +259,7 @@ KEY_GROUP_ALSO := [Key_Group]string {
 }
 
 Binding :: struct {
-	keys:  []string, // each as typed: "j", "Down", "g d", "Space e", "Ctrl-O", "Cmd-Shift-R"
+	keys:  []string, // each as typed: "j", "Down", "g d", "Space e", "Ctrl-O", "Cmd-Shift-F"
 	label: string, // shown instead of the keys when set ("1-9", "type")
 	does:  string,
 	ctx:   Key_Contexts,
@@ -349,8 +349,8 @@ BINDINGS := [?]Binding {
 	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references", group = .Symbols},
 	{keys = {"g R"}, does = "uses in all files", ctx = READ, act = .Project_Uses, also = "references project", group = .Symbols},
 	{keys = {"g D"}, does = "declarations with this name in all files (by name, not resolved)", ctx = READ, act = .Project_Declaration, also = "definition declaration project go to exact name", group = .Symbols},
-	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + TREE, act = .Symbols, also = "outline Zed Helix", group = .Symbols},
-	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + TREE, act = .Project_Symbols, also = "project symbols Zed Helix", group = .Symbols},
+	{keys = {"g s", "g O"}, does = "symbols in this file", ctx = READ + TREE, act = .Symbols, also = "outline Zed Helix", group = .Symbols},
+	{keys = {"g S"}, does = "symbols in all files", ctx = READ + TREE, act = .Project_Symbols, also = "project symbols Zed Helix go to symbol IntelliJ", group = .Symbols},
 	{keys = {"g /"}, does = "find text in files", ctx = READ + TREE, act = .Grep_Open, also = "grep search Zed", group = .Search},
 	// Review motions.
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
@@ -521,7 +521,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Space"}, label = "Space (pause)", does = "show this view's keys", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
 	// Everywhere.
 	{keys = {"Cmd-P"}, does = "run a command by name (again: close)", ctx = EVERYWHERE, act = .Palette_Toggle, also = "command palette actions Zed", group = .Help},
-	{keys = {"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed go to symbol IntelliJ", group = .Symbols},
+	{label = "palette", palette = true, does = "symbols in all files", ctx = EVERYWHERE - (READ + TREE), act = .Project_Symbols, also = "project Zed go to symbol IntelliJ g S", group = .Symbols},
 	{label = "palette", palette = true, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ Cmd-P", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
 	{keys = {"Cmd-0", "Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
@@ -743,7 +743,7 @@ is_global_spec :: proc(spec: string) -> bool {
 	return strings.has_prefix(spec, "Cmd-") || strings.has_prefix(spec, "Ctrl-Shift-") || spec == "Ctrl-`"
 }
 
-// The global shortcut `spec` ("Cmd-Shift-R"), or .None. Global shortcuts work in every
+// The global shortcut `spec` ("Cmd-Shift-F"), or .None. Global shortcuts work in every
 // view; the action decides what it does there (Cmd-C copies only a selection).
 global_action :: proc(spec: string) -> Key_Action {
 	if !is_global_spec(spec) {
@@ -1023,7 +1023,7 @@ key_hint_visible :: proc(app: ^App) -> bool {
 }
 
 // Sorts binding indices for showing: by group (Key_Group order), then keys that do the
-// same thing side by side (g S next to Cmd-Shift-R: both "symbols in all files"), then table
+// same thing side by side (g s next to g O: both "symbols in this file"), then table
 // order. The Space overview, the prefix hints, and the Cmd-/ list all use it.
 key_sheet_sort :: proc(rows: []int) {
 	// For each row, the first table index among `rows` that does the same thing.

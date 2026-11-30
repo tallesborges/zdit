@@ -48,7 +48,7 @@ Key :: enum {
 	Symbols, // symbols in the current file (gs; the Cmd-P palette)
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
 	Prev_Tab, // Cmd-Shift-[: previous file tab
-	Project_Symbols, // Cmd-Shift-R, Cmd-Option-O: symbols in all files
+	Project_Symbols, // g S: symbols in all files
 	Project_Types, // the palette's "types in all files" (Go to type)
 	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
 	Keys, // Cmd-/: the list of keys (keys.odin)

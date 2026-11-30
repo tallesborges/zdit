@@ -297,7 +297,7 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        one page. In the Git sidebar this moves the list only: the selection and the
        keyboard stay, and History reads more only from its last row. A sideways
        swipe, sideways wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
-       In the Space f, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
+       In the Space f, gs, gS, project search, and gd / gr lists, a click on
        a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
 Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        f F t T and a character go to it on the line (t, T: next to it; 3fx: the
@@ -434,18 +434,18 @@ Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, O
        and methods show their parameters and result as the source declares them. Type
        to filter by name, Up/Down choose, Enter jumps to the name, Esc closes without
        moving, Ctrl-O goes back. Only the open file is read.
-       Cmd-Shift-R finds a declaration in all listed files the same way (by name, with
+       gS finds a declaration in all listed files the same way (by name, with
        its file and line). The index is built in the background the first time it
        opens, shows results while it grows, and follows file changes; files over
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
-       code and the tree, gs opens this file's list and gS the Cmd-Shift-R one (Zed Vim
-       mode keys); the Cmd-P palette lists both there (type "symbols").
+       code and the tree, gs (or gO) opens this file's list and gS the one of all files
+       (Zed Vim mode keys); the Cmd-P palette lists both (type "symbols"), and outside
+       the code and the tree it has "symbols in all files". They have no Cmd keys.
        "types in all files" in the Cmd-P palette (IntelliJ: Go to Type) is the same
        list from the same index with only type declarations: structs, classes, enums,
        unions, interfaces, traits, and type aliases. It has no key of its own.
-       Cmd-Option-O (IntelliJ: Go to Symbol) is Cmd-Shift-R; from the types list it
-       switches to all declarations and keeps the query. Enter, Esc, Ctrl-O, and the
-       Preview switch work the same in both.
+       From either list the palette's other command switches the filter and keeps the
+       query. Enter, Esc, Ctrl-O, and the Preview switch work the same in both.
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash, Swift, Kotlin; current file only). Names match by text, with
        scopes from the syntax tree: a local wins over a file-level name, p.x looks for
@@ -462,12 +462,12 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        follows file changes while open, and reports files skipped (over 8 MiB,
        binary, too slow). On a local name gR says so; gr lists its uses.
        gD looks up the word at the cursor among the declarations of all files (the
-       Cmd-Shift-R index), by exact name: not resolved, gd stays the file's lookup by
+       gS index), by exact name: not resolved, gd stays the file's lookup by
        scope. One declaration: the cursor goes there (Ctrl-O comes back). Several:
-       the Cmd-Shift-R list with only them, with file and line (typing there lists
+       the gS list with only them, with file and line (typing there lists
        by name again). None: it says so. It waits while the index is being built or
        updated and runs then, if the cursor did not move.
-Preview: every result list (Space f files, Cmd-Shift-F text, gs and Cmd-Shift-R
+Preview: every result list (Space f files, Cmd-Shift-F text, gs and gS
        symbols, gd / gr / gR) has a Preview switch: Cmd-Option-P or the "Preview ⌘⌥P"
        button over the list. On, the list is docked under the code (the sidebars stay
        visible) and moving the selection or typing shows the selected place in the
@@ -522,8 +522,8 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        Space h p again, or Esc, hides it. The file and the index
        do not change. It waits for a new Git read after the file or the index changes,
        cuts large hunks to fit ("… N more lines"), and needs at least 8 text rows.
-       Outline aliases: gO, Space s as gs; gS, Space S, Cmd-T, Cmd-Option-O as
-       Cmd-Shift-R. Cmd-R is not a zdit key.
+       Outline alias: gO as gs. Cmd-R, Cmd-T, Cmd-Shift-R, and Cmd-Option-O are not
+       zdit keys.
 Zed:   Cmd-Shift-F project search, Cmd-Shift-E show the file in the tree (from the
        tree: back to the code), Cmd-W closes the open panel (picker, search, changes,
        / input), else the active tab. g / also opens project search.
@@ -693,8 +693,8 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        In the terminal, keys go to the shown shell of that group (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
        Cmd-D, Cmd-W, Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
-       Cmd-Shift-[; Cmd-P (the command palette), Cmd-T, Cmd-O, Cmd-Shift-O,
-       Cmd-Option-O, Cmd-Shift-F, Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and
+       Cmd-Shift-[; Cmd-P (the command palette), Cmd-O, Cmd-Shift-O, Cmd-Shift-F,
+       Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and
        Cmd-/ give the keyboard to the code and open their view there. When a shell
        exits its tab closes (its group too when it was the last one there); with the
        last shell the panel closes and the next Cmd-J starts a new one. Each project

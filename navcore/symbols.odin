@@ -85,7 +85,7 @@ symbols_unavailable :: proc(d: ^Document) -> string {
 }
 
 open_symbols :: proc(app: ^App) {
-	preview_end(app, true) // from Cmd-Shift-R: back to the file it was opened from
+	preview_end(app, true) // from gS: back to the file it was opened from
 	if why := symbols_unavailable(app.doc); len(why) > 0 {
 		set_message(app, "%s", why)
 		return

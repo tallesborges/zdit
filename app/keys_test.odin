@@ -261,9 +261,10 @@ test_sheet_place :: proc(t: ^testing.T) {
 }
 
 // The O keys, by their modifiers, through handle_key: Cmd-O the system's chooser (here
-// a stand-in that cancels: nothing changes), Cmd-Shift-O the project list, Cmd-Option-O
-// all symbols; Go to type is the palette's "types in all files"; Ctrl-O and Cmd-Ctrl-O
-// are not them. Ctrl-P opens nothing (Space f is the file list). Cmd-R is not a zdit key
+// a stand-in that cancels: nothing changes), Cmd-Shift-O the project list; Cmd-Option-O,
+// Cmd-T, and Cmd-Shift-R are not keys (gS is all symbols); Go to type is the palette's
+// "types in all files", and in its list the palette's "symbols in all files" switches the
+// filter; Ctrl-O and Cmd-Ctrl-O are not them. Ctrl-P opens nothing (Space f is the file list). Cmd-R is not a zdit key
 // (gs is this file's symbols). Cmd-P is the palette.
 @(thread_local, private = "file")
 ij_chooser_asked: int
@@ -278,7 +279,11 @@ test_intellij_keys :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, spec(true, false, false, false, o, "o", buf[:]), nav.Key_Action.Open_Chooser)
 	testing.expect_value(t, spec(true, false, false, true, o, "O", buf[:]), nav.Key_Action.Projects_Open)
-	testing.expect_value(t, spec(true, false, true, false, o, "ø", buf[:]), nav.Key_Action.Project_Symbols)
+	testing.expect_value(t, spec(true, false, true, false, o, "ø", buf[:]), nav.Key_Action.None)
+	t_code, _ := code_of("T")
+	r_code, _ := code_of("R")
+	testing.expect_value(t, spec(true, false, false, false, t_code, "t", buf[:]), nav.Key_Action.None) // Cmd-T
+	testing.expect_value(t, spec(true, false, false, true, r_code, "R", buf[:]), nav.Key_Action.None) // Cmd-Shift-R
 	testing.expect_value(t, spec(true, false, true, true, o, "Ø", buf[:]), nav.Key_Action.None) // Cmd-Option-Shift-O
 	testing.expect_value(t, spec(true, true, false, false, o, "o", buf[:]), nav.Key_Action.None) // Cmd-Ctrl-O
 	testing.expect_value(t, spec(false, true, false, false, o, "o", buf[:]), nav.Key_Action.None) // Ctrl-O: a view key
@@ -322,7 +327,13 @@ test_intellij_keys :: proc(t: ^testing.T) {
 	}
 	handle_key(st, key_event("\r", "\r", KEY_RETURN, {}))
 	testing.expect(t, app.mode == .Project_Symbols && app.psym.types)
-	handle_key(st, key_event("ø", "o", o, {.Command, .Option})) // in the list: switches
+	handle_key(st, key_event("ø", "o", o, {.Command, .Option})) // not a key any more
+	testing.expect(t, app.mode == .Project_Symbols && app.psym.types)
+	handle_key(st, key_event("p", "p", 35, {.Command})) // in the list: the palette switches
+	for ch in "symbols in all" {
+		handle_key(st, key_event(fmt.tprintf("%c", ch), fmt.tprintf("%c", ch), 0, {}))
+	}
+	handle_key(st, key_event("\r", "\r", KEY_RETURN, {}))
 	testing.expect(t, app.mode == .Project_Symbols && !app.psym.types)
 	esc(st)
 	handle_key(st, key_event("O", "O", o, {.Command, .Shift}))

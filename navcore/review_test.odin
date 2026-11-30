@@ -389,17 +389,18 @@ test_review_keys :: proc(t: ^testing.T) {
 	handle_event(app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Normal)
 
-	// gO, Space s, Space S: the symbol lists; gg still goes to the top.
+	// gO, gS: the symbol lists (Space s and Space S are not symbol keys); gg still goes
+	// to the top.
 	testing.expect(t, open_path(app, "a.rs"))
 	keys(app, "j")
 	keys(app, "gO")
 	testing.expect_value(t, app.mode, Mode.Symbols)
 	handle_event(app, Key.Escape)
-	keys(app, " s")
-	testing.expect_value(t, app.mode, Mode.Symbols)
-	handle_event(app, Key.Escape)
-	keys(app, " S")
+	keys(app, "gS")
 	testing.expect_value(t, app.mode, Mode.Project_Symbols)
+	handle_event(app, Key.Escape)
+	keys(app, " s")
+	testing.expect_value(t, app.mode, Mode.Normal)
 	handle_event(app, Key.Escape)
 	keys(app, "gg")
 	testing.expect_value(t, line_of(app.doc, app.view.cursor), 0)

@@ -6,7 +6,7 @@ import "core:strings"
 import "../syntax"
 
 // Live preview for every result list: files (Ctrl-P / Space f), project text search
-// (Cmd-Shift-F), the symbol lists (gs, Cmd-Shift-R / gS), and the name lists
+// (Cmd-Shift-F), the symbol lists (gs, gS), and the name lists
 // (gd / gr, gR). Each list has its own Preview switch (Cmd-Option-P, or the button over
 // the list), kept in the user preferences (prefs.odin). On, the list is docked under the
 // code (the app lays it out) and, once the user moves the selection or types a filter,
@@ -49,7 +49,7 @@ Preview_List :: enum u8 {
 	Files, // Ctrl-P / Space f
 	Text, // Cmd-Shift-F (rg)
 	Symbols, // gs
-	Project_Symbols, // Cmd-Shift-R / gS
+	Project_Symbols, // gS
 	Names, // gd / gr location list
 	Project_Uses, // gR
 }

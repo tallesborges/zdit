@@ -1017,14 +1017,19 @@ test_key_prefixes :: proc(t: ^testing.T) {
 
 	// The table routes the chords.
 	testing.expect_value(t, chord_action(.Reader, .G, 'd'), Key_Action.Declaration)
-	testing.expect_value(t, chord_action(.Visual, .Space, 's'), Key_Action.Symbols)
+	testing.expect_value(t, chord_action(.Visual, .Space, 's'), Key_Action.None) // symbols live under g only
+	testing.expect_value(t, chord_action(.Visual, .G, 's'), Key_Action.Symbols)
+	testing.expect_value(t, chord_action(.Reader, .G, 'S'), Key_Action.Project_Symbols)
+	testing.expect_value(t, chord_action(.Reader, .Space, 'S'), Key_Action.None)
 	testing.expect_value(t, chord_action(.Tree, .Close_Bracket, 'c'), Key_Action.Changed_File_Next)
 	testing.expect_value(t, chord_action(.Reader, .Close_Bracket, 'c'), Key_Action.Hunk_Next)
 	testing.expect_value(t, chord_action(.Tree, .Close_Bracket, 'm'), Key_Action.None)
 	testing.expect_value(t, chord_action(.Changes, .Space, '?'), Key_Action.Keys_Open)
 	testing.expect_value(t, chord_action(.Files, .Space, '?'), Key_Action.None) // text entry: no Space prefix
 	testing.expect_value(t, global_action("Cmd-/"), Key_Action.Keys_Toggle)
-	testing.expect_value(t, global_action("Cmd-Shift-R"), Key_Action.Project_Symbols)
+	for k in ([]string{"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}) {
+		testing.expectf(t, global_action(k) == .None, "%s: still a key", k) // gS, or the palette
+	}
 	testing.expect_value(t, global_action("Ctrl-O"), Key_Action.None) // not global
 }
 
@@ -1151,19 +1156,19 @@ test_palette :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, .Palette_Toggle not_in acts && .Keys_Open not_in acts && .Keys_Toggle in acts)
 	testing.expect(t, .Symbols in acts && .Scroll_Middle in acts && .Quit in acts && .Files_Open in acts)
-	// One row for g s, g O, Space s: no shortcut (Cmd-R is not a zdit key), a chord runs it.
+	// One row for g s, g O: no shortcut (Cmd-R is not a zdit key), a chord runs it.
 	set_text(&app.keys.query, "symbols in this file")
 	keys_refilter(app)
 	row := app.keys.rows[app.keys.sel]
 	testing.expect_value(t, BINDINGS[row.binding].act, Key_Action.Symbols)
-	testing.expect_value(t, palette_keys(app, row), "g s, g O, Space s")
+	testing.expect_value(t, palette_keys(app, row), "g s, g O")
 	testing.expect(t, !has_cmd_key(&BINDINGS[row.binding]))
-	// All files: the shortcuts first, then the chords, on the shortcut's row.
+	// All files: g S, no Cmd key.
 	set_text(&app.keys.query, "symbols in all files")
 	keys_refilter(app)
 	row = app.keys.rows[app.keys.sel]
-	testing.expect_value(t, palette_keys(app, row), "Cmd-T, Cmd-Shift-R, Cmd-Option-O, g S, Space S")
-	testing.expect(t, has_cmd_key(&BINDINGS[row.binding]))
+	testing.expect_value(t, palette_keys(app, row), "g S")
+	testing.expect(t, !has_cmd_key(&BINDINGS[row.binding]))
 	// A key name finds it too; Space and Ctrl-P are list keys, not a prefix or files.
 	set_text(&app.keys.query, "")
 	keys(app, 'c', 'm', 'd', '-', 'r', ' ')
@@ -1373,8 +1378,8 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 11, Terminal 7, Chat 20, Help 4")
-	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 11, Terminal 7, Chat 20, Help 4")
+	// Aliases: ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {
 		append(&order, binding_keys(&BINDINGS[i]))
@@ -1383,7 +1388,6 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		i, _ := slice.linear_search(order, k)
 		return i
 	}
-	testing.expect_value(t, at(order[:], "Cmd-T, Cmd-Shift-R, Cmd-Option-O"), at(order[:], "g S, Space S") + 1)
 	testing.expect_value(t, global_action("Cmd-R"), Key_Action.None)
 	testing.expect_value(t, at(order[:], "Cmd-Shift-]"), at(order[:], "] b") + 1)
 	// The tree: its rows first, as in its event code.
@@ -1539,7 +1543,7 @@ test_key_overview :: proc(t: ^testing.T) {
 	testing.expect_value(t, lines["] c, [ c"], "next / previous change")
 	testing.expect_value(t, lines["n, N"], "next / previous match")
 	testing.expect_value(t, lines["Ctrl-D, Ctrl-U"], "half a page down / up")
-	testing.expect_value(t, lines["g s, g O, Space s"], "symbols in this file")
+	testing.expect_value(t, lines["g s, g O"], "symbols in this file")
 	testing.expect_value(t, lines["i a I A o O"], "Insert mode")
 	testing.expect_value(t, lines["Space ?"], "search all keys")
 	testing.expect(t, "Space (pause)" not_in lines)
