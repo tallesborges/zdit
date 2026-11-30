@@ -72,6 +72,9 @@ State :: struct {
 	split_tab: proc(st: ^State, split: bool),
 	unfocused: bool, // the window was shown without taking focus (timings, self-tests)
 	caret:     Caret_Blink, // the text caret's blink (caret.odin)
+	pane_last: Pane_Id, // the pane with the keyboard at the last check (panes.odin)
+	pane_prev: Pane_Id, // the one before it: Ctrl-B p
+	term_content_h: f64, // tests: the content height in points (no window)
 }
 
 Options :: struct {
@@ -577,6 +580,21 @@ Projects: a window holds several projects, as in Zed; one is shown. The button a
        folders in the system's temporary folders are not) in
        ~/Library/Application Support/zdit/recent-projects (or $ZDIT_RECENT_PROJECTS);
        self-tests, --measure, --shot, and --bench do not. Local folders only.
+Panes: Ctrl-B is the window's leader, as in zmux: press it, release, then a key. h j k
+       l give the keyboard to the pane at the left, below, above, or right: the folder
+       tree, the code, the Git sidebar, the chat pane, and the terminal's groups (only
+       panes that show: nothing hidden opens). The chat comes back as it was left, the
+       message or the transcript with its cursor and scroll. p goes back to the pane
+       that had the keyboard before: after Enter on a file reference in the chat,
+       Ctrl-B p returns to the transcript, also with the Git sidebar between them.
+       H J K L resize: the divider at that side of the focused pane moves 4 cells (the
+       terminal 40 points) so the pane grows that way, within each pane's limits; only
+       the tree's edge, the Git sidebar's and the chat's left edges, and the terminal's
+       top move (not the chat input's height). H J K L again, pressed or held, go on
+       without Ctrl-B; any other key ends it and goes on as usual, and so does a pause a
+       little longer than the system's delay before a held key repeats. Esc cancels.
+       While it waits (2 s at most) the status bar says what it takes. In a list or an
+       input over the code (Space f, /, ...) Ctrl-B is not the leader.
 Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard (again:
        hides it); drag its left edge to resize it. The speech bubble in the status bar,
        left of the Changes button, shows the pane with the keyboard or hides it (filled,
@@ -684,12 +702,10 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        background or stopped, or a shell zdit cannot match to its tab (two tabs opened
        within a fraction of a second); Cancel keeps it all. Cmd-J hides without ending
        anything. Other tabs and projects are not touched.
-       Ctrl-B is the terminal's leader, as in zmux: press it, release, then h or l to
-       give the keyboard to the group at the left or right (each keeps its shown tab;
-       nothing is split or opened). Ctrl-B Ctrl-B sends one Ctrl-B to the shell; Esc
-       cancels; any other key cancels and goes to the shell as usual. While it waits
-       (2 s at most) the status bar says what it takes. Plain Ctrl-H and Ctrl-L go to
-       the shell as before. In the code, Ctrl-B is unchanged.
+       Ctrl-B is the window's leader here too (Panes, below); its groups are panes side
+       by side (each keeps its shown tab; nothing is split or opened). Ctrl-B Ctrl-B
+       sends one Ctrl-B to the shell; any key that is not the leader's cancels it and
+       goes to the shell as usual. Plain Ctrl-H and Ctrl-L go to the shell as before.
        In the terminal, keys go to the shown shell of that group (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
        Cmd-D, Cmd-W, Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
@@ -1050,6 +1066,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		palette_after(st)
 		projects_after(st)
 		tabs_after(st)
+		pane_track(st) // the pane the keyboard was in before (Ctrl-B p)
 		chrome_tick(st)
 		terminal_loop(st)
 		sessions_background(st)
@@ -1065,7 +1082,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			st.layout = l
 			caret_update(st, perf.now(), caret_window_key(st)) // a new focus shows it at once
 			st.r.term_shown = st.term.shown
-			st.r.leader_hint = LEADER_HINT if leader_waiting(st) else ""
+			st.r.leader_hint = leader_hint(st)
 			render(&st.r, st.layer, &st.app, l, st.input_t, st.handled_t)
 			chrome_sync(st)
 			st.dirty = false
@@ -1309,11 +1326,17 @@ palette_after :: proc(st: ^State) {
 
 handle_key :: proc(st: ^State, ev: ^NS.Event) {
 	caret_show(st) // a key: the caret shows at once
+	defer pane_track(st)
 	if !key_owner_take(&st.term, ev->keyCode(), ev->isARepeat()) {
 		return
 	}
 	if st.term.keys {
 		terminal_key_down(st, ev)
+		return
+	}
+	// The window's leader (Ctrl-B, terminal_leader.odin) in the code, the tree, the Git
+	// sidebar, and the chat pane; the terminal's goes through terminal_key_down.
+	if terminal_leader(st, ev->keyCode(), ev->charactersIgnoringModifiers()->odinString(), ev->modifierFlags(), ev->isARepeat()) {
 		return
 	}
 	if st.app.chat.keys && st.app.chat.shown {

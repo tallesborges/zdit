@@ -9,9 +9,9 @@ import NS "core:sys/darwin/Foundation"
 
 import nav "../navcore"
 
-// The terminal's leader (terminal_leader.odin) with real shells in views that are in no
-// window: Ctrl-B then h / l moves the keyboard between the two groups (each keeps its
-// shown tab; nothing is split or opened); with one group nothing moves; Ctrl-B Ctrl-B
+// The leader (terminal_leader.odin) in the terminal, with real shells in views that are
+// in no window: Ctrl-B then h / l moves the keyboard between the two groups (each keeps
+// its shown tab; nothing is split or opened); with one group nothing moves; Ctrl-B Ctrl-B
 // gives the shell exactly one Ctrl-B; the leader's keys never reach the shell (press,
 // repeat, release); Esc cancels; any other key cancels and goes to the shell; a Cmd
 // shortcut, a tab or group change, hiding the panel, the keyboard leaving, another
@@ -52,6 +52,7 @@ KEY_B :: 11
 KEY_H :: 4
 KEY_L :: 37
 KEY_J :: 38
+KEY_K :: 40
 KEY_ESC :: 53
 
 @(test)
@@ -122,7 +123,7 @@ test_terminal_leader :: proc(t: ^testing.T) {
 	testing.expect(t, key(st, KEY_H, "h", true)) // its repeats are dropped
 	up(st, KEY_H)
 	testing.expect(t, !key(st, KEY_H, "h", true)) // after its release, h is the shell's again
-	testing.expect(t, strings.contains(st.app.message, "no terminal group to the left"))
+	testing.expect(t, strings.contains(st.app.message, "no pane to the left"), st.app.message)
 	testing.expect(t, term.ngroups == 1 && terminal_count(term) == 1)
 
 	// Two groups, the right one with two tabs; the right one's second tab is shown.
@@ -152,7 +153,7 @@ test_terminal_leader :: proc(t: ^testing.T) {
 	testing.expect(t, ctrl_b(st) && key(st, KEY_ESC, "\x1b") && !leader_waiting(st))
 	up(st, KEY_B)
 	up(st, KEY_ESC)
-	testing.expect(t, ctrl_b(st) && !key(st, KEY_J, "j") && !leader_waiting(st))
+	testing.expect(t, ctrl_b(st) && !key(st, 7, "x") && !leader_waiting(st)) // x: not a leader key
 	up(st, KEY_B)
 	testing.expect(t, ctrl_b(st) && !terminal_leader(st, KEY_H, "h", {.Shift}, false) && term.focus == 1)
 	up(st, KEY_B)
@@ -204,6 +205,32 @@ test_terminal_leader :: proc(t: ^testing.T) {
 	ld_type(sh, `echo "[$(cat lit)]" > clean`)
 	clean, _ := ld_wait_file(st, file(dir, "clean"), 5)
 	testing.expect_value(t, clean, "[02 0a]")
+
+	// Up and down between the terminal and the panes above it: k gives the code the
+	// keyboard (the terminal hides nothing), j comes back to the same group. K grows the
+	// terminal (its top divider) by a step; from the code, J shrinks it.
+	st.r.gc.cell_w, st.r.gc.line_h, st.r.gc.scale = 16, 32, 2
+	st.px_w, st.px_h = 2000, 900
+	st.layout = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
+	st.term_content_h = 1000
+	testing.expect(t, term.keys && term.focus == 1)
+	testing.expect(t, ctrl_b(st) && key(st, KEY_K, "k"))
+	up(st, KEY_B)
+	up(st, KEY_K)
+	testing.expect(t, !term.keys && pane_current(st).kind == .Code && term.shown)
+	testing.expect(t, terminal_leader(st, KEY_B, "b", {.Control}, false) && terminal_leader(st, KEY_J, "j", {}, false))
+	up(st, KEY_B)
+	up(st, KEY_J)
+	testing.expect(t, term.keys && term.focus == 1)
+	split := term.split
+	testing.expect(t, ctrl_b(st) && terminal_leader(st, KEY_K, "K", {.Shift}, false))
+	testing.expect(t, abs(term.split - (split + f64(RESIZE_TERM_PT) / 1000)) < 1e-9, fmt.tprintf("%v -> %v", split, term.split))
+	testing.expect(t, terminal_leader(st, KEY_K, "K", {.Shift}, true)) // held
+	testing.expect(t, abs(term.split - (split + 2 * f64(RESIZE_TERM_PT) / 1000)) < 1e-9)
+	up(st, KEY_B)
+	up(st, KEY_K)
+	testing.expect(t, key(st, KEY_ESC, "\x1b") && !leader_waiting(st))
+	up(st, KEY_ESC)
 
 	// Another project shown: this panel's leader is cancelled.
 	testing.expect(t, ctrl_b(st))

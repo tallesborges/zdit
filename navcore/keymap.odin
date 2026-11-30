@@ -267,8 +267,8 @@ Binding :: struct {
 	text:  Key_Text, // typing into the view's input; `keys` is empty
 	also:  string, // more words to search for (other names, the editor it comes from)
 	group: Key_Group,
-	// A key of the terminal panel while it has the keyboard (the app handles it: its
-	// leader, app/terminal_leader.odin); listed so it can be found, never run here.
+	// A key of the window's leader, Ctrl-B (the app handles it: app/terminal_leader.odin);
+	// listed so it can be found, never run here.
 	terminal: bool,
 	// A key of the chat pane while it has the keyboard (app/render_chat.odin handles
 	// it); listed so it can be found, never run here.
@@ -561,8 +561,9 @@ BINDINGS := [?]Binding {
 	{keys = {"p", "P"}, does = "in the chat's Normal mode: put what was deleted or copied after / before", ctx = EVERYWHERE, also = "vim paste put register", group = .Chat, chat = true},
 	{keys = {"u", "Ctrl-R"}, does = "in the chat's Normal mode: undo, redo", ctx = EVERYWHERE, also = "vim undo redo", group = .Chat, chat = true},
 	{keys = {"Enter"}, label = "Enter  za  yy", does = "in the chat transcript (Normal mode): open the line's reference, show its chip's code, copy the line", ctx = EVERYWHERE, also = "vim transcript view read-only open copy", group = .Chat, chat = true},
-	{keys = {"Ctrl-B h"}, does = "in the terminal: the group at the left gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split left zmux tmux", group = .Terminal, terminal = true},
-	{keys = {"Ctrl-B l"}, does = "in the terminal: the group at the right gets the keyboard", ctx = EVERYWHERE, also = "leader prefix focus pane split right zmux tmux", group = .Terminal, terminal = true},
+	{keys = {"Ctrl-B h", "Ctrl-B j", "Ctrl-B k", "Ctrl-B l"}, label = "Ctrl-B h j k l", does = "the pane at the left / below / above / right gets the keyboard (tree, code, Git sidebar, chat, terminal)", ctx = EVERYWHERE, also = "leader prefix focus pane window move zmux tmux", group = .Tabs, terminal = true},
+	{keys = {"Ctrl-B p"}, does = "back to the pane that had the keyboard before (the chat after a link)", ctx = EVERYWHERE, also = "leader prefix previous pane back return zmux tmux", group = .Tabs, terminal = true},
+	{keys = {"Ctrl-B H", "Ctrl-B J", "Ctrl-B K", "Ctrl-B L"}, label = "Ctrl-B H J K L", does = "resize the pane toward that side; H J K L again or held go on", ctx = EVERYWHERE, also = "leader prefix resize grow shrink divider width height zmux tmux", group = .Tabs, terminal = true},
 	{keys = {"Ctrl-B Ctrl-B"}, does = "in the terminal: one Ctrl-B to the shell", ctx = EVERYWHERE, also = "leader prefix literal send zmux tmux", group = .Terminal, terminal = true},
 }
 
