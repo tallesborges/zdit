@@ -208,6 +208,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= chat_poll(app)
 	hl_changed |= assist_check(app) // the target file is no longer shown: closed
 	hl_changed |= assist_poll(app)
+	hl_changed |= refs_tick(app) // an @ list waiting for the threads
 	if app.tree.q.kind != .None && app.mode != .Tree {
 		tree_query_check(app)
 		hl_changed = true

@@ -102,7 +102,7 @@ build_assist :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		}
 	}
 	picker := &ia.picker
-	nrows := len(lines) + (len(picker.rows) if picker.open else 0)
+	nrows := len(lines) + ref_rows_count(app, picker)
 	h := nrows * lh + lh / 2
 
 	// Under the target's last line, when it shows; else at the code's bottom.
@@ -129,36 +129,62 @@ build_assist :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		ty += lh
 	}
 	if picker.open {
-		build_ref_rows(r, picker, x, ty, w)
+		build_ref_rows(r, app, picker, x, ty, w)
 	}
 }
 
 // The @ list's rows from `y`: a thread with its title, a file with its path; the
-// selected one marked.
-build_ref_rows :: proc(r: ^Renderer, p: ^nav.Ref_Picker, x, y, w: int) {
+// selected one marked. A note row first while the threads are being read, or when they
+// could not be.
+build_ref_rows :: proc(r: ^Renderer, app: ^nav.App, p: ^nav.Ref_Picker, x, y, w: int) {
 	gc := &r.gc
 	cw, lh := gc.cell_w, gc.line_h
 	cols := max((w - 2 * cw) / cw, 4)
-	if len(p.rows) == 0 {
-		return
+	ry := y
+	if note := ref_note(app, p); len(note) > 0 {
+		push_rect(r, x, ry, w, lh, C_PANEL)
+		push_clipped(r, note, x + cw, ry, C_DIM, cols)
+		ry += lh
 	}
 	for row, i in p.rows {
-		ry := y + i * lh
 		push_rect(r, x, ry, w, lh, C_SELECT if i == p.sel else C_PANEL)
 		label := fmt.tprintf("thread  %s", row.title if len(row.title) > 0 else row.key) if row.kind == .Thread else fmt.tprintf("file    %s", row.key)
 		push_clipped(r, label, x + cw, ry, on_select(C_FG) if i == p.sel else C_FG, cols)
+		ry += lh
 	}
+}
+
+// The @ list's note row ("" none): the threads being read, or why they are not listed.
+ref_note :: proc(app: ^nav.App, p: ^nav.Ref_Picker) -> string {
+	switch {
+	case nav.ref_picker_reading(app, p):
+		return "reading this project's threads…"
+	case len(app.chat.threads_error) > 0 && len(p.threads) == 0:
+		return fmt.tprintf("threads: %s", app.chat.threads_error)
+	case len(p.rows) == 0:
+		return "nothing matches"
+	}
+	return ""
+}
+
+// How many rows the @ list takes.
+ref_rows_count :: proc(app: ^nav.App, p: ^nav.Ref_Picker) -> int {
+	if !p.open {
+		return 0
+	}
+	return len(p.rows) + (1 if len(ref_note(app, p)) > 0 else 0)
 }
 
 // The chat message's @ list, over the input.
 build_chat_refs :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	p := &app.chat.refs
-	if !p.open || len(p.rows) == 0 {
+	n := ref_rows_count(app, p)
+	if n == 0 {
 		return
 	}
 	lh := r.gc.line_h
-	h := len(p.rows) * lh
+	h := n * lh
 	y := max(g.split_y - h - lh / 4, g.body_y)
 	push_rect(r, g.x + pane_edge(&r.gc) - 2, y - 2, g.w - pane_edge(&r.gc) + 4, h + 4, C_BORDER)
-	build_ref_rows(r, p, g.x + pane_edge(&r.gc), y, g.w - pane_edge(&r.gc))
+	build_ref_rows(r, app, p, g.x + pane_edge(&r.gc), y, g.w - pane_edge(&r.gc))
 }

@@ -369,7 +369,7 @@ assist_prompt_event :: proc(app: ^App, ev: Event) {
 	}
 }
 
-@(private = "file")
+@(private)
 assist_picker_sync :: proc(app: ^App) {
 	ia := &app.assist
 	p := &ia.picker
@@ -394,11 +394,12 @@ assist_picker_sync :: proc(app: ^App) {
 assist_pick :: proc(app: ^App) {
 	ia := &app.assist
 	row, ok := ref_picker_row(&ia.picker)
-	at := ia.picker.at
-	ref_picker_close(&ia.picker)
 	if !ok {
-		return
+		return // nothing selected: the list stays
 	}
+	at := ia.picker.at
+	row = Ref_Row{row.kind, strings.clone(row.key, context.temp_allocator), strings.clone(row.title, context.temp_allocator)}
+	ref_picker_close(&ia.picker)
 	remove_range(&ia.prompt, at, ia.cur)
 	ia.cur = at
 	for r in ia.refs {

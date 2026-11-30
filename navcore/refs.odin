@@ -21,15 +21,24 @@ Ref_Kind :: enum u8 {
 
 Ref_Row :: struct {
 	kind:  Ref_Kind,
-	key:   string, // the file's path or the thread's id (borrowed: the list or the threads)
-	title: string, // the thread's title (borrowed)
+	key:   string, // owned: the file's path or the thread's id
+	title: string, // owned: the thread's title
 }
 
+// The list keeps its own copy of what it shows: the engine's thread list can be replaced
+// while it is open (the @ itself asks for a fresh one), and the file list can be read
+// again. The threads are taken once, when the list opens (or, when none were read yet,
+// when they first arrive), and their order stays while it is open: only typing filters
+// them. The selection is the selected item (its kind and id or path), never a place in
+// the list.
 Ref_Picker :: struct {
 	open:    bool,
 	at:      int, // the @ in its field (bytes)
-	sel:     int,
-	rows:    [dynamic]Ref_Row,
+	sel:     int, // -1: nothing selected
+	rows:    [dynamic]Ref_Row, // owned strings
+	threads: [dynamic]Ref_Row, // owned: the threads as they were taken
+	taken:   bool, // the threads were taken (possibly none)
+	query:   string, // owned: the text the rows are for
 	matches: [dynamic]Match,
 }
 
@@ -45,9 +54,33 @@ ref_starts :: proc(text: []u8, at: int) -> bool {
 	return b == ' ' || b == '\t' || b == '\n'
 }
 
-// Opens the list for the @ at byte `at`; asks for the project's threads (once a list is
-// on its way, not again).
+@(private = "file")
+ref_rows_free :: proc(rows: ^[dynamic]Ref_Row) {
+	for r in rows {
+		delete(r.key)
+		delete(r.title)
+	}
+	clear(rows)
+}
+
+// Takes the engine's thread list as it is now, when it has been read (or failed).
+@(private = "file")
+ref_take_threads :: proc(app: ^App, p: ^Ref_Picker) {
+	c := &app.chat
+	if p.taken || (len(c.threads) == 0 && c.threads_loading) {
+		return
+	}
+	for th in c.threads {
+		append(&p.threads, Ref_Row{.Thread, strings.clone(th.id), strings.clone(th.title)})
+	}
+	p.taken = true
+}
+
+// Opens the list for the @ at byte `at`. The thread list it shows is the one read so
+// far; a fresh one is asked for (for the next @), and fills this list only when none
+// was read before.
 ref_picker_open :: proc(app: ^App, p: ^Ref_Picker, at: int) {
+	ref_picker_close(p)
 	p.open, p.at, p.sel = true, at, 0
 	c := &app.chat
 	if !c.threads_loading && len(app.root) > 0 {
@@ -56,30 +89,49 @@ ref_picker_open :: proc(app: ^App, p: ^Ref_Picker, at: int) {
 		}
 		chat_refresh_threads(app)
 	}
+	ref_take_threads(app, p) // none read yet: they fill the list when they arrive
 	ref_picker_refilter(app, p, "")
 }
 
 ref_picker_close :: proc(p: ^Ref_Picker) {
 	p.open = false
-	clear(&p.rows)
+	ref_rows_free(&p.rows)
+	ref_rows_free(&p.threads)
+	p.taken = false
+	delete(p.query)
+	p.query = ""
 }
 
 ref_picker_destroy :: proc(p: ^Ref_Picker) {
+	ref_picker_close(p)
 	delete(p.rows)
+	delete(p.threads)
 	delete(p.matches)
 	p^ = {}
 }
 
-// The rows for `query` (the text typed after the @).
+// The rows for `query` (the text typed after the @). A new query selects the first row;
+// the same query again (the threads arriving) keeps the selected item, and selects
+// nothing when it is not there any more.
 ref_picker_refilter :: proc(app: ^App, p: ^Ref_Picker, query: string) {
-	clear(&p.rows)
+	ref_take_threads(app, p)
+	keep_kind, keep_key, had := Ref_Kind.File, "", false
+	if query == p.query && p.sel >= 0 && p.sel < len(p.rows) {
+		keep_kind, keep_key, had = p.rows[p.sel].kind, strings.clone(p.rows[p.sel].key, context.temp_allocator), true
+	}
+	same := query == p.query
+	delete(p.query)
+	p.query = strings.clone(query)
+	ref_rows_free(&p.rows)
 	lq := strings.to_lower(query, context.temp_allocator)
-	for th in app.chat.threads {
-		if len(p.rows) >= REF_THREAD_ROWS {
+	n := 0
+	for th in p.threads {
+		if n >= REF_THREAD_ROWS {
 			break
 		}
 		if len(query) == 0 || strings.contains(strings.to_lower(th.title, context.temp_allocator), lq) {
-			append(&p.rows, Ref_Row{.Thread, th.id, th.title})
+			append(&p.rows, Ref_Row{.Thread, strings.clone(th.key), strings.clone(th.title)})
+			n += 1
 		}
 	}
 	if app.snap != nil {
@@ -88,24 +140,53 @@ ref_picker_refilter :: proc(app: ^App, p: ^Ref_Picker, query: string) {
 			if len(p.rows) >= REF_ROWS {
 				break
 			}
-			append(&p.rows, Ref_Row{kind = .File, key = app.snap.paths[m.index]})
+			append(&p.rows, Ref_Row{kind = .File, key = strings.clone(app.snap.paths[m.index])})
 		}
 	}
-	p.sel = clamp(p.sel, 0, max(len(p.rows) - 1, 0))
+	switch {
+	case !same || !had:
+		p.sel = 0 if len(p.rows) > 0 else -1
+	case:
+		p.sel = -1
+		for r, i in p.rows {
+			if r.kind == keep_kind && r.key == keep_key {
+				p.sel = i
+			}
+		}
+	}
+}
+
+// Whether the threads are still being read for this list (it shows so).
+ref_picker_reading :: proc(app: ^App, p: ^Ref_Picker) -> bool {
+	return p.open && !p.taken && app.chat.threads_loading
 }
 
 ref_picker_move :: proc(p: ^Ref_Picker, n: int) {
 	if len(p.rows) > 0 {
-		p.sel = (p.sel + n % len(p.rows) + len(p.rows)) % len(p.rows)
+		p.sel = (max(p.sel, 0) + n % len(p.rows) + len(p.rows)) % len(p.rows)
 	}
 }
 
 // The selected row, if any.
 ref_picker_row :: proc(p: ^Ref_Picker) -> (Ref_Row, bool) {
-	if !p.open || p.sel >= len(p.rows) {
+	if !p.open || p.sel < 0 || p.sel >= len(p.rows) {
 		return {}, false
 	}
 	return p.rows[p.sel], true
+}
+
+// Each tick: a list opened before the threads were read takes them when they arrive.
+refs_tick :: proc(app: ^App) -> bool {
+	changed := false
+	if p := &app.chat.refs; p.open && !p.taken && !app.chat.threads_loading {
+		chat_ref_sync(app)
+		changed = true
+	}
+	if p := &app.assist.picker; p.open && !p.taken && !app.chat.threads_loading {
+		assist_picker_sync(app)
+		changed = true
+	}
+	return changed
 }
 
 // The text a pick puts in a chat message: the file's path, or the thread's id and
@@ -153,10 +234,9 @@ chat_ref_pick :: proc(app: ^App) -> bool {
 	c := &app.chat
 	row, ok := ref_picker_row(&c.refs)
 	if !ok {
-		ref_picker_close(&c.refs)
-		return false
+		return false // nothing selected: the list stays
 	}
-	text := ref_chat_text(row)
+	text := ref_chat_text(row) // a copy: closing frees the row
 	at := c.refs.at
 	ref_picker_close(&c.refs)
 	chat_input_remove(c, at, c.cur)
