@@ -439,6 +439,13 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	folds := nav.fold_active(app)
 	start := nav.fold_shown_line(d, clamp(v.top, 0, n_lines - 1)) if folds else v.top
+	// Hybrid line numbers, as Vim's relativenumber with number: the cursor's line has
+	// its number, the others how many j or k reach them (a closed fold is one line).
+	if folds {
+		cur_line = nav.fold_shown_line(d, cur_line)
+	}
+	cur_at := nav.shown_distance(app, start, cur_line) // shown lines from the top line
+	shown_i := 0
 	for line := start; line < n_lines && row <= app.rows; line += 1 {
 		if folds {
 			if _, last, hidden := nav.fold_hidden_at(d, line); hidden {
@@ -468,7 +475,8 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			push_rect(r, l.code_x, y + gc.line_h - max(1, gc.line_h / 16), l.code_r - l.code_x, max(1, gc.line_h / 16), C_BORDER)
 		}
 		append(&shown, [2]int{line, y})
-		num := strconv.write_int(num_buf[:], i64(line + 1), 10)
+		num := strconv.write_int(num_buf[:], i64(line + 1 if line == cur_line else abs(shown_i - cur_at)), 10)
+		shown_i += 1
 		push_str(r, num, l.gutter_w - (len(num) + 1) * gc.cell_w, y, C_FG if line == cur_line else C_DIM)
 
 		ls := nav.line_start(d, line)

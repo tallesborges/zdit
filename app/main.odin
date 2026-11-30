@@ -290,6 +290,9 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        In the Ctrl-P, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
        a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
 Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
+       Line numbers are relative, as Vim's number with relativenumber: the cursor's
+       line shows its number, the others how many j or k reach them (12j). A closed
+       fold counts as one line; the inline diff's rows have no number.
        Esc hides the inline diff (d o), else the search matches; n/N or a new search
        shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C

@@ -144,16 +144,24 @@ test_inline_diff_screen :: proc(t: ^testing.T) {
 	mouse.drag = .None
 	testing.expect_value(t, string(app.doc.text[nav.line_start(app.doc, 3):nav.line_end(app.doc, 3)]), "        .map(str::trim)")
 
-	dir, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator)
-	if !ok {
-		return
-	}
 	device := MTL.CreateSystemDefaultDevice()
 	if !testing.expect(t, device != nil && renderer_init(&st.r, device), "no Metal device") {
 		return
 	}
 	glyph_cache_init(&st.r.gc, device, DEFAULT_FONT_SIZE, 2)
 	defer delete(st.r.insts)
+	// The line numbers: the inline rows have none and are not counted (j and k step
+	// over them); the source lines keep theirs.
+	app.view.cursor = nav.line_start(app.doc, 4) // the line under the inline rows
+	st.layout = layout(app, &st.r.gc, 1600, 900)
+	build_frame(&st.r, app, st.layout)
+	nums, _ := gutter_rows(&st.r, st.layout)
+	testing.expect_value(t, strings.join(nums[:8], " ", context.temp_allocator), "4 3 2   1 5 1")
+
+	dir, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator)
+	if !ok {
+		return
+	}
 	pane_mouse = {} // no hover left by another test
 	app.view.cursor = nav.line_start(app.doc, 3)
 	offscreen_png(t, st, 1600, 900, fmt.tprintf("%s/inline-diff-unstaged.png", dir))

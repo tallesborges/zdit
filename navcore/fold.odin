@@ -77,6 +77,27 @@ fold_hidden_below :: proc(d: ^Document, line: int) -> int {
 	return 0
 }
 
+// How many times j goes from shown line `a` to shown line `b` (negative: k), with
+// each closed fold one line: the relative line numbers of the gutter.
+shown_distance :: proc(app: ^App, a, b: int) -> int {
+	if a > b {
+		return -shown_distance(app, b, a)
+	}
+	n := b - a
+	if fold_active(app) {
+		for h in app.doc.hidden { // sorted, merged
+			if h[0] >= b {
+				break
+			}
+			lo, hi := max(h[0], a), min(h[1], b - 1)
+			if hi >= lo {
+				n -= hi - lo + 1
+			}
+		}
+	}
+	return n
+}
+
 // The shown line `n` shown lines below (n < 0: above) the shown line `line`, within
 // the document.
 fold_step :: proc(d: ^Document, line, n: int) -> int {
