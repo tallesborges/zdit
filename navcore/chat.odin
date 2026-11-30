@@ -224,6 +224,7 @@ Chat :: struct {
 	tvis:       Visual_Kind, // v or V in the transcript: from `tanchor` to the cursor
 	tanchor:    int,
 	vim_find:   u8, // f, F, t, or T typed (the message or the transcript): its character follows
+	refs:       Ref_Picker, // @ in the message: a file or thread of the project (refs.odin)
 	dvis:       Visual_Kind, // v or V in the message (Normal mode): from `danchor` to the cursor
 	danchor:    int,
 	tfrom:      Chat_Vim, // the message's mode when the transcript took the keyboard
@@ -670,6 +671,7 @@ chat_stop :: proc(app: ^App) {
 	}
 	delete(c.input)
 	chat_vim_free(c)
+	ref_picker_destroy(&c.refs)
 	code_sels_free(&c.draft)
 	delete(c.draft)
 	code_sels_free(&c.pending_sels)

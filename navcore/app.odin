@@ -53,6 +53,7 @@ Key :: enum {
 	Keys, // Cmd-/: the list of keys (keys.odin)
 	Palette, // Cmd-P: the command palette (keys.odin)
 	Projects, // Cmd-Option-N: the recent projects (projects.odin)
+	Assist, // Ctrl-Enter: the inline assistant (assist.odin)
 }
 
 Event :: union {
@@ -155,6 +156,7 @@ App :: struct {
 	copy:         proc(text: string) -> bool,
 	paste:        proc(allocator: runtime.Allocator) -> (string, bool), // the clipboard's text (the app); nil: none
 	edit:         Edits, // edits of the open files (edit.odin)
+	assist:       Assist, // the inline assistant, Ctrl-Enter (assist.odin)
 }
 
 // Folder mode: lists the files in the background and focuses the folder tree.
@@ -203,6 +205,11 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= ignored_poll(app)
 	hl_changed |= key_hint_tick(app)
 	hl_changed |= chat_poll(app)
+	if app.assist.phase != .None {
+		assist_check(app) // the target file is no longer shown: closed
+		hl_changed = true
+	}
+	hl_changed |= assist_poll(app)
 	if app.tree.q.kind != .None && app.mode != .Tree {
 		tree_query_check(app)
 		hl_changed = true
@@ -430,6 +437,14 @@ MAX_COUNT :: 999_999
 
 @(private)
 normal_event :: proc(app: ^App, ev: Event) {
+	assist_check(app)
+	if assist_event(app, ev) {
+		return // the inline assistant's prompt or answer has the keys (assist.odin)
+	}
+	if k, ok := ev.(Key); ok && k == .Assist {
+		assist_open(app)
+		return
+	}
 	edit_check(app) // a click may have left the code or started a selection
 	if app.edit.insert && app.doc != nil {
 		insert_event(app, ev) // edit.odin: keys type, Esc ends it
@@ -1194,6 +1209,7 @@ pop_rune :: proc(buf: ^[dynamic]u8) {
 }
 
 app_destroy :: proc(app: ^App) {
+	assist_destroy(app)
 	edits_destroy(app)
 	delete(app.tabs)
 	keys_destroy(&app.keys)

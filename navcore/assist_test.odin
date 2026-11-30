@@ -1,0 +1,464 @@
+package navcore
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:thread"
+import "core:time"
+
+// The inline assistant (assist.odin) through the reader's keys, with a mock zdx (a shell
+// script that records its arguments and the prompt file, then prints a turn_finished
+// event): Ctrl-Enter on a V selection, the prompt, Enter; the exact arguments (no saved
+// thread, no tools, no system prompt, the prompt in a 0600 file in a 0700 folder that is
+// removed after); the preview changes nothing; Enter applies one undo step, not saved;
+// Esc rejects; insertion at the cursor keeps the answer's whitespace; an empty answer
+// deletes, an answer without the tags and a failed run are errors; an edit after the
+// request refuses the answer; another file closes the request; Esc stops a running call
+// (the program gets SIGTERM). References: @ lists the project's files and threads, Esc
+// keeps the @, a pick sends the open buffer with its unsaved edits (said so), a cut one
+// is shown before the second Enter sends it, a thread's messages come from the engine.
+
+@(private = "file")
+As_Env :: struct {
+	dir:  string, // the project
+	mock: string, // the mock's folder
+	app:  App,
+}
+
+@(private = "file")
+MOCK :: `#!/bin/sh
+d='%s'
+: > "$d/argv"
+for a in "$@"; do printf '%%s\n' "$a" >> "$d/argv"; done
+pf=""; prev=""
+for a in "$@"; do [ "$prev" = "--prompt-file" ] && pf="$a"; prev="$a"; done
+cp "$pf" "$d/prompt"
+stat -f %%Lp "$pf" > "$d/perm"
+stat -f %%Lp "$(dirname "$pf")" > "$d/dirperm"
+printf '%%s' "$pf" > "$d/pfpath"
+if [ -f "$d/hang" ]; then echo $$ > "$d/pid"; exec sleep 30; fi
+if [ -f "$d/fail" ]; then echo "boom: no model" >&2; exit 3; fi
+cat "$d/answer"
+`
+
+@(private = "file")
+as_setup :: proc(t: ^testing.T, e: ^As_Env) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zdit-assist-*", context.allocator)
+	testing.expect(t, err == nil)
+	e.dir = dir
+	e.mock = fmt.aprintf("%s/.mock", dir)
+	_ = os.make_directory_all(e.mock)
+	files := []string {
+		"a.py", "def total(items):\n    s = 0\n    for i in items:\n        s += i\n    return s\n",
+		"b.py", "RATE = 0.08\n",
+		"big.txt", strings.repeat("0123456789 a long line of text\n", 3000, context.temp_allocator),
+	}
+	for i := 0; i < len(files); i += 2 {
+		_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, files[i]), files[i + 1])
+	}
+	_ = os.symlink("b.py", fmt.tprintf("%s/link.py", dir))
+	script := fmt.tprintf("%s/zdx", e.mock)
+	_ = os.write_entire_file(script, fmt.tprintf(MOCK, e.mock))
+	_ = os.chmod(script, {.Read_User, .Write_User, .Execute_User})
+	app_init(&e.app, dir)
+	set_viewport(&e.app, 30, 100, 10)
+	e.app.assist.program = strings.clone(script)
+	start := time.tick_now()
+	for !e.app.files_done && time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(&e.app)
+		time.sleep(2 * time.Millisecond)
+	}
+}
+
+@(private = "file")
+as_teardown :: proc(e: ^As_Env) {
+	app_destroy(&e.app)
+	_ = os.remove_all(e.dir)
+	delete(e.dir)
+	delete(e.mock)
+}
+
+@(private = "file")
+as_answer :: proc(e: ^As_Env, final: string, status := "completed") {
+	line := fmt.tprintf(`{{"type":"turn_finished","status":{{"status":"%s","message":"the model refused"}},"final_text":%s,"messages":[],"prior_message_count":0}}`, status, jq(final))
+	_ = os.write_entire_file(fmt.tprintf("%s/answer", e.mock), line)
+}
+
+@(private = "file")
+as_read :: proc(e: ^As_Env, name: string) -> string {
+	data, _ := os.read_entire_file(fmt.tprintf("%s/%s", e.mock, name), context.temp_allocator)
+	return string(data)
+}
+
+@(private = "file")
+as_keys :: proc(app: ^App, s: string) {
+	for r in s {
+		handle_event(app, r)
+	}
+}
+
+// Ticks until the request leaves Running (or 10 s).
+@(private = "file")
+as_wait :: proc(app: ^App) -> bool {
+	start := time.tick_now()
+	for app.assist.phase == .Running && time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	return app.assist.phase != .Running
+}
+
+@(private = "file")
+as_text :: proc(app: ^App) -> string {
+	return string(app.doc.text)
+}
+
+@(private = "file")
+A_PY :: "def total(items):\n    s = 0\n    for i in items:\n        s += i\n    return s\n"
+
+@(test)
+test_assist_flow :: proc(t: ^testing.T) {
+	e: As_Env
+	as_setup(t, &e)
+	defer as_teardown(&e)
+	app := &e.app
+	testing.expect(t, open_path(app, "a.py"))
+	app.mode = .Normal
+
+	// V on lines 2-4, Ctrl-Enter, the request, Enter.
+	app.view.cursor = line_start(app.doc, 1)
+	as_keys(app, "Vjj")
+	handle_event(app, Key.Assist)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Prompt)
+	testing.expect(t, app.visual.kind == .None && app.assist.lo == line_start(app.doc, 1))
+	testing.expect_value(t, string(app.doc.text[app.assist.lo:app.assist.hi]), "    s = 0\n    for i in items:\n        s += i") // the last line break stays
+	as_answer(&e, "<zdit-replacement>\n    s = sum(items)\n</zdit-replacement>")
+	as_keys(app, "use sum")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Running)
+	testing.expect(t, as_wait(app))
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Preview)
+
+	// The arguments: no saved thread, no tools, no system prompt, the prompt in a file.
+	argv := strings.split_lines(strings.trim_suffix(as_read(&e, "argv"), "\n"), context.temp_allocator)
+	want := []string{"--no-thread", "exec", "--no-tools", "--no-system-prompt", "--filter", "turn_finished", "--prompt-file"}
+	testing.expect_value(t, len(argv), len(want) + 1)
+	for a, i in want {
+		if i < len(argv) {
+			testing.expect_value(t, argv[i], a)
+		}
+	}
+	testing.expect_value(t, strings.trim_space(as_read(&e, "perm")), "600")
+	testing.expect_value(t, strings.trim_space(as_read(&e, "dirperm")), "700")
+	testing.expect(t, !os.exists(as_read(&e, "pfpath")), "the prompt file stays")
+	prompt := as_read(&e, "prompt")
+	testing.expect(t, strings.contains(prompt, "You are the inline assistant of a code editor"))
+	testing.expect(t, strings.contains(prompt, "File: a.py (as saved)"))
+	testing.expect(t, strings.contains(prompt, "\n    s = 0\n    for i in items:\n        s += i\n</target-"))
+	testing.expect(t, strings.contains(prompt, "Request:\nuse sum\n"))
+
+	// The preview changes nothing; Enter applies one edit, not saved; u undoes it.
+	testing.expect_value(t, as_text(app), A_PY)
+	removed, added := assist_preview_lines(app)
+	testing.expect(t, len(removed) == 3 && len(added) == 1 && added[0] == "    s = sum(items)")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.None)
+	testing.expect_value(t, as_text(app), "def total(items):\n    s = sum(items)\n    return s\n")
+	testing.expect(t, doc_dirty(app, app.doc))
+	disk, _ := os.read_entire_file(fmt.tprintf("%s/a.py", e.dir), context.temp_allocator)
+	testing.expect_value(t, string(disk), A_PY)
+	as_keys(app, "u")
+	testing.expect_value(t, as_text(app), A_PY)
+	testing.expect_value(t, app.view.cursor, line_start(app.doc, 1))
+
+	// At the cursor: the answer's whitespace as it is; Esc rejects.
+	app.view.cursor = line_start(app.doc, 4)
+	handle_event(app, Key.Assist)
+	testing.expect(t, app.assist.insert && app.assist.lo == app.assist.hi)
+	as_answer(&e, "<zdit-replacement>\n    # sum them\n\n</zdit-replacement>")
+	as_keys(app, "comment")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && app.assist.phase == .Preview)
+	testing.expect_value(t, app.assist.result, "    # sum them\n")
+	handle_event(app, Key.Escape)
+	testing.expect(t, app.assist.phase == .None && as_text(app) == A_PY)
+	handle_event(app, Key.Assist)
+	as_keys(app, "comment")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app))
+	as_keys(app, "y")
+	testing.expect_value(t, as_text(app), "def total(items):\n    s = 0\n    for i in items:\n        s += i\n    # sum them\n    return s\n")
+	as_keys(app, "u")
+
+	// An empty answer deletes; no tags and a failed turn are errors, not edits.
+	app.view.cursor = line_start(app.doc, 0)
+	as_keys(app, "ve")
+	handle_event(app, Key.Assist)
+	as_answer(&e, "<zdit-replacement>\n</zdit-replacement>")
+	as_keys(app, "drop it")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && app.assist.phase == .Preview && app.assist.result == "")
+	handle_event(app, Key.Assist) // back to the request
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Prompt)
+	as_answer(&e, "Sure! Here is the code: def")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && app.assist.phase == .Failed)
+	testing.expect(t, strings.contains(app.assist.message, "no <zdit-replacement> block"), app.assist.message)
+	handle_event(app, Key.Enter)
+	as_answer(&e, "", "failed")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && app.assist.phase == .Failed)
+	testing.expect(t, strings.contains(app.assist.message, "the model refused"), app.assist.message)
+	handle_event(app, Key.Enter)
+	_ = os.write_entire_file(fmt.tprintf("%s/fail", e.mock), "")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && strings.contains(app.assist.message, "exit 3") && strings.contains(app.assist.message, "boom: no model"), app.assist.message)
+	_ = os.remove(fmt.tprintf("%s/fail", e.mock))
+	handle_event(app, Key.Escape)
+	testing.expect(t, app.assist.phase == .None && as_text(app) == A_PY)
+
+	// An edit after the request: the answer is refused, the edit stays.
+	app.view.cursor = line_start(app.doc, 0)
+	handle_event(app, Key.Assist)
+	as_answer(&e, "<zdit-replacement>\n# header\n</zdit-replacement>")
+	as_keys(app, "a header")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && app.assist.phase == .Preview)
+	as_keys(app, "x") // a key of the code: deletes a character
+	edited := strings.clone(as_text(app), context.temp_allocator)
+	testing.expect(t, edited != A_PY)
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Failed)
+	testing.expect(t, strings.contains(app.assist.message, "changed since the request"))
+	testing.expect_value(t, as_text(app), edited)
+	handle_event(app, Key.Escape)
+	as_keys(app, "u")
+
+	// Another file shown while it runs: closed, nothing applied anywhere.
+	_ = os.write_entire_file(fmt.tprintf("%s/hang", e.mock), "")
+	handle_event(app, Key.Assist)
+	as_keys(app, "slow")
+	handle_event(app, Key.Enter)
+	pid := 0
+	start := time.tick_now()
+	for pid == 0 && time.duration_seconds(time.tick_since(start)) < 10 {
+		pid = atoi(strings.trim_space(as_read(&e, "pid")))
+		time.sleep(5 * time.Millisecond)
+	}
+	testing.expect(t, pid > 0)
+	testing.expect(t, open_path(app, "b.py"))
+	app_tick(app)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.None)
+	testing.expect(t, strings.contains(app.message, "another file"), app.message)
+	testing.expect(t, as_gone(pid), "the program still runs")
+	// Esc stops a running call.
+	_ = os.remove(fmt.tprintf("%s/pid", e.mock))
+	handle_event(app, Key.Assist)
+	as_keys(app, "slow")
+	handle_event(app, Key.Enter)
+	pid = 0
+	start = time.tick_now()
+	for pid == 0 && time.duration_seconds(time.tick_since(start)) < 10 {
+		pid = atoi(strings.trim_space(as_read(&e, "pid")))
+		time.sleep(5 * time.Millisecond)
+	}
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Prompt)
+	testing.expect(t, pid > 0 && as_gone(pid), "Esc did not stop it")
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, as_text(app), "RATE = 0.08\n")
+	_ = os.remove(fmt.tprintf("%s/hang", e.mock))
+
+	// A link is not edited: refused.
+	testing.expect(t, open_path(app, "link.py"))
+	handle_event(app, Key.Assist)
+	testing.expect(t, app.assist.phase == .None && strings.contains(app.message, "a link"), app.message)
+}
+
+@(private = "file")
+atoi :: proc(s: string) -> int {
+	n := 0
+	for c in s {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n * 10 + int(c - '0')
+	}
+	return n
+}
+
+// Whether process `pid` has ended (within 5 s).
+@(private = "file")
+as_gone :: proc(pid: int) -> bool {
+	start := time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 5 {
+		if posix.kill(posix.pid_t(pid), .NONE) != .OK {
+			return true
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- references
+
+@(private = "file")
+As_Fake :: struct {
+	path:     string,
+	fd:       posix.FD,
+	acceptor: ^thread.Thread,
+	served:   int, // atomic
+}
+
+@(private = "file")
+THREAD_ID :: "99999999-9999-4999-8999-999999999999"
+
+@(private = "file")
+as_fake_start :: proc(dir: string) -> ^As_Fake {
+	f := new(As_Fake)
+	f.path = fmt.aprintf("%s/e.sock", dir)
+	f.fd = posix.socket(.UNIX, .STREAM)
+	addr: posix.sockaddr_un
+	addr.sun_family = .UNIX
+	copy(addr.sun_path[:], f.path)
+	posix.bind(f.fd, (^posix.sockaddr)(&addr), size_of(addr))
+	posix.listen(f.fd, 8)
+	f.acceptor = thread.create_and_start_with_poly_data(f, proc(f: ^As_Fake) {
+		context.allocator = runtime.heap_allocator()
+		for {
+			c := posix.accept(f.fd, nil, nil)
+			if c < 0 {
+				return
+			}
+			r := Line_Reader{fd = c}
+			if line, ok := line_read(&r, context.temp_allocator); ok {
+				v, _ := json_line(line, context.temp_allocator)
+				switch jstr(v, "op") {
+				case "catalog":
+					engine_write_line(c, fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"Cart rounding talk"}}]}}}}`, THREAD_ID))
+				case "thread_view":
+					b := strings.builder_make(context.temp_allocator)
+					strings.write_string(&b, `{"reply":"view","body":{"id":"x","title":"Cart rounding talk","run":null,"activity":[`)
+					for i in 0 ..< 400 {
+						fmt.sbprintf(&b, `{{"type":"message","role":"%s","text":"message %d %s"}},`, "user" if i % 2 == 0 else "assistant", i, strings.repeat("words ", 20, context.temp_allocator))
+					}
+					strings.write_string(&b, `{"type":"reasoning","text":"private thoughts"}]}}`)
+					engine_write_line(c, strings.to_string(b))
+				}
+				sync.atomic_add(&f.served, 1)
+			}
+			line_reader_destroy(&r)
+			posix.close(c)
+			free_all(context.temp_allocator)
+		}
+	})
+	return f
+}
+
+@(private = "file")
+as_fake_stop :: proc(f: ^As_Fake) {
+	posix.shutdown(f.fd, .RDWR)
+	posix.close(f.fd)
+	thread.join(f.acceptor)
+	thread.destroy(f.acceptor)
+	os.remove(f.path)
+	delete(f.path)
+	free(f)
+}
+
+@(test)
+test_assist_references :: proc(t: ^testing.T) {
+	e: As_Env
+	as_setup(t, &e)
+	defer as_teardown(&e)
+	app := &e.app
+	fake := as_fake_start(e.mock)
+	defer as_fake_stop(fake)
+	app.chat.socket = strings.clone(fake.path)
+
+	// b.py with an unsaved edit: its buffer is what goes, and says so.
+	testing.expect(t, open_path(app, "b.py"))
+	app.mode = .Normal
+	as_keys(app, "A")
+	as_keys(app, "  # per cent")
+	handle_event(app, Key.Escape)
+	testing.expect(t, doc_dirty(app, app.doc))
+	testing.expect(t, open_path(app, "a.py"))
+	app.mode = .Normal
+
+	handle_event(app, Key.Assist)
+	as_keys(app, "match ")
+	// @ at a word's start: the list, with the project's threads and files.
+	as_keys(app, "@")
+	ia := &app.assist
+	testing.expect(t, ia.picker.open)
+	start := time.tick_now()
+	for len(app.chat.threads) == 0 && time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	as_keys(app, "b.p")
+	testing.expect(t, len(ia.picker.rows) > 0 && ia.picker.rows[0].kind == .File && ia.picker.rows[0].key == "b.py")
+	handle_event(app, Key.Enter)
+	testing.expect(t, !ia.picker.open && string(ia.prompt[:]) == "match ")
+	testing.expect_value(t, len(ia.refs), 1)
+	if len(ia.refs) == 1 {
+		testing.expect(t, ia.refs[0].state == "unsaved edits" && strings.contains(ia.refs[0].text, "# per cent"))
+		testing.expect(t, strings.contains(assist_ref_label(ia.refs[0]), "unsaved edits"))
+	}
+	// Esc keeps a typed @ as text; an @ inside a word opens nothing.
+	as_keys(app, "@x")
+	handle_event(app, Key.Escape)
+	testing.expect(t, !ia.picker.open && string(ia.prompt[:]) == "match @x" && ia.phase == .Prompt)
+	as_keys(app, "a@b")
+	testing.expect(t, !ia.picker.open)
+	for _ in 0 ..< 5 {
+		handle_event(app, Key.Backspace)
+	}
+	testing.expect_value(t, string(ia.prompt[:]), "match ")
+	// A thread: its messages from the engine, the newest kept; a big file is cut.
+	as_keys(app, "@cart")
+	testing.expect(t, len(ia.picker.rows) > 0 && ia.picker.rows[0].kind == .Thread)
+	handle_event(app, Key.Tab)
+	as_keys(app, "@big")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, len(ia.refs), 3)
+	start = time.tick_now()
+	for len(ia.refs) == 3 && ia.refs[1].pending && time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	if len(ia.refs) == 3 {
+		th := ia.refs[1]
+		testing.expect(t, !th.pending && th.cut && strings.contains(th.text, "message 399") && !strings.contains(th.text, "message 0 ") && !strings.contains(th.text, "private thoughts"), assist_ref_label(th))
+		testing.expect(t, strings.has_prefix(th.text, "User: ") || strings.has_prefix(th.text, "Assistant: "))
+		big := ia.refs[2]
+		testing.expect(t, big.cut && len(big.text) <= ASSIST_FILE_MAX && strings.has_suffix(big.text, "\n"))
+		testing.expect(t, strings.contains(assist_ref_label(big), "cut to"))
+	}
+	// The first Enter shows the cuts; the second sends them, said so in the prompt.
+	as_answer(&e, "<zdit-replacement>\nx\n</zdit-replacement>")
+	handle_event(app, Key.Enter)
+	testing.expect(t, ia.phase == .Prompt && strings.contains(ia.message, "cut"), ia.message)
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && ia.phase == .Preview)
+	prompt := as_read(&e, "prompt")
+	testing.expect(t, strings.contains(prompt, "Reference: file b.py (unsaved edits)"))
+	testing.expect(t, strings.contains(prompt, "RATE = 0.08  # per cent"))
+	testing.expect(t, strings.contains(prompt, fmt.tprintf("Reference: thread %s \"Cart rounding talk\"", THREAD_ID)))
+	testing.expect(t, strings.contains(prompt, "Reference: file big.txt (on disk), cut:"))
+	handle_event(app, Key.Escape)
+	// Backspace at the prompt's start drops the last reference.
+	handle_event(app, Key.Assist)
+	as_keys(app, "@b.p")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, len(ia.refs), 1)
+	handle_event(app, Key.Left)
+	handle_event(app, Key.Backspace)
+	testing.expect_value(t, len(ia.refs), 0)
+}

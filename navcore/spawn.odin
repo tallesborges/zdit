@@ -3,6 +3,7 @@ package navcore
 import "base:runtime"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 
 // Programs start here with posix_spawn, never with os.process_start or os.process_exec:
@@ -114,8 +115,9 @@ process_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Er
 }
 
 // Like os.process_exec: runs the program to the end and returns its stdout and stderr,
-// allocated with `allocator`.
-process_exec :: proc(desc: os.Process_Desc, allocator: runtime.Allocator) -> (state: os.Process_State, stdout, stderr: []byte, err: os.Error) {
+// allocated with `allocator`. With `pid_out`, the child's pid is stored there (atomically)
+// once it runs, so another thread can stop it.
+process_exec :: proc(desc: os.Process_Desc, allocator: runtime.Allocator, pid_out: ^i32 = nil) -> (state: os.Process_State, stdout, stderr: []byte, err: os.Error) {
 	out_r, out_w := os.pipe() or_return
 	defer os.close(out_r)
 	err_r, err_w, perr := os.pipe()
@@ -132,6 +134,9 @@ process_exec :: proc(desc: os.Process_Desc, allocator: runtime.Allocator) -> (st
 	os.close(err_w)
 	if serr != nil {
 		return {}, nil, nil, serr
+	}
+	if pid_out != nil {
+		sync.atomic_store(pid_out, i32(process.pid))
 	}
 
 	bufs := [2][dynamic]byte{make([dynamic]byte, allocator), make([dynamic]byte, allocator)}

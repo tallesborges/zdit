@@ -306,6 +306,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if app.doc != nil {
 		build_document(r, app, l)
 		build_code_bars(r, app, l)
+		build_assist(r, app, l) // the inline assistant's box, over the code
 	} else if app.has_files {
 		x := l.code_x + 2 * gc.cell_w
 		if app.snap != nil && len(app.snap.paths) == 0 {
@@ -562,7 +563,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				if has_sel && p >= sel_lo && p < sel_hi {
 					push_rect(r, x, y, cw * gc.cell_w, gc.line_h, C_VISUAL)
 				}
-				is_cursor := p == v.cursor && app.mode == .Normal && !app.chat.keys
+				is_cursor := p == v.cursor && app.mode == .Normal && !app.chat.keys && app.assist.phase != .Prompt
 				if is_cursor && inserting {
 					push_caret(r, x, y, insert_bar_w(gc), gc.line_h) // Insert mode: a bar before the character
 					is_cursor = false
@@ -600,7 +601,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		if has_sel && le >= sel_lo && le < sel_hi && col >= v.left && col - v.left <= app.cols {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_VISUAL)
 		}
-		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys && col >= v.left {
+		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys && app.assist.phase != .Prompt && col >= v.left {
 			if inserting {
 				push_caret(r, l.gutter_w + (col - v.left) * gc.cell_w, y, insert_bar_w(gc), gc.line_h)
 			} else {

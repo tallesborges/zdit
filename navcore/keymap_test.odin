@@ -19,7 +19,7 @@ import "core:unicode/utf8"
 // ---------------------------------------------------------------- the table itself
 
 @(private = "file")
-SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete", "Ctrl-S"}
+SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete", "Ctrl-S", "Ctrl-Enter"}
 
 @(private = "file")
 is_single_key :: proc(k: string) -> bool {
@@ -194,6 +194,7 @@ Probe_State :: struct {
 	prefix:        Key_Prefix,
 	find:          u8, // f F t T waits for its character
 	insert:        bool, // Insert mode
+	assist:        Assist_Phase, // the inline assistant (Ctrl-Enter)
 	count:         int,
 	message:       string,
 	visual:        Visual_Kind,
@@ -256,6 +257,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		prefix = key_pending(app),
 		find = app.pending_find,
 		insert = app.edit.insert,
+		assist = app.assist.phase,
 		count = app.count,
 		message = strings.clone(app.message, a),
 		visual = app.visual.kind,
@@ -312,6 +314,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 // Closes whatever list or input is open, back to the code or the tree.
 @(private = "file")
 close_all :: proc(app: ^App) {
+	assist_close(app) // Ctrl-Enter opened the inline assistant
 	keys_close(app)
 	projects_close(app)
 	side_query_cancel(app, .Changes, true)
@@ -742,6 +745,8 @@ event_spec :: proc(ev: Event) -> string {
 			return "Ctrl-R"
 		case .Delete:
 			return "Delete"
+		case .Assist:
+			return "Ctrl-Enter"
 		}
 	}
 	return ""
@@ -1362,7 +1367,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 8, Git review 5, Files & tree 4, Tabs & windows 11, Terminal 7, Chat 19, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 9, Git review 5, Files & tree 4, Tabs & windows 11, Terminal 7, Chat 20, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

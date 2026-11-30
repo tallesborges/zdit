@@ -184,6 +184,7 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	c := &app.chat
 	cw, lh := gc.cell_w, gc.line_h
 	g := chat_geom(app, gc, l)
+	defer build_chat_refs(r, app, g) // the @ list, over the transcript
 	push_rect(r, g.x, 0, g.w, l.text_h, C_PANEL)
 	edge := C_SELECT if mouse.on_chat_divider || mouse.drag == .Chat_Divider else C_BORDER
 	push_rect(r, g.x, 0, pane_edge(gc), l.text_h, edge)
@@ -1036,6 +1037,8 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		case "n", "p":
 			if c.pick != .None {
 				nav.chat_pick_move(c, 1 if chars == "n" else -1)
+			} else if c.refs.open {
+				nav.ref_picker_move(&c.refs, 1 if chars == "n" else -1)
 			}
 		}
 		return
@@ -1100,6 +1103,24 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			}
 		}
 		return
+	}
+	if c.refs.open && !threads && c.vim == .Insert {
+		// The @ list (navcore/refs.odin): it takes its keys; typing goes on in the
+		// message and filters it.
+		switch code {
+		case 53: // Esc: the list closes, the @ stays as text
+			nav.ref_picker_close(&c.refs)
+			return
+		case 36, 76, 48: // Enter, Tab: the reference goes in
+			nav.chat_ref_pick(app)
+			return
+		case 125, 126:
+			nav.ref_picker_move(&c.refs, 1 if code == 125 else -1)
+			return
+		}
+	}
+	defer if !threads {
+		nav.chat_ref_sync(app) // the list follows the text and the cursor
 	}
 	switch code {
 	case 53: // Esc: in the message, Normal mode; in the Threads tab, the code
@@ -1173,7 +1194,11 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 			// Skip control characters, DEL, and AppKit function-key code points.
 			if ch >= 32 && ch != 0x7f && !(ch >= 0xF700 && ch <= 0xF8FF) {
 				buf, n := utf8.encode_rune(ch)
+				at := c.cur
 				nav.chat_input_insert(c, string(buf[:n]))
+				if ch == '@' {
+					nav.chat_ref_typed(app, at) // at a word's start: the @ list
+				}
 			}
 		}
 	}

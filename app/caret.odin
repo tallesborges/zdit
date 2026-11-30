@@ -97,6 +97,9 @@ caret_focus :: proc(st: ^State) -> (f: Caret_Focus) {
 	f.ctx = nav.key_context(app)
 	f.doc, f.cursor = app.doc, app.view.cursor
 	f.input = nav.key_context_types(f.ctx)
+	if app.assist.phase == .Prompt {
+		f.input, f.cursor = true, app.assist.cur // the inline assistant's prompt
+	}
 	return
 }
 

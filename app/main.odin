@@ -335,6 +335,19 @@ Edit:  small edits of the open file, as in Vim. i a I A o O start Insert mode
        before overwriting; closing its tab, its project, the window, or Cmd-Q asks
        before dropping edits. Read-only: binary and non-UTF-8 files, links, a
        commit's diff, files deleted on disk, previews, and the chat transcript.
+Assist: Ctrl-Enter in the code (an editable file) opens the inline assistant, as in
+       Zed: a prompt under the v / V selection, or at the cursor without one. Enter
+       sends it to ZDX as one model call with no tools and no saved thread (zdx
+       --no-thread exec --no-tools --no-system-prompt; the prompt goes in a private file
+       that is removed after). @ at a word's start adds a file or thread of this
+       project: a file's text from its open buffer (its unsaved edits, said so) or from
+       disk, a thread's messages from the engine; each is bounded, and a cut one shows
+       on its label, so the first Enter after a cut only shows it. Backspace at the
+       prompt's start drops the last reference. The answer shows under the target as
+       removed and added lines; nothing changes until Enter or y accepts it as one edit
+       (one u undoes it; Cmd-S saves). Esc or n rejects it, Ctrl-Enter edits the request,
+       Esc while it runs stops it. An edit of the file meanwhile refuses the answer, and
+       another file shown closes the request.
 Folds: za opens or closes the fold at the cursor, zo opens it, zc closes it (on a closed
        fold's line: the fold around it), zM closes every fold of the file, zR opens them
        all. Folds are the file's declarations that span lines (functions, methods,
@@ -561,6 +574,11 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        hides the pane. In Insert mode Up/Down, PageUp/PageDown, Home/End, and the
        wheel scroll the transcript. Esc gives Normal mode (below); Esc again gives the
        keyboard to the code (a click in the pane takes it again).
+       @ at a word's start (Insert mode) lists this project's threads and files; type
+       to filter, Up/Down or Ctrl-N/Ctrl-P choose, Enter or Tab puts the reference in
+       (a file as its path in backquotes, a thread as its id and title: ZDX reads
+       them itself),
+       Esc keeps the @ as text. Nothing else is sent with the message.
        File references in the text (src/app.odin, src/app.odin:12, path:12-20,
        path#L12, absolute paths in the folder) are underlined: a click opens the file
        at that line (Ctrl-O comes back). Cmd-N starts a new conversation. Tab shows
@@ -1307,7 +1325,11 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 	case 53:
 		nav.handle_event(app, nav.Key.Escape)
 	case 36, 76:
-		nav.handle_event(app, nav.Key.Enter)
+		if .Control in flags && app.mode == .Normal {
+			nav.handle_event(app, nav.Key.Assist) // Ctrl-Enter in the code: the inline assistant
+		} else {
+			nav.handle_event(app, nav.Key.Enter)
+		}
 	case 51:
 		nav.handle_event(app, nav.Key.Backspace)
 	case 123:
