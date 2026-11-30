@@ -174,6 +174,7 @@ reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 	}
 	tab_remap(app, d, nd)
 	preview_remap(app, d, nd, df)
+	changes_peek_remap(app, d, nd, df)
 	if app.doc == d {
 		app.reload_tick = time.tick_now()
 		visual_remap(app, d, nd, df)

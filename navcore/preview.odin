@@ -129,9 +129,10 @@ preview_selected :: proc(app: ^App) {
 }
 
 // Called when a list opens: ends an earlier preview (restoring it) and records where
-// the reader is.
+// the reader is. A hunk shown from the Changes sidebar stays shown, as a visit.
 preview_begin :: proc(app: ^App) {
 	preview_end(app, true)
+	changes_peek_commit(app)
 	app.preview = {active = true, doc = app.doc, view = app.view}
 }
 
@@ -251,6 +252,13 @@ preview_drop_loaded :: proc(app: ^App) {
 		app.doc = app.preview.doc
 		app.view = app.preview.view
 	}
+	retire_unvisited(app, d)
+}
+
+// Forgets document `d`, read only to be shown (a preview or a sidebar peek): not a tab
+// and not shown now.
+@(private)
+retire_unvisited :: proc(app: ^App, d: ^Document) {
 	if cur, ok := app.docs[d.path]; ok && cur == d {
 		delete_key(&app.docs, d.path)
 	}

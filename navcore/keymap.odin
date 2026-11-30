@@ -125,6 +125,8 @@ Key_Action :: enum u8 {
 	Uses,
 	Project_Uses,
 	Project_Declaration, // gD: declarations of the name under the cursor in all files (project_decl.odin)
+	Changes_Hunk_Next, // ]c in the Changes sidebar: the next hunk, shown; the keyboard stays (changes_peek.odin)
+	Changes_Hunk_Prev,
 	Symbols,
 	Project_Symbols,
 	Project_Types, // Cmd-O: Go to type
@@ -380,6 +382,8 @@ BINDINGS := [?]Binding {
 	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = CHANGES_TAB, also = "expand", group = .Git},
 	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = CHANGES_TAB, also = "collapse", group = .Git},
 	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = CHANGES_TAB, also = "open hunk", group = .Git},
+	{keys = {"] c"}, does = "next hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Next, also = "change diff review preview Vim", group = .Git},
+	{keys = {"[ c"}, does = "previous hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Prev, also = "change diff review preview Vim", group = .Git},
 	{keys = {"r"}, does = "read Git again", ctx = SIDEBAR, also = "refresh reload", group = .Git},
 	{keys = {"q"}, does = "hide the sidebar", ctx = SIDEBAR, also = "close", group = .Git},
 	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History}, group = .Git},
@@ -771,7 +775,7 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 			if app.changes.tab == .History {
 				history_move(app, -len(app.history.rows))
 			} else {
-				changes_move(app, -len(app.changes.rows))
+				changes_move_peek(app, -len(app.changes.rows))
 			}
 		case .Locations:
 			locations_move(app, -len(app.nav.locs))
@@ -784,6 +788,8 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		if app.doc != nil {
 			nav_request(app, .Declaration if act == .Declaration else .Uses if act == .Uses else .Project_Uses)
 		}
+	case .Changes_Hunk_Next, .Changes_Hunk_Prev:
+		changes_hunk_step(app, act == .Changes_Hunk_Next)
 	case .Project_Declaration:
 		if app.doc != nil {
 			pdecl_request(app)

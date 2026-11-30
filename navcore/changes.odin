@@ -161,6 +161,7 @@ Changes :: struct {
 	result_gen: int, // `refreshes` when the refresh that made `result` started
 	result_started: time.Tick, // when the refresh that made `result` started
 	mark:      Change_Mark,
+	peek:      Changes_Peek, // a hunk shown from the sidebar (changes_peek.odin)
 	q:         Side_Query, // f and / (sidebar_query.odin)
 }
 
@@ -296,9 +297,31 @@ change_file_openable :: proc(f: Change_File) -> bool {
 }
 
 // Opens the selected hunk at its working-tree line (a file opens at its first hunk, or
-// at the top). Ctrl-O returns to where it was opened.
+// at the top). Ctrl-O returns to where it was opened. A hunk shown from the sidebar
+// (changes_peek.odin) ends first, so the jump starts from where the reader was.
 @(private)
 changes_open_row :: proc(app: ^App) {
+	file, hunk, section, ok := changes_row_target(app)
+	if !ok {
+		return
+	}
+	changes_peek_end(app, true, keep = file.path)
+	if app.doc != nil && app.doc.path == file.path {
+		if app.doc.stale {
+			reload_doc(app, app.doc)
+		}
+		push_jump(app)
+	} else if !open_path(app, file.path) {
+		return // open_path set the message
+	}
+	app.mode = .Normal
+	change_place(app, app.doc, file, hunk, section)
+}
+
+// The file and hunk of the selected row (a file row: its first hunk, or none); ok is
+// false for a title or folder, and for a file that cannot be opened (with a message).
+@(private)
+changes_row_target :: proc(app: ^App) -> (file: Change_File, hunk: ^Change_Hunk, section: Change_Section, ok: bool) {
 	c := &app.changes
 	r := c.result
 	if r == nil || c.sel >= len(c.rows) {
@@ -308,8 +331,7 @@ changes_open_row :: proc(app: ^App) {
 	if row.kind == .Header || row.kind == .Folder {
 		return
 	}
-	hunk: ^Change_Hunk
-	file: Change_File
+	section = row.section
 	if row.kind == .Hunk {
 		hunk = &r.hunks[row.index]
 		file = r.files[hunk.file]
@@ -331,30 +353,28 @@ changes_open_row :: proc(app: ^App) {
 		}
 		return
 	}
-	if app.doc != nil && app.doc.path == file.path {
-		if app.doc.stale {
-			reload_doc(app, app.doc)
-		}
-		push_jump(app)
-	} else if !open_path(app, file.path) {
-		return // open_path set the message
-	}
-	d := app.doc
+	return file, hunk, section, true
+}
+
+// Puts the reader's cursor on `hunk` in `d` (the file's top without one), marks its
+// lines, and says what it is.
+@(private)
+change_place :: proc(app: ^App, d: ^Document, file: Change_File, hunk: ^Change_Hunk, section: Change_Section) {
+	c := &app.changes
 	line := hunk.line if hunk != nil else 1
 	app.view.cursor = 0 if d.binary else first_non_blank(d, clamp(line - 1, 0, line_count(d) - 1))
 	app.view.want_col = visual_col(d, app.view.cursor)
 	inline_follow(app, d, line)
 	ensure_visible(app, true)
-	app.mode = .Normal
 	c.mark = {}
 	first := line_of(d, app.view.cursor)
 	if hunk != nil && !d.binary {
 		last := clamp(first + hunk.span - 1, first, line_count(d) - 1)
 		c.mark = {doc = d, first = first, last = last, removed = hunk.new_count == 0, gen = c.result_gen}
-		c.mark.keys[0] = change_key(row.section, hunk^)
+		c.mark.keys[0] = change_key(section, hunk^)
 		c.mark.n_keys = 1
 	}
-	what := "staged" if row.section == .Staged else "unstaged" if row.section == .Unstaged else "untracked"
+	what := "staged" if section == .Staged else "unstaged" if section == .Unstaged else "untracked"
 	switch {
 	case d.binary:
 		set_message(app, "%s: %s binary file", file.path, what)

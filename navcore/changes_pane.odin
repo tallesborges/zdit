@@ -125,8 +125,10 @@ blur_changes :: proc(app: ^App) {
 }
 
 // Gives the keyboard back to where it was before the sidebar got it.
+// A hunk shown from the sidebar stays shown, as a visit (changes_peek.odin).
 @(private)
 close_changes :: proc(app: ^App) {
+	changes_peek_commit(app)
 	switch {
 	case app.changes.ret == .Tree && app.tree_shown:
 		app.mode = .Tree
@@ -547,13 +549,15 @@ changes_event :: proc(app: ^App, ev: Event) {
 		app.message = ""
 		switch e {
 		case 'j':
-			changes_move(app, 1)
+			changes_move_peek(app, 1)
 		case 'k':
-			changes_move(app, -1)
+			changes_move_peek(app, -1)
 		case 'G':
-			changes_move(app, len(c.rows))
+			changes_move_peek(app, len(c.rows))
 		case 'g':
 			app.pending_g = true
+		case '[', ']':
+			app.pending_bracket = u8(e) // ]c, [c: the next, previous hunk
 		case ' ':
 			app.pending_space = true // Space ?, or a pause: the keys
 		case 'l':
@@ -583,26 +587,39 @@ changes_event :: proc(app: ^App, ev: Event) {
 		case .Left:
 			changes_left(app)
 		case .Up:
-			changes_move(app, -1)
+			changes_move_peek(app, -1)
 		case .Down:
-			changes_move(app, 1)
+			changes_move_peek(app, 1)
 		case .Ctrl_P:
 			open_picker(app) // as from the tree
 		case .Page_Up, .Ctrl_U:
-			changes_move(app, -page)
+			changes_move_peek(app, -page)
 		case .Page_Down, .Ctrl_D:
-			changes_move(app, page)
+			changes_move_peek(app, page)
 		case .Ctrl_O:
+			changes_peek_commit(app) // the hunk shown: Ctrl-O goes back from it
 			jump_back(app)
 			if app.doc != nil {
 				app.mode = .Normal
 			}
 		case .Ctrl_I:
+			changes_peek_commit(app)
 			jump_forward(app)
 			if app.doc != nil {
 				app.mode = .Normal
 			}
 		}
+	}
+}
+
+// A row key's move: a hunk row it reaches is shown in the reader (changes_peek.odin).
+@(private)
+changes_move_peek :: proc(app: ^App, delta: int) {
+	c := &app.changes
+	sel := c.sel
+	changes_move(app, delta)
+	if c.sel != sel {
+		changes_peek_selected(app)
 	}
 }
 

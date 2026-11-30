@@ -896,3 +896,137 @@ test_diff_header_helpers :: proc(t: ^testing.T) {
 	text, used := unquote_c(`"\303\251\\x" rest`)
 	testing.expect(t, text == `é\x` && used == 13)
 }
+
+// Hunk review with the keyboard in the sidebar: ]c and [c go from hunk to hunk across
+// sections and files (opening the folders and files on the way, wrapping at the ends),
+// k and j show a hunk row they reach, and the code shows each hunk while the sidebar
+// keeps the keyboard. A peek adds no tab and no jump, and a file read only for it is
+// dropped when the peek moves on. Esc keeps the last hunk shown, as one visit (Ctrl-O:
+// back to where the review started); Enter opens a hunk as before. A clean tree says so.
+@(test)
+test_changes_hunk_review :: proc(t: ^testing.T) {
+	e: Env
+	script := strings.concatenate({GIT_INIT, `
+mkdir -p src
+i=1; while [ $i -le 30 ]; do echo "line $i"; i=$((i+1)); done > src/a.txt
+printf 'b1\nb2\nb3\nb4\n' > src/b.txt
+printf 'keep\n' > notes.md
+printf 'o1\no2\no3\n' > other.txt
+git add -A && git commit -q -m base
+printf 'keep\nSTAGED\n' > notes.md && git add notes.md
+awk 'NR==5{print; print "NEW A"; next} NR==20{print "CHANGED 20"; next} {print}' src/a.txt > .t && cat .t > src/a.txt && rm .t
+printf 'b1\nb2\nB3\nb4\n' > src/b.txt
+`}, context.temp_allocator)
+	defer free_env(&e)
+	if !make_env(t, &e, script) {
+		return
+	}
+	app := &e.app
+	testing.expect(t, open_path(app, "other.txt"))
+	app.mode = .Normal
+	app.view.cursor = line_start(app.doc, 1)
+	origin := app.doc
+	tabs, jumps := len(app.tabs), len(app.jumps)
+	handle_event(app, Key.Changes)
+	testing.expect(t, wait_changes(&e))
+	key :: proc(app: ^App, s: string) {
+		for r in s {
+			handle_event(app, r)
+		}
+	}
+	shown :: proc(app: ^App) -> string {
+		return fmt.tprintf("%s:%s", app.doc.path, cursor_line_text(app))
+	}
+	peeking :: proc(t: ^testing.T, app: ^App, want: string, tabs, jumps: int, loc := #caller_location) {
+		testing.expect_value(t, shown(app), want, loc = loc)
+		testing.expect_value(t, app.mode, Mode.Changes, loc = loc)
+		testing.expect_value(t, app.changes.rows[app.changes.sel].kind, Change_Row_Kind.Hunk, loc = loc)
+		testing.expect_value(t, len(app.tabs), tabs, loc = loc)
+		testing.expect_value(t, len(app.jumps), jumps, loc = loc)
+		testing.expect(t, app.changes.mark.doc == app.doc && app.changes.mark.first == line_of(app.doc, app.view.cursor), loc = loc)
+	}
+
+	// ]c through every hunk in the sidebar's order: staged, then the unstaged files.
+	key(app, "]c")
+	peeking(t, app, "notes.md:STAGED", tabs, jumps)
+	key(app, "]c")
+	peeking(t, app, "src/a.txt:NEW A", tabs, jumps)
+	testing.expect(t, tab_index(app, app.doc) < 0)
+	key(app, "]c")
+	peeking(t, app, "src/a.txt:CHANGED 20", tabs, jumps)
+	key(app, "]c")
+	peeking(t, app, "src/b.txt:B3", tabs, jumps)
+	testing.expect(t, "src/a.txt" not_in app.docs) // read for the peek only: dropped
+	testing.expect_value(t, row_lines(app), "H staged\nF staged Modified notes.md\n  h staged notes.md 2\nH unstaged\nD unstaged src\n  F unstaged Modified a.txt\n    h unstaged src/a.txt 6\n    h unstaged src/a.txt 21\n  F unstaged Modified b.txt\n    h unstaged src/b.txt 3\n")
+	// At the end: wraps to the first one. [c back across the wrap and the files.
+	key(app, "]c")
+	peeking(t, app, "notes.md:STAGED", tabs, jumps)
+	testing.expect(t, strings.has_suffix(app.message, ", wrapped"), app.message)
+	key(app, "[c")
+	peeking(t, app, "src/b.txt:B3", tabs, jumps)
+	key(app, "[c")
+	peeking(t, app, "src/a.txt:CHANGED 20", tabs, jumps)
+	// k and j: a hunk row they reach is shown; a file row leaves the reader as it is.
+	key(app, "k")
+	peeking(t, app, "src/a.txt:NEW A", tabs, jumps)
+	key(app, "k")
+	testing.expect_value(t, app.changes.rows[app.changes.sel].kind, Change_Row_Kind.File)
+	testing.expect_value(t, shown(app), "src/a.txt:NEW A")
+	key(app, "jj")
+	peeking(t, app, "src/a.txt:CHANGED 20", tabs, jumps)
+	// h and l still close and open rows: closing the file selects it, and the peek stays.
+	key(app, "h")
+	testing.expect_value(t, app.changes.rows[app.changes.sel].kind, Change_Row_Kind.File)
+	key(app, "h")
+	testing.expect(t, !app.changes.rows[app.changes.sel].open)
+	key(app, "l")
+	testing.expect(t, app.changes.rows[app.changes.sel].open)
+	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
+
+	// Esc: the code gets the keyboard on the hunk shown, now a tab; Ctrl-O goes back to
+	// where the review started, Ctrl-I returns.
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, app.mode, Mode.Normal)
+	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
+	testing.expect(t, tab_index(app, app.doc) >= 0)
+	testing.expect_value(t, len(app.tabs), tabs + 1)
+	testing.expect_value(t, len(app.jumps), jumps + 1)
+	handle_event(app, Key.Ctrl_O)
+	testing.expect(t, app.doc == origin && line_of(app.doc, app.view.cursor) == 1)
+	handle_event(app, Key.Ctrl_I)
+	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
+
+	// Enter on a peeked hunk opens it as before: one jump from where the review started.
+	// The selection stayed on a.txt's row: ]c goes on from there.
+	handle_event(app, Key.Changes)
+	key(app, "]c")
+	peeking(t, app, "src/a.txt:NEW A", len(app.tabs), len(app.jumps))
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, app.mode, Mode.Normal)
+	testing.expect_value(t, shown(app), "src/a.txt:NEW A")
+	handle_event(app, Key.Ctrl_O)
+	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
+
+	// Another panel from the sidebar: the peek stays, as a visit, and the list starts there.
+	handle_event(app, Key.Changes)
+	key(app, "[c")
+	peeking(t, app, "notes.md:STAGED", len(app.tabs), len(app.jumps))
+	handle_event(app, Key.Ctrl_P)
+	testing.expect_value(t, app.mode, Mode.Picker)
+	handle_event(app, Key.Escape)
+	testing.expect_value(t, shown(app), "notes.md:STAGED")
+	testing.expect(t, tab_index(app, app.doc) >= 0)
+
+	// A clean tree: nothing to show, nothing moves.
+	{
+		c: Env
+		if make_env(t, &c, strings.concatenate({GIT_INIT, "printf 'x\\n' > a.txt\ngit add -A && git commit -q -m base\n"}, context.temp_allocator)) {
+			handle_event(&c.app, Key.Changes)
+			testing.expect(t, wait_changes(&c))
+			key(&c.app, "]c")
+			testing.expect_value(t, c.app.message, "]c: no hunks to show")
+			testing.expect(t, c.app.mode == .Changes && c.app.doc == nil && !c.app.changes.peek.active)
+		}
+		free_env(&c)
+	}
+}

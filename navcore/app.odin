@@ -260,6 +260,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer side_query_check(app)
 	defer visual_check(app)
 	defer preview_check(app)
+	defer changes_peek_check(app)
 	ev := ev
 	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	if app.projects.open {

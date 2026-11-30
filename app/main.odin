@@ -325,7 +325,13 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        open file lists its hunks), Enter or a click jumps to the file or hunk in the
        working tree (a removal: the line before it) and the sidebar stays; Ctrl-O goes
        back. Esc gives the keyboard back, q hides the sidebar, r refreshes. "≈" marks
-       a staged hunk under unstaged edits (the line is near). Deleted files are listed
+       a staged hunk under unstaged edits (the line is near).
+       Review with the keyboard in the sidebar: ]c / [c select the next / previous
+       hunk in the sidebar's order (opening its folder and file, wrapping at the
+       ends), and j/k on a hunk row show it too: the code shows the hunk, the sidebar
+       keeps the keyboard, and no tab or jump is added. Leaving the sidebar (Esc, a
+       click, another panel) keeps the last hunk shown, as one visit: Ctrl-O goes
+       back to where the review started. Deleted files are listed
        but cannot be opened. While shown it refreshes when files or the Git index
        change (from a subfolder of a repository, staging needs r).
        f finds a shown folder or file by its name, as in the tree: the rows stay, the
