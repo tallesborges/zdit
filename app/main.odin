@@ -598,12 +598,16 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        Ctrl-R redoes; i a I A o O type again (before, after, line start, line end, a
        new line below, above). A chip is one character and one word. Deleted and
        copied text stays in the chat (not the clipboard). Enter sends in both modes.
-       k on the message's first line goes up into the transcript (VIEW), read-only:
-       j k (and the arrows), gg G, Ctrl-D Ctrl-U move its cursor row; Enter opens the
-       row's file reference or chip in the code; za shows or hides the row's chip's
-       code; yy copies the row's line to the clipboard; j on the last row, or i a I A
-       o O, go back to the message. Edits there are refused: sent messages never
-       change. Ctrl-D and Ctrl-U also scroll the transcript from the message. Esc in
+       k on the message's first line goes up into the transcript (VIEW), read-only,
+       with a cursor on a character: h l w b e 0 ^ $ f F t T ; , move as in the code
+       (with a count, on the transcript's lines, across wrapped rows); j k (and the
+       arrows), Ctrl-D Ctrl-U move by the rows shown and keep the column; gg G go to
+       the first and last row. v and V select characters or lines (VISUAL, V-LINE),
+       motions extend the selection, y or Cmd-C copies it to the clipboard (a wrapped
+       row adds no line break), Esc cancels. Enter opens the file reference or chip
+       under the cursor, else the next one on its row; za shows or hides that chip's
+       code; yy copies the cursor's line. j on the last row, or i a I A o O, go back
+       to the message. Edits there are refused: sent messages never change. Ctrl-D and Ctrl-U also scroll the transcript from the message. Esc in
        Normal mode gives the keyboard to the code. Cmd-L (and a click in the input)
        comes back in Insert mode, where typing stopped when nothing moved since.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the

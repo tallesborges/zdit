@@ -517,36 +517,17 @@ normal_event :: proc(app: ^App, ev: Event) {
 		v := &app.view
 		switch e {
 		case 'h':
-			ls := line_start(d, line_of(d, v.cursor))
-			for _ in 0 ..< n {
-				if v.cursor <= ls {
-					break
-				}
-				v.cursor = prev_cp(d.text, v.cursor)
-			}
+			v.cursor = chars_left(d, v.cursor, n)
 			v.want_col = visual_col(d, v.cursor)
 		case 'l':
-			le := line_end(d, line_of(d, v.cursor))
-			for _ in 0 ..< n {
-				next := next_cp(d.text, v.cursor)
-				if next >= le {
-					break
-				}
-				v.cursor = next
-			}
+			v.cursor = chars_right(d, v.cursor, n)
 			v.want_col = visual_col(d, v.cursor)
 		case 'j':
 			move_lines(app, n)
 		case 'k':
 			move_lines(app, -n)
 		case 'w', 'b':
-			for _ in 0 ..< n {
-				next := word_forward(d, v.cursor) if e == 'w' else word_backward(d, v.cursor)
-				if next == v.cursor {
-					break
-				}
-				v.cursor = next
-			}
+			v.cursor = word_starts(d, v.cursor, n, back = e == 'b')
 			v.want_col = visual_col(d, v.cursor)
 		case '0':
 			v.cursor = line_start(d, line_of(d, v.cursor))
@@ -579,15 +560,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			}
 			char_find(app, kind, f.ch, n, true)
 		case 'e':
-			if !d.binary {
-				for _ in 0 ..< n {
-					next := next_word_end(d.text, v.cursor)
-					if next == v.cursor || word_class(d.text, next) == .Blank {
-						break // no word ends after the cursor
-					}
-					v.cursor = next
-				}
-			}
+			v.cursor = word_ends(d, v.cursor, n)
 			v.want_col = visual_col(d, v.cursor)
 		case 'z':
 			app.pending_z = true

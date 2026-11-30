@@ -1,5 +1,6 @@
 package navcore
 
+import "core:fmt"
 import "core:strings"
 import "core:unicode/utf8"
 
@@ -23,18 +24,26 @@ Visual :: struct {
 }
 
 // Byte range [lo, hi) covered by the selection, or ok = false when there is none.
-// Characterwise: both ends are included, the end through its whole UTF-8 sequence; on
-// an empty line the line break is included. Linewise: whole lines with their breaks.
 visual_range :: proc(app: ^App) -> (lo, hi: int, ok: bool) {
 	vs := app.visual
-	d := app.doc
-	if vs.kind == .None || d == nil || vs.doc != d || d.binary || len(d.text) == 0 {
+	if vs.doc != app.doc {
 		return 0, 0, false
 	}
-	a := clamp(vs.anchor, 0, len(d.text))
-	c := clamp(app.view.cursor, 0, len(d.text))
+	return visual_span(app.doc, vs.kind, vs.anchor, app.view.cursor)
+}
+
+// The bytes [lo, hi) a selection of `kind` from `anchor` to `cursor` covers in `d` (the
+// reader's and the chat transcript's). Characterwise: both ends are included, the end
+// through its whole UTF-8 sequence; on an empty line the line break is included.
+// Linewise: whole lines with their breaks.
+visual_span :: proc(d: ^Document, kind: Visual_Kind, anchor, cursor: int) -> (lo, hi: int, ok: bool) {
+	if kind == .None || d == nil || d.binary || len(d.text) == 0 {
+		return 0, 0, false
+	}
+	a := clamp(anchor, 0, len(d.text))
+	c := clamp(cursor, 0, len(d.text))
 	lo, hi = min(a, c), max(a, c)
-	switch vs.kind {
+	switch kind {
 	case .None:
 		return 0, 0, false
 	case .Char:
@@ -69,13 +78,31 @@ visual_text :: proc(app: ^App, buf: ^strings.Builder) -> (text: string, ok: bool
 	if !has {
 		return "", false
 	}
-	text = string(app.doc.text[lo:hi])
-	if app.visual.kind == .Line && !strings.has_suffix(text, "\n") {
+	return visual_span_text(app.doc, app.visual.kind, lo, hi, buf), true
+}
+
+// The text of a span from visual_span; see visual_text.
+visual_span_text :: proc(d: ^Document, kind: Visual_Kind, lo, hi: int, buf: ^strings.Builder) -> string {
+	text := string(d.text[lo:hi])
+	if kind == .Line && !strings.has_suffix(text, "\n") {
 		strings.write_string(buf, text)
 		strings.write_byte(buf, '\n')
 		text = strings.to_string(buf^)
 	}
-	return text, true
+	return text
+}
+
+// What a copy of `text`, the span [lo, hi) of `kind`, says ("copied 3 lines").
+visual_copied :: proc(d: ^Document, kind: Visual_Kind, lo, hi: int, text: string) -> string {
+	lines := line_of(d, max(hi - 1, lo)) - line_of(d, lo) + 1 // lines the selection touches
+	n := utf8.rune_count(text)
+	switch {
+	case kind == .Line:
+		return fmt.tprintf("copied %d %s", lines, "line" if lines == 1 else "lines")
+	case lines == 1:
+		return fmt.tprintf("copied %d %s", n, "character" if n == 1 else "characters")
+	}
+	return fmt.tprintf("copied %d characters over %d lines", n, lines)
 }
 
 visual_cancel :: proc(app: ^App) {
@@ -120,8 +147,8 @@ visual_copy :: proc(app: ^App) -> bool {
 	}
 	d := app.doc
 	lo, hi, _ := visual_range(app)
-	lines := line_of(d, max(hi - 1, lo)) - line_of(d, lo) + 1 // lines the selection touches
 	kind := app.visual.kind
+	msg := visual_copied(d, kind, lo, hi, text)
 	visual_cancel(app)
 	if kind == .Line {
 		app.view.cursor = first_non_blank(d, line_of(d, lo))
@@ -130,15 +157,7 @@ visual_copy :: proc(app: ^App) -> bool {
 	}
 	app.view.want_col = visual_col(d, app.view.cursor)
 	ensure_visible(app, false)
-	n := utf8.rune_count(text)
-	switch {
-	case kind == .Line:
-		set_message(app, "copied %d %s", lines, "line" if lines == 1 else "lines")
-	case lines == 1:
-		set_message(app, "copied %d %s", n, "character" if n == 1 else "characters")
-	case:
-		set_message(app, "copied %d characters over %d lines", n, lines)
-	}
+	set_message(app, "%s", msg)
 	return true
 }
 

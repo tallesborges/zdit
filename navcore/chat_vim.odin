@@ -25,12 +25,18 @@ import "core:unicode/utf8"
 //   i a I A o O                  Insert mode before, after, at the first non-blank, at
 //                                the end, on a new line below, above
 //   Enter                        send
-// The transcript (sent messages and replies), read-only:
-//   j k  Down Up  gg G  Ctrl-D Ctrl-U   move its cursor row (j on the last row: back
-//                                       to the message)
-//   Enter                               open the file reference (or chip) on the row
-//   za                                  show or hide the code of the chip on the row
-//   yy                                  copy the row's line to the clipboard
+// The transcript (sent messages and replies), read-only, with a cursor on a character
+// (VIEW; the code reader's motions, on the transcript's lines):
+//   h l  w b e  0 ^ $  f F t T ; ,      move as in the code (a count repeats)
+//   j k  Down Up  Ctrl-D Ctrl-U          move by the rows shown, keeping the column (j on
+//                                       the last row: back to the message)
+//   gg G                                the first, the last row (12G: row 12)
+//   v V  y  Cmd-C  Esc                  select characters or lines (across wrapped
+//                                       rows), copy to the clipboard, cancel
+//   Enter                               open the file reference (or chip) under the
+//                                       cursor, else the next one on its row
+//   za                                  show or hide the code of that chip
+//   yy                                  copy the cursor's line to the clipboard
 //   i a I A o O                         back to the message, in Insert mode
 // Ctrl-D and Ctrl-U scroll the transcript half a page from the message too. Deleted and
 // copied text stays in the chat's own register, not the clipboard. Sent messages are
@@ -686,7 +692,22 @@ chat_vim_ctrl :: proc(app: ^App, r: rune) -> bool {
 
 // ---------------------------------------------------------------- the transcript
 
-// The transcript row its cursor is on (c.rows: the last wrap).
+// The transcript (VIEW) is read-only text with a cursor on a character, a byte of
+// c.doc. h l w b e 0 ^ $ f F t T ; , are the code reader's motions (motion.odin: the
+// same procedures), on the transcript's lines; j k move by the rows shown, keeping a
+// cell. v and V select as in the reader (visual_span), y copies the selection.
+
+// Wraps again when the transcript changed since the last frame, so keys see its rows.
+@(private = "file")
+chat_trows :: proc(c: ^Chat) -> [][2]int {
+	if c.rows_cols > 0 && c.rows_doc != c.doc {
+		chat_wrap(c, c.rows_cols)
+	}
+	return c.rows[:]
+}
+
+// The transcript row its cursor is on (c.rows: the last wrap). The space where a row
+// wraps belongs to the row before it.
 chat_trow :: proc(c: ^Chat) -> int {
 	lo, hi := 0, len(c.rows)
 	for lo < hi {
@@ -698,6 +719,35 @@ chat_trow :: proc(c: ^Chat) -> int {
 		}
 	}
 	return max(lo - 1, 0)
+}
+
+// The cells from the start of row `row` to byte `pos` in it, as the pane draws them.
+chat_row_col :: proc(c: ^Chat, row, pos: int) -> int {
+	r := c.rows[row]
+	col, p := 0, r[0]
+	for p < min(pos, r[1]) {
+		col += TAB_WIDTH - col % TAB_WIDTH if c.doc.text[p] == '\t' else 1
+		p = next_cp(c.doc.text, p)
+	}
+	return col
+}
+
+// The character of row `row` at cell `col`, never past its last one.
+@(private = "file")
+chat_row_at :: proc(c: ^Chat, row, col: int) -> int {
+	r := c.rows[row]
+	text := c.doc.text
+	p, cc := r[0], 0
+	for p < r[1] {
+		w := TAB_WIDTH - cc % TAB_WIDTH if text[p] == '\t' else 1
+		n := next_cp(text, p)
+		if cc + w > col || n >= r[1] {
+			return p
+		}
+		cc += w
+		p = n
+	}
+	return p
 }
 
 // Keeps the cursor row in view.
@@ -715,53 +765,121 @@ chat_trow_show :: proc(c: ^Chat) {
 	c.follow = false
 }
 
+// The cursor to byte `pos` (a motion along the text): j and k keep its cell from now.
+@(private = "file")
+chat_tset :: proc(c: ^Chat, pos: int) {
+	c.tpos = valid_cursor(c.doc, pos)
+	if len(c.rows) > 0 {
+		c.twant = chat_row_col(c, chat_trow(c), c.tpos)
+	}
+	chat_trow_show(c)
+}
+
+// j, k, Ctrl-D, Ctrl-U: `n` rows down (up), at the kept cell. Past the last row: the
+// message.
 @(private = "file")
 chat_trow_move :: proc(app: ^App, n: int) {
 	c := &app.chat
-	if len(c.rows) == 0 {
+	rows := chat_trows(c)
+	if len(rows) == 0 || c.doc == nil {
 		return
 	}
 	row := chat_trow(c) + n
-	if row >= len(c.rows) {
-		c.focus = .Draft // past the last row: the message
+	if row >= len(rows) {
+		chat_tleave(c) // past the last row: the message
 		return
 	}
-	c.tpos = c.rows[clamp(row, 0, len(c.rows) - 1)][0]
+	c.tpos = chat_row_at(c, clamp(row, 0, len(rows) - 1), c.twant)
 	chat_trow_show(c)
+}
+
+// The keyboard back to the message; a selection in the transcript ends.
+@(private = "file")
+chat_tleave :: proc(c: ^Chat) {
+	c.focus = .Draft
+	c.tvis = .None
+	c.vim_find = 0
 }
 
 @(private = "file")
 chat_vim_enter_transcript :: proc(app: ^App) {
 	c := &app.chat
-	if c.doc == nil || len(c.rows) == 0 || c.tab != .Chat {
+	rows := chat_trows(c)
+	if c.doc == nil || len(rows) == 0 || c.tab != .Chat {
 		chat_set_status(c, "nothing above: the conversation is empty", false)
 		return
 	}
-	last := len(c.rows) - 1
-	row := min(c.scroll + max(c.view_rows, 1) - 1, last) // the lowest row on screen
-	c.tpos = c.rows[max(row, 0)][0]
+	last := len(rows) - 1
+	row := max(min(c.scroll + max(c.view_rows, 1) - 1, last), 0) // the lowest row on screen
+	c.twant = c.want // the message's column
+	c.tpos = chat_row_at(c, row, c.twant)
+	c.tvis = .None
 	c.focus = .Transcript
 	chat_trow_show(c)
+}
+
+// The selection in the transcript: bytes [lo, hi) of c.doc.
+chat_tselection :: proc(c: ^Chat) -> (lo, hi: int, ok: bool) {
+	return visual_span(c.doc, c.tvis, c.tanchor, c.tpos)
+}
+
+// y or Cmd-C with a selection in the transcript: it goes to the clipboard and ends; the
+// cursor goes to its start, as in the reader. False when nothing is selected.
+chat_tcopy :: proc(app: ^App) -> bool {
+	c := &app.chat
+	lo, hi, ok := chat_tselection(c)
+	if !ok {
+		return false
+	}
+	buf := strings.builder_make(context.temp_allocator)
+	text := visual_span_text(c.doc, c.tvis, lo, hi, &buf)
+	if app.copy == nil || !app.copy(text) {
+		chat_set_status(c, "cannot copy to the clipboard", true)
+		return false
+	}
+	chat_set_status(c, visual_copied(c.doc, c.tvis, lo, hi, text), false)
+	c.tvis = .None
+	chat_tset(c, lo)
+	return true
 }
 
 @(private = "file")
 chat_vim_transcript :: proc(app: ^App, ev: Event) {
 	c := &app.chat
+	if c.doc == nil || len(chat_trows(c)) == 0 {
+		chat_tleave(c)
+		return
+	}
+	d := c.doc
+	if c.vim_find != 0 {
+		// f, F, t, T: this key is the character (another key cancels).
+		kind := c.vim_find
+		c.vim_find = 0
+		n := max(c.vim_count, 1)
+		c.vim_count = 0
+		if r, ok := ev.(rune); ok {
+			app.last_find = {kind, r}
+			chat_tfind(c, kind, r, n, false)
+		}
+		return
+	}
 	switch e in ev {
 	case Key:
 		#partial switch e {
 		case .Escape:
-			if c.vim_count > 0 || c.vim_g || c.vim_z || c.vim_op != 0 {
+			switch {
+			case c.vim_count > 0 || c.vim_g || c.vim_z || c.vim_op != 0:
 				chat_vim_reset(c)
-				return
+			case c.tvis != .None:
+				c.tvis = .None
+			case:
+				c.keys = false
 			}
-			c.keys = false
 		case .Enter:
 			chat_trow_open(app)
-		case .Down:
-			chat_trow_move(app, 1)
-		case .Up:
-			chat_trow_move(app, -1)
+		case .Down, .Up, .Left, .Right, .Backspace:
+			r := 'j' if e == .Down else 'k' if e == .Up else 'l' if e == .Right else 'h'
+			chat_vim_transcript(app, r) // with the count typed before
 		}
 		return
 	case rune:
@@ -777,7 +895,8 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 		case c.vim_g:
 			c.vim_g = false
 			if r == 'g' {
-				c.tpos = 0 if len(c.rows) == 0 else c.rows[min(count - 1, len(c.rows) - 1)][0] if count > 0 else c.rows[0][0]
+				row := min(count - 1, len(c.rows) - 1) if count > 0 else 0
+				c.tpos, c.twant = c.rows[row][0], 0
 				chat_trow_show(c)
 			}
 			return
@@ -795,6 +914,32 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 			return
 		}
 		switch r {
+		case 'h':
+			chat_tset(c, chars_left(d, c.tpos, n))
+		case 'l':
+			chat_tset(c, chars_right(d, c.tpos, n))
+		case 'w', 'b':
+			chat_tset(c, word_starts(d, c.tpos, n, back = r == 'b'))
+		case 'e':
+			chat_tset(c, word_ends(d, c.tpos, n))
+		case '0':
+			chat_tset(c, line_start(d, line_of(d, c.tpos)))
+		case '^':
+			chat_tset(c, first_non_blank(d, line_of(d, c.tpos)))
+		case '$':
+			line := min(line_of(d, c.tpos) + n - 1, line_count(d) - 1) // 3$: two lines down
+			chat_tset(c, last_char(d, line))
+			c.twant = max(int)
+		case 'f', 'F', 't', 'T':
+			c.vim_find = u8(r)
+			c.vim_count = count
+		case ';', ',':
+			f := app.last_find
+			if f.kind == 0 {
+				chat_set_status(c, "no f, F, t, or T to repeat yet", false)
+				return
+			}
+			chat_tfind(c, f.kind if r == ';' else char_find_reverse(f.kind), f.ch, n, true)
 		case 'j':
 			chat_trow_move(app, n)
 		case 'k':
@@ -803,16 +948,29 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 			c.vim_g = true
 			c.vim_count = count
 		case 'G':
-			if len(c.rows) > 0 {
-				c.tpos = c.rows[min(count - 1, len(c.rows) - 1)][0] if count > 0 else c.rows[len(c.rows) - 1][0]
-				chat_trow_show(c)
+			row := min(count - 1, len(c.rows) - 1) if count > 0 else len(c.rows) - 1
+			c.tpos, c.twant = c.rows[row][0], 0
+			chat_trow_show(c)
+		case 'v', 'V':
+			kind := Visual_Kind.Char if r == 'v' else .Line
+			switch {
+			case c.tvis == kind:
+				c.tvis = .None
+			case c.tvis != .None:
+				c.tvis = kind
+			case:
+				c.tvis, c.tanchor = kind, c.tpos
 			}
 		case 'z':
 			c.vim_z = true
 		case 'y':
-			c.vim_op = 'y'
+			if c.tvis != .None {
+				chat_tcopy(app)
+			} else {
+				c.vim_op = 'y'
+			}
 		case 'i', 'a', 'I', 'A', 'o', 'O':
-			c.focus = .Draft
+			chat_tleave(c)
 			chat_vim_rune(app, r)
 		case 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'p', 'P', 'u':
 			chat_set_status(c, "the transcript is read-only: i (or j on the last row) goes back to the message", false)
@@ -820,17 +978,73 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 	}
 }
 
-// The bytes of the transcript row the cursor is on.
+// f, F, t, T in the transcript: on the cursor's line, as in the reader.
+@(private = "file")
+chat_tfind :: proc(c: ^Chat, kind: u8, ch: rune, n: int, repeat: bool) {
+	d := c.doc
+	line := line_of(d, c.tpos)
+	to, ok := char_find_target(d.text, line_start(d, line), line_end(d, line), c.tpos, kind, ch, n, repeat)
+	if !ok {
+		chat_set_status(c, "not found on this line", false)
+		return
+	}
+	chat_tset(c, to)
+}
+
+// Of the ranges `starts`/`ends` on the cursor's row [lo, hi): the one under the cursor,
+// else the first after it, else the first on the row; -1 when the row has none.
+@(private = "file")
+chat_tpick :: proc(c: ^Chat, lo, hi: int, starts, ends: []int) -> int {
+	first, after := -1, -1
+	for s, i in starts {
+		if ends[i] <= lo || s >= hi {
+			continue // not on the row (one that wraps onto it is)
+		}
+		if c.tpos >= s && c.tpos < ends[i] {
+			return i
+		}
+		if first < 0 {
+			first = i
+		}
+		if after < 0 && s > c.tpos {
+			after = i
+		}
+	}
+	return after if after >= 0 else first
+}
+
+// The cursor's row: the bytes it shows.
 @(private = "file")
 chat_trow_range :: proc(c: ^Chat) -> (lo, hi: int, ok: bool) {
 	if len(c.rows) == 0 || c.doc == nil {
 		return 0, 0, false
 	}
 	row := c.rows[chat_trow(c)]
-	return row[0], row[1], true
+	return row[0], max(row[1], row[0] + 1), true
 }
 
-// Enter on a transcript row: its first file reference, else its chip's code.
+@(private = "file")
+chat_link_spans :: proc(c: ^Chat) -> (starts, ends: []int) {
+	starts = make([]int, len(c.links), context.temp_allocator)
+	ends = make([]int, len(c.links), context.temp_allocator)
+	for l, i in c.links {
+		starts[i], ends[i] = l.start, l.end
+	}
+	return
+}
+
+@(private = "file")
+chat_chip_spans :: proc(c: ^Chat) -> (starts, ends: []int) {
+	starts = make([]int, len(c.sel_rows), context.temp_allocator)
+	ends = make([]int, len(c.sel_rows), context.temp_allocator)
+	for s, i in c.sel_rows {
+		starts[i], ends[i] = s.start, s.end
+	}
+	return
+}
+
+// Enter in the transcript: the file reference under the cursor (else the next one on
+// its row, else the row's first), or the chip's code there the same way.
 @(private = "file")
 chat_trow_open :: proc(app: ^App) {
 	c := &app.chat
@@ -838,22 +1052,27 @@ chat_trow_open :: proc(app: ^App) {
 	if !ok {
 		return
 	}
-	for l in c.links {
-		if l.start >= lo && l.start < hi {
-			chat_open_link(app, l)
-			return
-		}
+	ls, le := chat_link_spans(c)
+	ss, se := chat_chip_spans(c)
+	l := chat_tpick(c, lo, hi, ls, le)
+	s := chat_tpick(c, lo, hi, ss, se)
+	under :: proc(c: ^Chat, i: int, starts, ends: []int) -> bool {
+		return i >= 0 && c.tpos >= starts[i] && c.tpos < ends[i]
 	}
-	for s in c.sel_rows {
-		if s.start >= lo && s.start < hi {
-			chat_sel_toggle(c, s.item, s.sel)
-			return
-		}
+	switch {
+	case under(c, s, ss, se) && !under(c, l, ls, le):
+		chat_sel_toggle(c, c.sel_rows[s].item, c.sel_rows[s].sel) // the ▸ mark
+	case l >= 0:
+		chat_open_link(app, c.links[l])
+	case s >= 0:
+		chat_sel_toggle(c, c.sel_rows[s].item, c.sel_rows[s].sel)
+	case:
+		chat_set_status(c, "nothing to open on this line", false)
 	}
-	chat_set_status(c, "nothing to open on this line", false)
 }
 
-// za on a transcript row: shows or hides the code of its chip.
+// za in the transcript: shows or hides the code of the chip under the cursor (else on
+// its row).
 @(private = "file")
 chat_trow_toggle :: proc(app: ^App) {
 	c := &app.chat
@@ -861,25 +1080,23 @@ chat_trow_toggle :: proc(app: ^App) {
 	if !ok {
 		return
 	}
-	for s in c.sel_rows {
-		if s.start >= lo && s.start < hi {
-			chat_sel_toggle(c, s.item, s.sel)
-			return
-		}
+	ss, se := chat_chip_spans(c)
+	if s := chat_tpick(c, lo, hi, ss, se); s >= 0 {
+		chat_sel_toggle(c, c.sel_rows[s].item, c.sel_rows[s].sel)
+		return
 	}
 	chat_set_status(c, "no code chip on this line", false)
 }
 
-// yy on a transcript row: its whole line to the clipboard.
+// yy in the transcript: the cursor's whole line to the clipboard.
 @(private = "file")
 chat_trow_copy :: proc(app: ^App) {
 	c := &app.chat
-	lo, _, ok := chat_trow_range(c)
-	if !ok {
+	if c.doc == nil {
 		return
 	}
 	d := c.doc
-	line := line_of(d, lo)
+	line := line_of(d, c.tpos)
 	text := string(d.text[line_start(d, line):line_end(d, line)])
 	if app.copy == nil || !app.copy(text) {
 		chat_set_status(c, "cannot copy to the clipboard", true)

@@ -156,6 +156,66 @@ word_backward :: proc(d: ^Document, pos: int) -> int {
 	return prev_word_start(d.text, pos)
 }
 
+// The reader's motions on a document, shared by the code and the chat transcript:
+// where the cursor goes from `pos` with a count `n`. h and l stay on the line; w, b,
+// and e cross lines and stop where no word follows.
+
+// h: `n` characters left, not past the line's start.
+chars_left :: proc(d: ^Document, pos, n: int) -> int {
+	ls := line_start(d, line_of(d, pos))
+	p := pos
+	for _ in 0 ..< n {
+		if p <= ls {
+			break
+		}
+		p = prev_cp(d.text, p)
+	}
+	return p
+}
+
+// l: `n` characters right, not past the line's last character.
+chars_right :: proc(d: ^Document, pos, n: int) -> int {
+	le := line_end(d, line_of(d, pos))
+	p := pos
+	for _ in 0 ..< n {
+		next := next_cp(d.text, p)
+		if next >= le {
+			break
+		}
+		p = next
+	}
+	return p
+}
+
+// w (b with `back`): `n` word starts on.
+word_starts :: proc(d: ^Document, pos, n: int, back := false) -> int {
+	p := pos
+	for _ in 0 ..< n {
+		next := word_backward(d, p) if back else word_forward(d, p)
+		if next == p {
+			break
+		}
+		p = next
+	}
+	return p
+}
+
+// e: `n` word ends on; the cursor stays when no word ends after it.
+word_ends :: proc(d: ^Document, pos, n: int) -> int {
+	p := pos
+	if d.binary {
+		return p
+	}
+	for _ in 0 ..< n {
+		next := next_word_end(d.text, p)
+		if next == p || word_class(d.text, next) == .Blank {
+			break
+		}
+		p = next
+	}
+	return p
+}
+
 // f, F, t, T in the reader: the character `ch` on the cursor's line.
 Char_Find :: struct {
 	kind: u8, // 'f', 'F', 't', 'T'; 0: none yet

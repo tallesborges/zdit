@@ -219,7 +219,11 @@ Chat :: struct {
 	want:       int, // the column (in characters) j and k keep
 	reg:        Chat_Register,
 	undo, redo: [dynamic]Chat_Snap,
-	tpos:       int, // Normal mode in the transcript: where its cursor row starts
+	tpos:       int, // Normal mode in the transcript (VIEW): its cursor, a byte of `doc`
+	twant:      int, // the cell in a row j and k keep there (max(int): the row's end)
+	tvis:       Visual_Kind, // v or V in the transcript: from `tanchor` to the cursor
+	tanchor:    int,
+	vim_find:   u8, // f, F, t, or T typed in the transcript: its character follows
 	ins_cur, ins_at, ins_len: int, // where Insert mode stopped, the cursor and length after its Esc
 	has_pending: bool, // a message waits for the subscription
 	pending_sels: [dynamic]Code_Sel, // its selections
@@ -1309,11 +1313,16 @@ chat_build_doc :: proc(app: ^App) {
 	if len(c.kinds) == 0 {
 		strings.builder_destroy(&b)
 		c.doc = nil
+		c.tpos, c.tanchor, c.tvis = 0, 0, .None
 	} else {
 		d := doc_from_bytes(strings.clone("chat.md"), text[:])
 		highlight_request(&app.hl, d)
 		if old != nil {
-			doc_carry_spans(old, d, text_diff(old.text, d.text))
+			// The transcript's cursor and selection stay on the same text.
+			df := text_diff(old.text, d.text)
+			doc_carry_spans(old, d, df)
+			c.tpos = map_offset(old, d, df, c.tpos)
+			c.tanchor = map_offset(old, d, df, c.tanchor)
 		}
 		c.doc = d
 	}

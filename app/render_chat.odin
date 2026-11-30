@@ -247,8 +247,10 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status = "Enter opens · n new · r reload · Tab chat"
 	case c.peek > 0 && c.peek <= len(c.draft):
 		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
+	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript && c.tvis != .None:
+		status = "move to select · y copy · Esc cancel"
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript:
-		status = "j/k move · Enter open · za code · yy copy · i message · Esc code"
+		status = "hjkl w b e move · v select · Enter open · za code · yy copy · i message · Esc code"
 	case len(status) == 0 && c.keys && c.vim == .Normal:
 		status = "i/a type · hjkl w b e move · d c y x p edit · u undo · k up · Esc code"
 	case len(status) == 0 && c.keys && len(c.draft) > 0:
@@ -258,8 +260,9 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	sx := g.text_x
 	if c.keys && c.tab == .Chat && c.pick == .None {
-		// The mode, first: NORMAL (in the transcript: VIEW) or INSERT.
-		tag := "INSERT" if c.vim == .Insert else ("VIEW" if c.focus == .Transcript else "NORMAL")
+		// The mode, first: NORMAL (in the transcript: VIEW, or VISUAL with a selection)
+		// or INSERT.
+		tag := "INSERT" if c.vim == .Insert else ("NORMAL" if c.focus != .Transcript else "VISUAL" if c.tvis == .Char else "V-LINE" if c.tvis == .Line else "VIEW")
 		tw := (utf8.rune_count(tag) + 2) * cw
 		push_rect(r, sx, g.status_y + lh / 10, tw, lh - lh / 5, C_ACCENT if c.vim == .Normal else C_SELECT)
 		push_str(r, tag, sx + cw, g.status_y, C_BG if c.vim == .Normal else C_FG)
@@ -386,6 +389,10 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	spans := nav.doc_spans(d)
 	li := 0
 	trow := nav.chat_trow(c) if c.keys && c.vim == .Normal && c.focus == .Transcript else -1
+	sel_lo, sel_hi, has_sel := 0, 0, false
+	if trow >= 0 {
+		sel_lo, sel_hi, has_sel = nav.chat_tselection(c)
+	}
 	for i in c.scroll ..< min(c.scroll + g.body_rows, len(rows)) {
 		row := rows[i]
 		y := g.body_y + (i - c.scroll) * lh
@@ -446,6 +453,13 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 					color = KIND_COLOR[.Function]
 				}
 			}
+			if has_sel && p >= sel_lo && p < sel_hi {
+				push_rect(r, x, y, cells * cw, lh, C_VISUAL)
+			}
+			is_cursor := i == trow && p == c.tpos
+			if is_cursor {
+				push_rect(r, x, y, cw, lh, C_CURSOR)
+			}
 			for li < len(c.links) && c.links[li].end <= p {
 				li += 1
 			}
@@ -454,10 +468,21 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 				push_rect(r, x, y + lh - max(1, lh / 14) - lh / 10, cells * cw, max(1, lh / 14), KIND_COLOR[.Link])
 			}
 			if ch != ' ' && ch != '\t' {
-				push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, color)
+				push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, C_BG if is_cursor else color)
 			}
 			col += cells
 			p += max(n, 1)
+		}
+		// The byte after the row when no row starts there: a line break, or the space
+		// where the row wraps. Selected, it shows as one cell; the cursor may be on it.
+		if row[1] < len(d.text) && !(i + 1 < len(rows) && rows[i + 1][0] == row[1]) {
+			x := x0 + col * cw
+			if has_sel && row[1] >= sel_lo && row[1] < sel_hi {
+				push_rect(r, x, y, cw, lh, C_VISUAL)
+			}
+			if i == trow && c.tpos == row[1] {
+				push_rect(r, x, y, cw, lh, C_CURSOR)
+			}
 		}
 	}
 }
@@ -940,6 +965,8 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		act := nav.global_action(spec)
 		switch {
 		case act == .None:
+		case act == .Copy && c.focus == .Transcript && c.vim == .Normal && c.tvis != .None:
+			nav.chat_tcopy(app) // the transcript's selection
 		case act == .Close:
 			nav.chat_hide(app) // Cmd-W: closes the pane, as a panel
 		case terminal_route(act) == .Navigator && act != .Chat_Toggle:
