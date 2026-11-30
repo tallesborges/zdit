@@ -19,12 +19,16 @@ import "core:strings"
 @(init, private = "file")
 test_env_init :: proc "contextless" () {
 	context = runtime.default_context()
-	tmp, _ := os.temp_directory(context.temp_allocator)
-	zdotdir := fmt.tprintf("%s/zdit-test-env/zdotdir", tmp)
-	if os.make_directory_all(zdotdir) == nil || os.is_dir(zdotdir) {
-		_ = os.set_env("ZDOTDIR", zdotdir)
+	// `odin build` compiles _test files too: without this, the app's terminal got the
+	// empty ZDOTDIR (no zsh config: no colors, no completion) and the git link on PATH.
+	when ODIN_TEST {
+		tmp, _ := os.temp_directory(context.temp_allocator)
+		zdotdir := fmt.tprintf("%s/zdit-test-env/zdotdir", tmp)
+		if os.make_directory_all(zdotdir) == nil || os.is_dir(zdotdir) {
+			_ = os.set_env("ZDOTDIR", zdotdir)
+		}
+		git_without_shim()
 	}
-	git_without_shim()
 }
 
 @(private = "file")

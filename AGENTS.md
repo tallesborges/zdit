@@ -23,6 +23,7 @@ Read-only, keyboard-first code navigator for macOS in Odin (AppKit + Core Text +
 
 ## Pitfalls
 
+- `odin build` compiles `_test.odin` files into the app too, so their `@(init)` procedures run in the release. A test setup must check `when ODIN_TEST`. One that did not (2026-11) gave the app's terminal an empty `ZDOTDIR` (zsh without the user's config: no colors, no completion) and a changed `PATH`. Every `build.sh` build runs `release_check`: the new binary's `--help` with an empty `TMPDIR` and `HOME` must write nothing.
 - Start programs only with `navcore.process_start`/`process_exec` (posix_spawn), never `os.process_start`/`os.process_exec`. Those fork, and a fork while libghostty's `ghostty_init` runs `setlocale` freezes the whole process: fork locks malloc, then waits for the locale lock that `setlocale` holds while it waits for malloc (found 2026-11, see `navcore/spawn.odin`). `navcore.test_no_fork_spawns` fails on a new fork-based call.
 - App tests run off the main thread, so they must not call NSEvent text lookups: `charactersByApplyingModifiers` waits for the main queue and hangs.
 - Tree-sitter grammars are pinned in `syntax/languages.manifest`, which says how to add one; the first build fetches them (`tools/deps.sh`). Ctrl-Shift-F needs `rg`.

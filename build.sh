@@ -220,6 +220,24 @@ build() {
 	ts_lib
 	tools/ghostty.sh
 	odin build app -out:build/zdit -vet -strict-style "$@"
+	release_check build/zdit
+}
+
+# `odin build` compiles the _test.odin files too, and their @(init) procedures run in
+# the app unless they check ODIN_TEST. A test setup that leaked once gave the app's
+# terminal an empty ZDOTDIR (the user's zsh without its config) and a changed PATH.
+# The check: the program's --help, with an empty TMPDIR and HOME, must leave both empty.
+release_check() {
+	sandbox=$(mktemp -d "${TMPDIR:-/tmp}/zdit-release-check.XXXXXX")
+	mkdir -p "$sandbox/tmp" "$sandbox/home"
+	env -i HOME="$sandbox/home" TMPDIR="$sandbox/tmp/" PATH=/usr/bin:/bin "$1" --help > /dev/null 2>&1 || true
+	left=$(find "$sandbox/tmp" "$sandbox/home" -mindepth 1 | sed "s|^$sandbox/||")
+	rm -rf "$sandbox"
+	if [ -n "$left" ]; then
+		echo "error: $1 --help wrote files a release must not write (a test setup that runs outside the tests?):" >&2
+		echo "$left" >&2
+		return 1
+	fi
 }
 
 # The tests, as two programs built and run at the same time, each printed when it ends:

@@ -20,7 +20,10 @@ import "core:strings"
 @(init, private = "file")
 test_env_init :: proc "contextless" () {
 	context = runtime.default_context()
-	git_without_shim()
+	// `odin build` compiles _test files too: without this, the app would set these.
+	when ODIN_TEST {
+		git_without_shim()
+	}
 }
 
 @(private = "file")
