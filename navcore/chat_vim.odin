@@ -2,7 +2,6 @@ package navcore
 
 import "base:runtime"
 import "core:strings"
-import "core:unicode"
 import "core:unicode/utf8"
 
 // The chat input's modes, a small part of Vim (not all of it). The pane starts in
@@ -13,8 +12,9 @@ import "core:unicode/utf8"
 // Normal mode, in the message (a chip is one character and one word):
 //   h l  Left Right  Backspace   a character; j k  Down Up   a line (k on the first
 //                                line goes up to the transcript)
-//   w b e  0 ^ $  gg G           words, the line's start, first non-blank, end; first
-//                                and last line (12G: line 12)
+//   w b e  0 ^ $  gg G           words (as the code reader's: motion.odin; w and b stop
+//                                on an empty line), the line's start, first non-blank,
+//                                end; first and last line (12G: line 12)
 //   x X  D C  s S                delete a character after / before, to the line's end
 //                                (C, s, S then type)
 //   d c y + a motion, dd cc yy   delete, change, copy (w b e 0 ^ $ h l j k); a count
@@ -189,93 +189,20 @@ chat_line_index :: proc(c: ^Chat, p: int) -> int {
 
 // ---------------------------------------------------------------- words
 
-// 0 space, 1 word characters, 2 other characters, 3 a chip (a word of its own).
-@(private = "file")
-chat_cls :: proc(c: ^Chat, p: int) -> int {
-	if p < 0 || p >= len(c.input) {
-		return 0
-	}
-	r, _ := utf8.decode_rune(c.input[p:])
-	switch {
-	case r == SEL_CHIP_RUNE:
-		return 3
-	case r == ' ' || r == '\t' || r == '\n':
-		return 0
-	case r == '_' || unicode.is_letter(r) || unicode.is_digit(r):
-		return 1
-	}
-	return 2
-}
-
+// The message's words: the shared motions (motion.odin), a chip a word of its own.
 @(private = "file")
 chat_w :: proc(c: ^Chat, from: int) -> int {
-	n := len(c.input)
-	p := from
-	if p >= n {
-		return n
-	}
-	if k := chat_cls(c, p); k == 3 {
-		p = next_cp(c.input[:], p)
-	} else if k != 0 {
-		for p < n && chat_cls(c, p) == k {
-			p = next_cp(c.input[:], p)
-		}
-	}
-	for p < n && chat_cls(c, p) == 0 {
-		p = next_cp(c.input[:], p)
-	}
-	return p
+	return next_word_start(c.input[:], from, chips = true)
 }
 
 @(private = "file")
 chat_b :: proc(c: ^Chat, from: int) -> int {
-	if from <= 0 {
-		return 0
-	}
-	p := prev_cp(c.input[:], from)
-	for p > 0 && chat_cls(c, p) == 0 {
-		p = prev_cp(c.input[:], p)
-	}
-	k := chat_cls(c, p)
-	if k == 3 {
-		return p
-	}
-	for p > 0 {
-		q := prev_cp(c.input[:], p)
-		if chat_cls(c, q) != k {
-			break
-		}
-		p = q
-	}
-	return p
+	return prev_word_start(c.input[:], from, chips = true)
 }
 
-// The last character of the word at or after the one after `p`.
 @(private = "file")
 chat_e :: proc(c: ^Chat, from: int) -> int {
-	n := len(c.input)
-	if n == 0 {
-		return 0
-	}
-	p := next_cp(c.input[:], from) if from < n else n
-	for p < n && chat_cls(c, p) == 0 {
-		p = next_cp(c.input[:], p)
-	}
-	if p >= n {
-		return prev_cp(c.input[:], n)
-	}
-	k := chat_cls(c, p)
-	if k == 3 {
-		return p
-	}
-	for {
-		q := next_cp(c.input[:], p)
-		if q >= n || chat_cls(c, q) != k {
-			break
-		}
-		p = q
-	}
-	return p
+	return next_word_end(c.input[:], from, chips = true)
 }
 
 // ---------------------------------------------------------------- register, undo
@@ -505,14 +432,18 @@ chat_vim_range :: proc(c: ^Chat, op: u8, r: rune, n: int) -> (lo, hi: int, ok: b
 	cur := c.cur
 	switch r {
 	case 'w':
-		if op == 'c' && chat_cls(c, cur) != 0 {
+		if op == 'c' && is_empty_line_at(c.input[:], cur) {
+			return cur, cur, true // cw on an empty line: nothing to change, as in Vim
+		}
+		if op == 'c' && word_class(c.input[:], cur, chips = true) != .Blank {
 			return cur, next_cp(c.input[:], chat_cw_end(c, cur, n)), true // cw is ce
 		}
 		p := cur
 		for _ in 0 ..< n {
 			p = chat_w(c, p)
 		}
-		// dw at the line's last word stops at its end, as in Vim.
+		// dw at the line's last word (or before an empty line) stops at the line's end,
+		// as in Vim.
 		if le := chat_le(c, cur); p > le && le > cur {
 			p = le
 		}
@@ -563,19 +494,7 @@ chat_vim_range :: proc(c: ^Chat, op: u8, r: rune, n: int) -> (lo, hi: int, ok: b
 // cw on a word: to the end of the n-th word (as ce), not over the space after it.
 @(private = "file")
 chat_cw_end :: proc(c: ^Chat, cur, n: int) -> int {
-	k := chat_cls(c, cur)
-	p := cur
-	if k == 3 {
-		p = cur
-	} else {
-		for {
-			q := next_cp(c.input[:], p)
-			if q >= len(c.input) || chat_cls(c, q) != k {
-				break
-			}
-			p = q
-		}
-	}
+	p := word_run_end(c.input[:], cur, chips = true)
 	for _ in 1 ..< n {
 		p = chat_e(c, p)
 	}

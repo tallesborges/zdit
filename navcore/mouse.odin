@@ -116,18 +116,18 @@ click_word :: proc(d: ^Document, pos: int) -> (lo, hi: int) {
 	if pos >= le {
 		return pos, pos
 	}
-	c := char_class(d.text, pos)
+	c := word_class(d.text, pos)
 	lo, hi = pos, pos
 	for lo > ls {
 		p := prev_cp(d.text, lo)
-		if char_class(d.text, p) != c {
+		if word_class(d.text, p) != c {
 			break
 		}
 		lo = p
 	}
 	for {
 		n := next_cp(d.text, hi)
-		if n >= le || char_class(d.text, n) != c {
+		if n >= le || word_class(d.text, n) != c {
 			break
 		}
 		hi = n
