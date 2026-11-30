@@ -12,6 +12,11 @@ import "core:unicode/utf8"
 // Normal mode, in the message (a chip is one character and one word):
 //   h l  Left Right  Backspace   a character; j k  Down Up   a line (k on the first
 //                                line goes up to the transcript)
+//   f F t T ; ,                  a character on the line (h l w b e 0 $ f t are the
+//                                code reader's motions: motion.odin)
+//   v V, then y d x c (X D Y C S: whole lines), Cmd-C, Esc
+//                                select as in the code (text_span); y copies to the
+//                                chat's register, Cmd-C to the clipboard
 //   w b e  0 ^ $  gg G           words (as the code reader's: motion.odin; w and b stop
 //                                on an empty line), the line's start, first non-blank,
 //                                end; first and last line (12G: line 12)
@@ -77,7 +82,7 @@ chat_insert_mode :: proc(c: ^Chat, snap := true) {
 	if snap {
 		chat_snap(c)
 	}
-	c.vim, c.focus = .Insert, .Draft
+	c.vim, c.focus, c.dvis = .Insert, .Draft, .None
 	chat_vim_reset(c)
 }
 
@@ -87,13 +92,13 @@ chat_resume_insert :: proc(c: ^Chat) {
 	if c.vim == .Normal && c.cur == c.ins_at && len(c.input) == c.ins_len {
 		c.cur = c.ins_cur
 	}
-	c.vim, c.focus = .Insert, .Draft
+	c.vim, c.focus, c.dvis = .Insert, .Draft, .None
 	chat_vim_reset(c)
 }
 
 // Esc in Insert mode: Normal mode, the cursor one character left (as in Vim).
 chat_normal_mode :: proc(c: ^Chat) {
-	c.vim, c.focus = .Normal, .Draft
+	c.vim, c.focus, c.dvis = .Normal, .Draft, .None
 	chat_vim_reset(c)
 	c.ins_cur, c.ins_len = c.cur, len(c.input)
 	defer c.ins_at = c.cur
@@ -106,7 +111,7 @@ chat_normal_mode :: proc(c: ^Chat) {
 
 @(private = "file")
 chat_vim_reset :: proc(c: ^Chat) {
-	c.vim_count, c.vim_op, c.vim_op_count, c.vim_g, c.vim_z = 0, 0, 0, false, false
+	c.vim_count, c.vim_op, c.vim_op_count, c.vim_g, c.vim_z, c.vim_find = 0, 0, 0, false, false, 0
 }
 
 // ---------------------------------------------------------------- the message's lines
@@ -308,6 +313,7 @@ chat_snap_apply :: proc(c: ^Chat, s: ^Chat_Snap) {
 	}
 	c.cur = s.cur
 	c.peek = 0
+	c.dvis = .None
 }
 
 // u (redo: Ctrl-R).
@@ -530,8 +536,12 @@ chat_vim_key :: proc(app: ^App, ev: Event) {
 	case Key:
 		#partial switch e {
 		case .Escape:
-			if c.vim_op != 0 || c.vim_count > 0 || c.vim_g {
+			if c.vim_op != 0 || c.vim_count > 0 || c.vim_g || c.vim_find != 0 {
 				chat_vim_reset(c)
+				return
+			}
+			if c.dvis != .None {
+				c.dvis = .None // Esc ends the selection first
 				return
 			}
 			c.keys = false
@@ -555,6 +565,15 @@ chat_vim_key :: proc(app: ^App, ev: Event) {
 @(private = "file")
 chat_vim_rune :: proc(app: ^App, r: rune) {
 	c := &app.chat
+	if c.vim_find != 0 {
+		// f, F, t, T: this key is the character.
+		kind := c.vim_find
+		n := max(c.vim_count, 1)
+		c.vim_find, c.vim_count = 0, 0
+		app.last_find = {kind, r}
+		chat_dfind(c, kind, r, n, false)
+		return
+	}
 	if (r >= '1' && r <= '9') || (r == '0' && c.vim_count > 0) {
 		c.vim_count = min(c.vim_count * 10 + int(r - '0'), 9999)
 		return
@@ -570,6 +589,9 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 			ls := chat_line_step(c, 0, n - 1)
 			c.cur = chat_first_non_blank(c, ls)
 		}
+		return
+	}
+	if c.dvis != .None && chat_dvisual_key(app, r, n) {
 		return
 	}
 	if c.vim_op != 0 {
@@ -594,32 +616,42 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 	}
 	switch r {
 	case 'h', 'l', 'w', 'b', 'e', '0', '^', '$':
-		lo, hi, _ := chat_vim_range(c, 0, r, n)
+		// The code reader's motions (motion.odin), on the message: a chip is one
+		// character and one word.
+		text := c.input[:]
 		switch r {
-		case 'h', 'b', '0':
-			c.cur = lo
+		case 'h':
+			c.cur = text_chars_left(text, c.cur, n)
+		case 'l':
+			c.cur = text_chars_right(text, c.cur, n)
+		case 'w', 'b':
+			c.cur = text_word_starts(text, c.cur, n, back = r == 'b', chips = true)
+		case 'e':
+			c.cur = text_word_ends(text, c.cur, n, chips = true)
+		case '0':
+			c.cur = text_line_start(text, c.cur)
 		case '^':
 			c.cur = chat_first_non_blank(c, chat_ls(c, c.cur))
-		case 'e':
-			c.cur = prev_cp(c.input[:], hi) if hi > 0 else 0
 		case '$':
-			c.cur = hi
-		case 'w':
-			p := c.cur
-			for _ in 0 ..< n {
-				p = chat_w(c, p)
-			}
-			c.cur = p
-		case 'l':
-			c.cur = hi
-			if c.cur >= chat_le(c, c.cur) && c.cur > chat_ls(c, c.cur) {
-				c.cur = prev_cp(c.input[:], c.cur)
-			}
+			c.cur = text_line_end(text, chat_line_step(c, c.cur, n - 1)) // 3$: two lines down
 		}
 		c.want = max(int) if r == '$' else chat_col(c, c.cur)
+	case 'f', 'F', 't', 'T':
+		c.vim_find, c.vim_count = u8(r), count
+	case ';', ',':
+		f := app.last_find
+		if f.kind == 0 {
+			chat_set_status(c, "no f, F, t, or T to repeat yet", false)
+			return
+		}
+		chat_dfind(c, f.kind if r == ';' else char_find_reverse(f.kind), f.ch, n, true)
+	case 'v', 'V':
+		c.dvis, c.danchor = .Char if r == 'v' else .Line, c.cur
 	case 'j', 'k':
 		if r == 'k' && chat_line_index(c, c.cur) == 0 {
-			chat_vim_enter_transcript(app)
+			if c.dvis == .None {
+				chat_vim_enter_transcript(app)
+			}
 			return
 		}
 		ls := chat_line_step(c, c.cur, n if r == 'j' else -n)
@@ -671,6 +703,126 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 		chat_input_put(c, at, "\n", nil)
 		c.cur = at + 1 if r == 'o' else at
 	}
+}
+
+// f, F, t, T in the message: on the cursor's line, as in the code (motion.odin).
+@(private = "file")
+chat_dfind :: proc(c: ^Chat, kind: u8, ch: rune, n: int, repeat: bool) {
+	text := c.input[:]
+	to, ok := char_find_target(text, text_line_start(text, c.cur), text_line_end(text, c.cur), c.cur, kind, ch, n, repeat)
+	if !ok {
+		chat_set_status(c, "not found on this line", false)
+		return
+	}
+	c.cur = to
+	c.want = chat_col(c, c.cur)
+}
+
+// The selection in the message: bytes [lo, hi) of c.input (as the code's: text_span).
+chat_dselection :: proc(c: ^Chat) -> (lo, hi: int, ok: bool) {
+	if c.focus != .Draft || c.vim != .Normal {
+		return 0, 0, false
+	}
+	return text_span(c.input[:], c.dvis, c.danchor, c.cur)
+}
+
+// The selected text for the clipboard (Cmd-C): each chip as its reference
+// (path:lines), as the chat's own register keeps chips whole.
+chat_dselection_text :: proc(c: ^Chat, allocator := context.temp_allocator) -> (string, bool) {
+	lo, hi, ok := chat_dselection(c)
+	if !ok {
+		return "", false
+	}
+	b := strings.builder_make(allocator)
+	k := chat_chips_before(c, lo)
+	for r in string(c.input[lo:hi]) {
+		if r == SEL_CHIP_RUNE && k < len(c.draft) {
+			strings.write_string(&b, code_sel_ref(c.draft[k]))
+			k += 1
+		} else {
+			strings.write_rune(&b, r)
+		}
+	}
+	return strings.to_string(b), true
+}
+
+// Cmd-C with a selection in the message: its text to the clipboard (chips as their
+// references); the selection ends, the cursor at its start. False when none.
+chat_dcopy :: proc(app: ^App) -> bool {
+	c := &app.chat
+	lo, _, ok := chat_dselection(c)
+	text, has := chat_dselection_text(c)
+	if !ok || !has {
+		return false
+	}
+	if app.copy == nil || !app.copy(text) {
+		chat_set_status(c, "cannot copy to the clipboard", true)
+		return false
+	}
+	c.dvis = .None
+	c.cur = lo
+	c.want = chat_col(c, c.cur)
+	chat_set_status(c, "copied to the clipboard", false)
+	return true
+}
+
+// Keys on a selection in the message (v, V): y copies it to the chat's register (p
+// puts it back, chips too), d x delete it, c s change it, and with V (or X D Y C S) whole
+// lines; v and V switch or end it. Motions are not handled here: they move the cursor,
+// so the selection follows. Returns true when the key was used.
+@(private = "file")
+chat_dvisual_key :: proc(app: ^App, r: rune, n: int) -> bool {
+	c := &app.chat
+	lo, hi, ok := chat_dselection(c)
+	if !ok {
+		c.dvis = .None
+		return false
+	}
+	lines := c.dvis == .Line
+	switch r {
+	case 'v', 'V':
+		kind := Visual_Kind.Char if r == 'v' else .Line
+		c.dvis = .None if c.dvis == kind else kind
+		return true
+	case 'X', 'D', 'Y', 'C', 'S':
+		lines = true
+		lo = text_line_start(c.input[:], lo)
+	case 'y', 'd', 'x', 'c', 's':
+	case 'p', 'P', 'u', 'U', '~', 'r', 'J', '>', '<', '=':
+		chat_set_status(c, "with a selection: y copies, d deletes, c changes (Esc ends it)", false)
+		return true
+	case:
+		return false // a motion or an Insert key: as usual
+	}
+	c.dvis = .None
+	count := strings.count(string(c.input[lo:max(hi - 1, lo)]), "\n") + 1 // lines it touches
+	switch r {
+	case 'y', 'Y':
+		if lines {
+			c.cur = lo
+			chat_vim_lines(c, 'y', count)
+		} else {
+			chat_reg_set(c, lo, hi, false)
+			c.cur = lo
+		}
+		chat_set_status(c, "copied to the chat's register: p puts it (Cmd-C copies to the clipboard)", false)
+	case 'd', 'x', 'X', 'D':
+		if lines {
+			c.cur = lo
+			chat_vim_lines(c, 'd', count)
+		} else {
+			chat_vim_apply(c, 'd', lo, hi)
+		}
+	case 'c', 's', 'C', 'S':
+		if lines {
+			c.cur = lo
+			chat_vim_lines(c, 'c', count)
+		} else {
+			chat_vim_apply(c, 'c', lo, hi)
+		}
+	}
+	c.want = chat_col(c, c.cur)
+	return true
 }
 
 // Ctrl-R redo; Ctrl-D, Ctrl-U half a page of the transcript (its cursor row too while

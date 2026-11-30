@@ -223,7 +223,9 @@ Chat :: struct {
 	twant:      int, // the cell in a row j and k keep there (max(int): the row's end)
 	tvis:       Visual_Kind, // v or V in the transcript: from `tanchor` to the cursor
 	tanchor:    int,
-	vim_find:   u8, // f, F, t, or T typed in the transcript: its character follows
+	vim_find:   u8, // f, F, t, or T typed (the message or the transcript): its character follows
+	dvis:       Visual_Kind, // v or V in the message (Normal mode): from `danchor` to the cursor
+	danchor:    int,
 	tfrom:      Chat_Vim, // the message's mode when the transcript took the keyboard
 	tmarks:     map[string]int, // owned keys: each thread's place last read in VIEW
 	ins_cur, ins_at, ins_len: int, // where Insert mode stopped, the cursor and length after its Esc
@@ -347,7 +349,7 @@ chat_switch :: proc(app: ^App, id: string) {
 	code_sels_free(&c.pending_sels)
 	clear(&c.expanded)
 	c.peek, c.anchor_cols = 0, 0
-	c.focus, c.tvis = .Draft, .None // the transcript's cursor belongs to the thread left
+	c.focus, c.tvis, c.dvis = .Draft, .None, .None // the cursors belong to the thread left
 	chat_models_clear(&c.models) // the picked model belongs to the thread left
 	c.pick, c.pick_wanted = .None, .None
 	chat_items_clear(c)
@@ -410,7 +412,7 @@ chat_send :: proc(app: ^App) {
 	code_sels_free(&c.pending_sels)
 	c.pending_sels, c.draft = c.draft, {}
 	clear(&c.input)
-	c.cur, c.input_scroll, c.peek = 0, 0, 0
+	c.cur, c.input_scroll, c.peek, c.dvis = 0, 0, 0, .None
 	chat_snaps_clear(&c.undo) // a sent message is not undone
 	chat_snaps_clear(&c.redo)
 	chat_insert_mode(c, false)
@@ -1583,6 +1585,7 @@ chat_open_link :: proc(app: ^App, l: Chat_Link) -> bool {
 // only Cmd-L makes chips.
 chat_input_insert :: proc(c: ^Chat, s: string) {
 	clean, _ := strings.remove_all(s, SEL_CHIP, context.temp_allocator)
+	c.dvis = .None // the message changes: a selection in it ends
 	inject_at(&c.input, c.cur, ..transmute([]u8)clean)
 	c.cur += len(clean)
 	c.peek = 0
@@ -1592,6 +1595,7 @@ chat_input_insert :: proc(c: ^Chat, s: string) {
 // goes after it.
 chat_input_insert_chip :: proc(c: ^Chat, sel: Code_Sel) {
 	k := chat_chips_before(c, c.cur)
+	c.dvis = .None
 	inject_at(&c.draft, k, sel)
 	inject_at(&c.input, c.cur, ..transmute([]u8)string(SEL_CHIP))
 	c.cur += len(SEL_CHIP)
@@ -1609,6 +1613,7 @@ chat_input_remove :: proc(c: ^Chat, from, to: int) {
 	if lo >= hi {
 		return
 	}
+	c.dvis = .None
 	k := chat_chips_before(c, lo)
 	n := strings.count(string(c.input[lo:hi]), SEL_CHIP)
 	for i in k ..< k + n {

@@ -17,7 +17,7 @@ import nav "../navcore"
 // Enter opens that one. The frame with the selection is saved as chat-view-select.png
 // under ZDIT_PREVIEW_DIR.
 
-@(private = "file")
+@(private = "file", thread_local)
 cv_copied: string
 
 @(test)
@@ -265,4 +265,82 @@ test_chat_view_shift_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.tpos, read)
 	shift_tab(st)
 	testing.expect_value(t, string(c.doc.text), before)
+}
+
+// The message's selection with real keys on a line that wraps in the input: Esc, then
+// 0 v $ selects the whole line over its wrapped rows, drawn on each of them; Cmd-C
+// copies it to the clipboard with no line break where the rows wrap; the message stays.
+@(test)
+test_chat_draft_visual_keys :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	context.allocator = runtime.heap_allocator() // the renderer lives for the process in the app
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zcdv-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	app.copy = proc(text: string) -> bool {
+		delete(cv_copied)
+		cv_copied = strings.clone(text)
+		return true
+	}
+	defer delete(cv_copied)
+	device := MTL.CreateSystemDefaultDevice()
+	if !testing.expect(t, device != nil && renderer_init(&st.r, device), "no Metal device") {
+		return
+	}
+	glyph_cache_init(&st.r.gc, device, DEFAULT_FONT_SIZE, 2)
+	defer delete(st.r.insts)
+	gc := &st.r.gc
+	lh := gc.line_h
+	st.px_w, st.px_h = 2400, 1400
+	c := &app.chat
+	c.shown, c.started, c.root, c.keys = true, true, app.root, true
+	c.socket = strings.clone(fmt.tprintf("%s/none.sock", dir))
+	c.cols = 30 // the narrowest pane: the message wraps
+	LINE :: "Ask why the cart total rounds twice before the tax is added"
+	nav.chat_input_insert(c, LINE + "\nsecond")
+	relayout :: proc(st: ^State) {st.layout = layout(&st.app, &st.r.gc, st.px_w, st.px_h)}
+	type :: proc(st: ^State, s: string) {
+		for ch in s {
+			buf := [1]u8{u8(ch)}
+			handle_key(st, key_event(string(buf[:]), string(buf[:]), 0, {}))
+			relayout(st)
+		}
+	}
+	relayout(st)
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // Normal mode
+	type(st, "gg0v$")
+	lo, hi, ok := nav.chat_dselection(c)
+	testing.expect(t, ok && string(c.input[lo:hi]) == LINE)
+	g := chat_geom(app, gc, st.layout)
+	rows := chat_input_rows(c, chat_input_cols(g))
+	wrapped := 0
+	for row in rows {
+		if row[1] <= len(LINE) {
+			wrapped += 1
+		}
+	}
+	testing.expectf(t, wrapped >= 2, "the line takes %d rows", wrapped)
+	build_frame(&st.r, app, st.layout)
+	for i in 0 ..< wrapped {
+		y := g.input_y + (i - c.input_scroll) * lh
+		n := 0
+		for inst in st.r.insts {
+			if inst.uv_size.x == 0 && inst.color == C_VISUAL && int(inst.pos.y) == y && int(inst.pos.x) >= g.x {
+				n += 1
+			}
+		}
+		testing.expectf(t, n > 0, "input row %d: no selection drawn", i)
+	}
+	handle_key(st, key_event("c", "c", 8, {.Command}))
+	testing.expect_value(t, cv_copied, LINE)
+	testing.expect(t, c.dvis == .None && string(c.input[:]) == LINE + "\nsecond")
 }

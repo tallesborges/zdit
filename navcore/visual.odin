@@ -33,42 +33,49 @@ visual_range :: proc(app: ^App) -> (lo, hi: int, ok: bool) {
 }
 
 // The bytes [lo, hi) a selection of `kind` from `anchor` to `cursor` covers in `d` (the
-// reader's and the chat transcript's). Characterwise: both ends are included, the end
-// through its whole UTF-8 sequence; on an empty line the line break is included.
-// Linewise: whole lines with their breaks.
+// reader's and the chat transcript's).
 visual_span :: proc(d: ^Document, kind: Visual_Kind, anchor, cursor: int) -> (lo, hi: int, ok: bool) {
-	if kind == .None || d == nil || d.binary || len(d.text) == 0 {
+	if d == nil || d.binary {
 		return 0, 0, false
 	}
-	a := clamp(anchor, 0, len(d.text))
-	c := clamp(cursor, 0, len(d.text))
+	return text_span(d.text, kind, anchor, cursor)
+}
+
+// The bytes [lo, hi) a selection of `kind` from `anchor` to `cursor` covers in `text` (a
+// document's, or the chat message's). Characterwise: both ends are included, the end
+// through its whole UTF-8 sequence; on an empty line (or past its last character) the
+// line break is included. Linewise: whole lines with their breaks.
+text_span :: proc(text: []u8, kind: Visual_Kind, anchor, cursor: int) -> (lo, hi: int, ok: bool) {
+	if kind == .None || len(text) == 0 {
+		return 0, 0, false
+	}
+	a := clamp(anchor, 0, len(text))
+	c := clamp(cursor, 0, len(text))
 	lo, hi = min(a, c), max(a, c)
+	// After the line break of the line that holds `p` (the text's end on the last line).
+	break_end :: proc(text: []u8, p: int) -> int {
+		q := p
+		for q < len(text) && text[q] != '\n' {
+			q += 1
+		}
+		return min(q + 1, len(text))
+	}
 	switch kind {
 	case .None:
 		return 0, 0, false
 	case .Char:
-		if hi >= len(d.text) {
-			hi = len(d.text)
-		} else if hi >= line_end(d, line_of(d, hi)) {
-			// On an empty line (or past its last character): through the line break.
-			hi = line_break_end(d, line_of(d, hi))
+		if hi >= len(text) {
+			hi = len(text)
+		} else if hi >= text_line_end(text, hi) {
+			hi = break_end(text, hi)
 		} else {
-			hi = next_cp(d.text, hi)
+			hi = next_cp(text, hi)
 		}
 	case .Line:
-		lo = line_start(d, line_of(d, lo))
-		hi = line_break_end(d, line_of(d, hi))
+		lo = text_line_start(text, lo)
+		hi = break_end(text, hi)
 	}
 	return lo, hi, lo < hi
-}
-
-// End of `line` including its line break ("\n" or "\r\n").
-@(private)
-line_break_end :: proc(d: ^Document, line: int) -> int {
-	if line + 1 < line_count(d) {
-		return line_start(d, line + 1)
-	}
-	return len(d.text)
 }
 
 // The selected text (a slice of the document; not a copy). Linewise text always ends

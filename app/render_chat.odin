@@ -251,8 +251,10 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status = "move to select · y copy · Esc cancel · ⇧Tab message"
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript:
 		status = "hjkl w b e move · v select · Enter open · yy copy · ⇧Tab message · Esc code"
+	case len(status) == 0 && c.keys && c.vim == .Normal && c.dvis != .None:
+		status = "move to select · y copy · d delete · c change · Cmd-C clipboard · Esc cancel"
 	case len(status) == 0 && c.keys && c.vim == .Normal:
-		status = "i/a type · hjkl w b e move · d c y x p edit · u undo · ⇧Tab read · Esc code"
+		status = "i/a type · hjkl w b e f move · v select · d c y x p edit · u undo · ⇧Tab read · Esc code"
 	case len(status) == 0 && c.keys && len(c.draft) > 0:
 		status = "Enter sends · on a chip: Ctrl-E its code, Ctrl-G open · Esc Normal mode"
 	case len(status) == 0 && c.keys:
@@ -262,7 +264,8 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if c.keys && c.tab == .Chat && c.pick == .None {
 		// The mode, first: NORMAL (in the transcript: VIEW, or VISUAL with a selection)
 		// or INSERT.
-		tag := "INSERT" if c.vim == .Insert else ("NORMAL" if c.focus != .Transcript else "VISUAL" if c.tvis == .Char else "V-LINE" if c.tvis == .Line else "VIEW")
+		vis := c.tvis if c.focus == .Transcript else c.dvis
+		tag := "INSERT" if c.vim == .Insert else "VISUAL" if vis == .Char else "V-LINE" if vis == .Line else "VIEW" if c.focus == .Transcript else "NORMAL"
 		tw := (utf8.rune_count(tag) + 2) * cw
 		push_rect(r, sx, g.status_y + lh / 10, tw, lh - lh / 5, C_ACCENT if c.vim == .Normal else C_SELECT)
 		push_str(r, tag, sx + cw, g.status_y, C_BG if c.vim == .Normal else C_FG)
@@ -292,6 +295,10 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_str(r, "Message ZDX (Cmd-L)", ix, g.input_y, C_DIM)
 	}
 	caret := max(2, cw / 6)
+	sel_lo, sel_hi, has_sel := 0, 0, false
+	if typing {
+		sel_lo, sel_hi, has_sel = nav.chat_dselection(c)
+	}
 	for i in first ..< min(first + g.input_rows, len(rows)) {
 		y := g.input_y + (i - first) * lh
 		row := rows[i]
@@ -301,10 +308,14 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			ch, n := utf8.decode_rune(c.input[p:row[1]])
 			at_cur := typing && p == c.cur
 			x := ix + col * cw
+			if has_sel && p >= sel_lo && p < sel_hi {
+				cells := nav.code_sel_chip_cells(c.draft[k]) if ch == nav.SEL_CHIP_RUNE && k < len(c.draft) else 1
+				push_rect(r, x, y, cells * cw, lh, C_VISUAL)
+			}
 			if ch == nav.SEL_CHIP_RUNE && k < len(c.draft) {
 				label := nav.code_sel_chip(c.draft[k])
 				cells := nav.code_sel_chip_cells(c.draft[k])
-				on := typing && nav.chat_chip_at_cursor(c) == k
+				on := typing && (nav.chat_chip_at_cursor(c) == k || (has_sel && p >= sel_lo && p < sel_hi))
 				hover := mouse.chat_chip == k + 1
 				push_rect(r, x + cw / 4, y + lh / 10, cells * cw - cw / 2, lh - lh / 5, C_SELECT if on else (C_TREE_HOVER if hover else C_SELECT_DIM))
 				push_clipped(r, label, x + cw, y, KIND_COLOR[.Link], max(chat_input_cols(g) - col - 1, 1))
@@ -325,6 +336,10 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				col += 1
 			}
 			p += max(n, 1)
+		}
+		// A selected line break: one cell after the row's text.
+		if has_sel && row[1] < len(c.input) && c.input[row[1]] == '\n' && row[1] >= sel_lo && row[1] < sel_hi {
+			push_rect(r, ix + col * cw, y, cw, lh, C_VISUAL)
 		}
 		if typing && i == cur_row && c.cur == row[1] && (c.cur == len(c.input) || c.input[c.cur] == '\n') {
 			if block {
@@ -973,6 +988,8 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 		case act == .None:
 		case act == .Copy && c.focus == .Transcript && c.vim == .Normal && c.tvis != .None:
 			nav.chat_tcopy(app) // the transcript's selection
+		case act == .Copy && c.focus == .Draft && c.vim == .Normal && c.dvis != .None:
+			nav.chat_dcopy(app) // the message's selection
 		case act == .Close:
 			nav.chat_hide(app) // Cmd-W: closes the pane, as a panel
 		case terminal_route(act) == .Navigator && act != .Chat_Toggle:

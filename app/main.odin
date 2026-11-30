@@ -603,8 +603,13 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        to its text; or drag the line over it, and double-click that line to reset.
        Modes: a small part of Vim, not all of it. The input starts in Insert mode
        (keys type; the status line says INSERT). Esc gives Normal mode (NORMAL): in
-       the message h j k l (and the arrows, Backspace), w b e, 0 ^ $, gg G (12G: line
-       12) move; x X delete a character, D C to the line's end, s S; d c y take a
+       the message h j k l (and the arrows, Backspace), w b e, 0 ^ $, f F t T ; ,,
+       gg G (12G: line 12) move (h l w b e 0 $ f t as in the code);
+       v and V select characters or lines (VISUAL, V-LINE; motions extend it, a chip
+       is one character): y copies it to the chat's register (p puts it back, chips
+       too), Cmd-C to the clipboard (each chip as its reference, e.g.
+       src/cart.py:19:1-27:1), d or x deletes it, c changes it, X D Y C S take whole
+       lines, Esc ends it; x X delete a character, D C to the line's end, s S; d c y take a
        motion (w b e 0 ^ $ h l j k) or double (dd cc yy), with a count before either
        (2dw, d2w, 3x); p P put what d, c, or y took, after or before (whole lines for
        dd/yy; chips too); u undoes (a stretch of Insert typing is one change) and

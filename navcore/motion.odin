@@ -156,29 +156,52 @@ word_backward :: proc(d: ^Document, pos: int) -> int {
 	return prev_word_start(d.text, pos)
 }
 
-// The reader's motions on a document, shared by the code and the chat transcript:
+// The reader's motions, shared by the code, the chat transcript (on its document), and
+// the chat message (on its bytes, with `chips`: a chip is one character and one word):
 // where the cursor goes from `pos` with a count `n`. h and l stay on the line; w, b,
 // and e cross lines and stop where no word follows.
 
+// The start of the line that holds byte `p`, by scanning (the chat message has no line
+// index).
+text_line_start :: proc(text: []u8, p: int) -> int {
+	q := clamp(p, 0, len(text))
+	for q > 0 && text[q - 1] != '\n' {
+		q -= 1
+	}
+	return q
+}
+
+// The end of the line that holds byte `p`, before its "\n" (and a "\r" before it).
+text_line_end :: proc(text: []u8, p: int) -> int {
+	q := clamp(p, 0, len(text))
+	for q < len(text) && text[q] != '\n' {
+		q += 1
+	}
+	if q > 0 && q > text_line_start(text, p) && text[q - 1] == '\r' {
+		q -= 1
+	}
+	return q
+}
+
 // h: `n` characters left, not past the line's start.
-chars_left :: proc(d: ^Document, pos, n: int) -> int {
-	ls := line_start(d, line_of(d, pos))
+text_chars_left :: proc(text: []u8, pos, n: int) -> int {
+	ls := text_line_start(text, pos)
 	p := pos
 	for _ in 0 ..< n {
 		if p <= ls {
 			break
 		}
-		p = prev_cp(d.text, p)
+		p = prev_cp(text, p)
 	}
 	return p
 }
 
 // l: `n` characters right, not past the line's last character.
-chars_right :: proc(d: ^Document, pos, n: int) -> int {
-	le := line_end(d, line_of(d, pos))
+text_chars_right :: proc(text: []u8, pos, n: int) -> int {
+	le := text_line_end(text, pos)
 	p := pos
 	for _ in 0 ..< n {
-		next := next_cp(d.text, p)
+		next := next_cp(text, p)
 		if next >= le {
 			break
 		}
@@ -187,7 +210,50 @@ chars_right :: proc(d: ^Document, pos, n: int) -> int {
 	return p
 }
 
-// w (b with `back`): `n` word starts on.
+// w (b with `back`): `n` word starts on; w stops on the last character when no word
+// follows.
+text_word_starts :: proc(text: []u8, pos, n: int, back := false, chips := false) -> int {
+	p := pos
+	for _ in 0 ..< n {
+		next: int
+		if back {
+			next = prev_word_start(text, p, chips)
+		} else if next = next_word_start(text, p, chips); next >= len(text) {
+			le := text_line_end(text, len(text))
+			next = max(prev_cp(text, le), text_line_start(text, le)) if le > 0 else 0
+		}
+		if next == p {
+			break
+		}
+		p = next
+	}
+	return p
+}
+
+// e: `n` word ends on; the cursor stays when no word ends after it.
+text_word_ends :: proc(text: []u8, pos, n: int, chips := false) -> int {
+	p := pos
+	for _ in 0 ..< n {
+		next := next_word_end(text, p, chips)
+		if next == p || word_class(text, next, chips) == .Blank {
+			break
+		}
+		p = next
+	}
+	return p
+}
+
+// The same motions on a document (the reader, the transcript); a binary file does not
+// move.
+chars_left :: proc(d: ^Document, pos, n: int) -> int {
+	return pos if d.binary else text_chars_left(d.text, pos, n)
+}
+
+chars_right :: proc(d: ^Document, pos, n: int) -> int {
+	return pos if d.binary else text_chars_right(d.text, pos, n)
+}
+
+// w (b with `back`). Its end of text is the reader's word_forward's.
 word_starts :: proc(d: ^Document, pos, n: int, back := false) -> int {
 	p := pos
 	for _ in 0 ..< n {
@@ -200,20 +266,8 @@ word_starts :: proc(d: ^Document, pos, n: int, back := false) -> int {
 	return p
 }
 
-// e: `n` word ends on; the cursor stays when no word ends after it.
 word_ends :: proc(d: ^Document, pos, n: int) -> int {
-	p := pos
-	if d.binary {
-		return p
-	}
-	for _ in 0 ..< n {
-		next := next_word_end(d.text, p)
-		if next == p || word_class(d.text, next) == .Blank {
-			break
-		}
-		p = next
-	}
-	return p
+	return pos if d.binary else text_word_ends(d.text, pos, n)
 }
 
 // f, F, t, T in the reader: the character `ch` on the cursor's line.
