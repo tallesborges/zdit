@@ -145,3 +145,85 @@ test_edit_keys_and_questions :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(asked), n)
 	testing.expect(t, st.quit)
 }
+
+// Ctrl-S as typed: in the code it saves as Cmd-S does (Normal mode, Insert mode, and with
+// a selection; a change on disk asks first). In other views it saves nothing, and it is
+// no shortcut, so the terminal's shell gets it.
+@(test)
+test_ctrl_s_saves :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zctrls-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	path := fmt.tprintf("%s/a.txt", dir)
+	read :: proc(path: string) -> string {
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		return string(data)
+	}
+	_ = os.write_entire_file(path, "one\ntwo\n")
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	asked = make([dynamic]string, context.temp_allocator)
+	st.ask = proc(title, info, yes: string) -> bool {
+		append(&asked, strings.clone(yes, context.temp_allocator))
+		return answer
+	}
+	start := time.tick_now()
+	for !app.files_done && time.duration_seconds(time.tick_since(start)) < 10 {
+		nav.app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expect(t, nav.open_path(app, "a.txt"))
+	app.mode = .Normal
+	key :: proc(st: ^State, ch: string) {handle_key(st, key_event(ch, ch, 0, {}))}
+	S :: 1 // the S key
+	ctrl_s :: proc(st: ^State) {handle_key(st, key_event("\x13", "s", S, {.Control}))}
+
+	// Not a shortcut: the terminal passes it to its shell.
+	buf: [48]u8
+	testing.expect_value(t, global_spec(false, true, false, false, S, "s", buf[:]), "")
+	testing.expect_value(t, nav.global_action("Ctrl-S"), nav.Key_Action.None)
+
+	// Normal mode.
+	key(st, "x")
+	ctrl_s(st)
+	testing.expect_value(t, read(path), "ne\ntwo\n")
+	testing.expect(t, !nav.doc_dirty(app, app.doc))
+	// Insert mode: saved, back in Normal mode, as Cmd-S.
+	key(st, "A")
+	key(st, "!")
+	ctrl_s(st)
+	testing.expect_value(t, read(path), "ne!\ntwo\n")
+	testing.expect(t, !app.edit.insert)
+	// With a selection: saved; the selection stays.
+	key(st, "x")
+	key(st, "v")
+	ctrl_s(st)
+	testing.expect_value(t, read(path), "ne\ntwo\n")
+	testing.expect(t, app.visual.kind == .Char)
+	key(st, "\x1b")
+	// A change on disk: it asks, as Cmd-S.
+	key(st, "x")
+	_ = os.write_entire_file(path, "theirs\n")
+	nav.reload_doc(app, app.doc)
+	answer = false
+	n := len(asked)
+	ctrl_s(st)
+	testing.expect_value(t, len(asked), n + 1)
+	testing.expect_value(t, asked[n], "Overwrite")
+	testing.expect_value(t, read(path), "theirs\n")
+	// Another view (the tree has the keyboard): nothing is saved.
+	app.tree_shown = true
+	app.mode = .Tree
+	ctrl_s(st)
+	testing.expect_value(t, len(asked), n + 1)
+	testing.expect_value(t, read(path), "theirs\n")
+	testing.expect(t, nav.doc_dirty(app, app.doc))
+}

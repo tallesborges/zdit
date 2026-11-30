@@ -302,25 +302,25 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
        copies it to the clipboard; Esc cancels.
+       A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
+       selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
+       back; past the end: the last line). A bare 0 is the line start. Esc cancels a
+       count; other keys ignore it. zz, zt, zb scroll the cursor line to the middle,
+       top, or bottom (keeping 3 lines of margin) without moving the cursor.
 Edit:  small edits of the open file, as in Vim. i a I A o O start Insert mode
        (before, after the cursor, line start, line end, new line below, above): keys
        type, Enter keeps the indentation, Backspace/Delete erase, Tab indents as the
        file does, Esc goes back. In Normal mode x deletes a character (a selection:
        the selection), dd a line (3dd: three), p / P put the clipboard after / before
        (lines: below / above), u undoes, Ctrl-R redoes; Cmd-V puts the clipboard at
-       the cursor. Nothing is written until Cmd-S: the whole file is written at once,
-       with its permissions and line breaks. A file with unsaved edits shows ● in its
-       tab and on its tree row (left of its Git letter), and "modified" in the status
-       bar; its edits stay while other files are
-       shown. When another program changes it meanwhile, the edits stay and Cmd-S
-       asks before overwriting; closing its tab, its project, the window, or Cmd-Q
-       asks before dropping edits. Read-only: binary and non-UTF-8 files, links, a
+       the cursor. Nothing is written until Cmd-S, or Ctrl-S in the code: the whole
+       file is written at once, with its permissions and line breaks. A file with
+       unsaved edits shows ● in its tab and on its tree row (left of its Git letter),
+       and "modified" in the status bar; its edits stay while other files are shown.
+       When another program changes it meanwhile, the edits stay and Cmd-S asks
+       before overwriting; closing its tab, its project, the window, or Cmd-Q asks
+       before dropping edits. Read-only: binary and non-UTF-8 files, links, a
        commit's diff, files deleted on disk, previews, and the chat transcript.
-       A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
-       selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
-       back; past the end: the last line). A bare 0 is the line start. Esc cancels a
-       count; other keys ignore it. zz, zt, zb scroll the cursor line to the middle,
-       top, or bottom (keeping 3 lines of margin) without moving the cursor.
 Folds: za opens or closes the fold at the cursor, zo opens it, zc closes it (on a closed
        fold's line: the fold around it), zM closes every fold of the file, zR opens them
        all. Folds are the file's declarations that span lines (functions, methods,
@@ -1290,6 +1290,12 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				nav.handle_event(app, nav.Key.Ctrl_I)
 			case "r":
 				nav.handle_event(app, nav.Key.Ctrl_R)
+			case "s":
+				// Ctrl-S: as Cmd-S, in the code only (Normal, Insert, a selection); other
+				// views keep it free. The terminal gets it before this (handle_key's top).
+				if app.mode == .Normal && app.doc != nil {
+					edit_save_key(st)
+				}
 			}
 		} else {
 			for r in ev->characters()->odinString() {

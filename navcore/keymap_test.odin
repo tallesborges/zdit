@@ -18,7 +18,7 @@ import "core:time"
 // ---------------------------------------------------------------- the table itself
 
 @(private = "file")
-SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete"}
+SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete", "Ctrl-S"}
 
 @(private = "file")
 is_single_key :: proc(k: string) -> bool {
@@ -1340,7 +1340,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 8, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

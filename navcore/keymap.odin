@@ -291,6 +291,7 @@ BINDINGS := [?]Binding {
 	{keys = {"p", "P"}, does = "put the clipboard after / before the cursor (lines: below / above)", ctx = {.Reader}, also = "paste put edit Vim", group = .Edit},
 	{keys = {"u", "Ctrl-R"}, does = "undo, redo an edit", ctx = {.Reader}, also = "undo redo edit", group = .Edit},
 	{keys = {"Cmd-S"}, does = "save the open file's edits (asks before overwriting a change on disk)", ctx = EVERYWHERE, act = .Save, also = "write save file edit", group = .Edit},
+	{keys = {"Ctrl-S"}, does = "in the code: save, as Cmd-S", ctx = READ + {.Insert}, also = "write save file edit Vim", group = .Edit},
 	{keys = {"Cmd-V"}, does = "in the code: put the clipboard at the cursor", ctx = READ + {.Insert}, act = .Paste, also = "paste clipboard edit", group = .Edit},
 	{label = "type", does = "Insert mode: the text goes in at the cursor", ctx = {.Insert}, text = .Letters_And_Space, also = "insert edit type", group = .Edit},
 	{keys = {"Enter"}, does = "Insert mode: a new line (with the indentation)", ctx = {.Insert}, also = "newline return edit", group = .Edit},
