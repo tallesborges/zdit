@@ -251,3 +251,60 @@ test_edit_read_only :: proc(t: ^testing.T) {
 	testing.expect(t, doc_dirty(app, app.doc)) // a regular file: editable
 	testing.expect_value(t, disk(&e, "real.txt"), "real\n")
 }
+
+// d with a v or V selection, through the reader's keys: it deletes the selection at once
+// (V: whole lines, the last line too), u brings it back. Without a selection dd and 3dd
+// are unchanged, and d o still opens the inline diff's request (it is not a delete).
+@(test)
+test_edit_visual_d :: proc(t: ^testing.T) {
+	e: Env
+	setup(t, &e, {"v.txt", "keep this\n// remove me\nvalue = 1\nlast line"})
+	defer teardown(&e)
+	app := &e.app
+	testing.expect(t, open_path(app, "v.txt"))
+	app.mode = .Normal
+	start := "keep this\n// remove me\nvalue = 1\nlast line"
+
+	// Characterwise: "this" on line 1 (w to it, v, e to its end).
+	keys(app, "wve")
+	keys(app, "d")
+	testing.expect_value(t, text(app), "keep \n// remove me\nvalue = 1\nlast line")
+	testing.expect(t, app.visual.kind == .None && !app.edit.insert)
+	testing.expect_value(t, app.view.cursor, len("keep")) // the line ended: on its last character, as in Vim
+	keys(app, "u")
+	testing.expect_value(t, text(app), start)
+
+	// Linewise: the comment line.
+	keys(app, "jVd")
+	testing.expect_value(t, text(app), "keep this\nvalue = 1\nlast line")
+	testing.expect_value(t, line_of(app.doc, app.view.cursor), 1)
+	keys(app, "u")
+	testing.expect_value(t, text(app), start)
+	// Two lines down to the last one (no line break at the end): no empty line left.
+	keys(app, "GkVjd")
+	testing.expect_value(t, text(app), "keep this\n// remove me")
+	keys(app, "u")
+	testing.expect_value(t, text(app), start)
+
+	// Without a selection: dd and 3dd as before; one undo each.
+	keys(app, "ggjdd")
+	testing.expect_value(t, text(app), "keep this\nvalue = 1\nlast line")
+	keys(app, "u")
+	keys(app, "gg3dd")
+	testing.expect_value(t, text(app), "last line")
+	keys(app, "u")
+	testing.expect_value(t, text(app), start)
+	// d o is still the inline diff's key: no text is deleted.
+	keys(app, "do")
+	testing.expect_value(t, text(app), start)
+	testing.expect(t, !doc_dirty(app, app.doc))
+	// Read-only files: d with a selection deletes nothing.
+	d := doc_from_bytes(strings.clone("x.rs @abc1234"), transmute([]u8)strings.clone("diff line\n"))
+	d.git_view = true
+	app.docs[d.path] = d
+	app.doc = d
+	app.view = {}
+	keys(app, "Vd")
+	testing.expect_value(t, string(app.doc.text), "diff line\n")
+	testing.expect_value(t, app.message, "a commit's diff is read-only")
+}

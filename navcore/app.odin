@@ -595,6 +595,10 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.count = count // 10zl; zz, zt, zb and the folds do not use it
 			return
 		case 'd':
+			if app.visual.kind != .None {
+				edit_delete_chars(app, 1) // d with a selection: deletes it, as x (edit.odin)
+				return
+			}
 			app.pending_d = true
 			app.count = count // 3dd; d o does not use it
 			return

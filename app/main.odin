@@ -310,10 +310,10 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
 Edit:  small edits of the open file, as in Vim. i a I A o O start Insert mode
        (before, after the cursor, line start, line end, new line below, above): keys
        type, Enter keeps the indentation, Backspace/Delete erase, Tab indents as the
-       file does, Esc goes back. In Normal mode x deletes a character (a selection:
-       the selection), dd a line (3dd: three), p / P put the clipboard after / before
-       (lines: below / above), u undoes, Ctrl-R redoes; Cmd-V puts the clipboard at
-       the cursor. Nothing is written until Cmd-S, or Ctrl-S in the code: the whole
+       file does, Esc goes back. In Normal mode x deletes a character, dd a line
+       (3dd: three); with a v / V selection, x or d deletes it (V: whole lines); p / P
+       put the clipboard after / before (lines: below / above), u undoes, Ctrl-R
+       redoes; Cmd-V puts the clipboard at the cursor. Nothing is written until Cmd-S, or Ctrl-S in the code: the whole
        file is written at once, with its permissions and line breaks. A file with
        unsaved edits shows ● in its tab and on its tree row (left of its Git letter),
        and "modified" in the status bar; its edits stay while other files are shown.
@@ -477,7 +477,8 @@ Review: [ or ] then a key (Esc cancels; pickers and / take [ ] as text).
        stays fresh as files and the index change, and other files reuse it. A file
        changed on disk shows no marks until the next read. Not for a commit's diff
        or outside Git.
-       d o (or Space h p, preview hunk) shows the Git change at the cursor in place,
+       d o (or Space h p, preview hunk; not with a selection, where d deletes it)
+       shows the Git change at the cursor in place,
        read-only: removed lines as rows between the lines, added working-tree lines
        tinted, with a header that says staged (HEAD → index) or unstaged (index →
        working tree). A staged change of a file with unstaged edits shows its index

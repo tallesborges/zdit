@@ -287,6 +287,7 @@ BINDINGS := [?]Binding {
 	// Editing (edit.odin).
 	{keys = {"i", "a", "I", "A", "o", "O"}, label = "i a I A o O", does = "edit: Insert mode before / after the cursor, at the line's start / end, on a new line below / above", ctx = {.Reader}, also = "insert edit type change Vim", group = .Edit},
 	{keys = {"x"}, does = "delete the character (3x: three; a selection: the selection)", ctx = READ, also = "delete remove cut edit", group = .Edit},
+	{keys = {"d"}, does = "with a selection: delete it (V: whole lines)", ctx = {.Visual}, also = "delete remove cut selection edit Vim", group = .Edit},
 	{keys = {"d d"}, does = "delete the line (3dd: three lines)", ctx = {.Reader}, act = .Delete_Line, also = "delete remove line comment edit Vim", group = .Edit},
 	{keys = {"p", "P"}, does = "put the clipboard after / before the cursor (lines: below / above)", ctx = {.Reader}, also = "paste put edit Vim", group = .Edit},
 	{keys = {"u", "Ctrl-R"}, does = "undo, redo an edit", ctx = {.Reader}, also = "undo redo edit", group = .Edit},
@@ -348,7 +349,7 @@ BINDINGS := [?]Binding {
 	// Review motions.
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff", group = .Git},
-	{keys = {"d o", "Space h p"}, does = "preview hunk: removed and added lines here (again: hide)", ctx = READ, act = .Inline_Diff, also = "inline diff show change expand Git Zed", group = .Git},
+	{keys = {"d o", "Space h p"}, does = "preview hunk: removed and added lines here (again: hide)", ctx = {.Reader}, act = .Inline_Diff, also = "inline diff show change expand Git Zed", group = .Git},
 	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git", group = .Git},
 	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git", group = .Git},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method", group = .Jump},

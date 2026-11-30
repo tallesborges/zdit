@@ -421,10 +421,18 @@ edit_check :: proc(app: ^App) {
 
 // ---------------------------------------------------------------- Normal mode
 
-// x: the character under the cursor (n of them, on its line); with a selection, the
-// selection.
+// x: the character under the cursor (n of them, on its line); with a selection (x, d),
+// the selection: a V selection as dd deletes its lines.
 @(private)
 edit_delete_chars :: proc(app: ^App, n: int) {
+	if lo, hi, ok := visual_range(app); ok && app.visual.kind == .Line {
+		d := app.doc
+		first, last := line_of(d, lo), line_of(d, max(hi - 1, lo))
+		visual_cancel(app)
+		app.view.cursor = line_start(d, first)
+		edit_delete_lines(app, last - first + 1)
+		return
+	}
 	if lo, hi, ok := visual_range(app); ok {
 		if edit_begin(app) == nil {
 			return
