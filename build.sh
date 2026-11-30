@@ -8,7 +8,9 @@
 #   app       make the macOS app /Applications/zdit.app (ZDIT_APP_DIR to change the
 #             folder) from the installed ~/.local/bin/zdit, so app launchers and
 #             Spotlight find zdit. Opened with no folder, it opens the newest recent
-#             project that still exists, else the home folder. No rebuild.
+#             project that still exists, else the home folder. No rebuild. Signed
+#             with a stable identity (see app_sign_identity), so macOS keeps the
+#             app's privacy grants (for example Documents access) across updates.
 #   observer  ScreenCaptureKit frame observer for tools/measure.py
 #   deps      fetch pinned Tree-sitter sources and build build/libzdit_ts.a, and build
 #             the pinned libghostty
@@ -96,6 +98,39 @@ LIST
 # temporary folder, which app launchers do not list (a zdit.app.new next to the target
 # showed up in a launcher), and moved into place only when it is complete. The old app
 # stays until then and comes back if the move fails.
+# The signing identity for the macOS app, printed as a thumbprint. macOS keeps privacy
+# grants for code whose designated requirement stays the same; an ad hoc signature
+# pins the build's own hash, so every update asks again.
+# ZDIT_CODESIGN_IDENTITY (a thumbprint or a name, or - for ad hoc) overrides the
+# choice. Otherwise: the valid Apple Development or Developer ID Application
+# identities (a revoked or expired one has an error after its quoted name, so only
+# lines that end in the quote count). By thumbprint, because a revoked certificate
+# can share the name of its replacement. Several names, or none, stop the install:
+# that choice is the user's, and falling back to ad hoc would reset the grants.
+app_sign_identity() {
+	if [ -n "${ZDIT_CODESIGN_IDENTITY:-}" ]; then
+		echo "$ZDIT_CODESIGN_IDENTITY"
+		return
+	fi
+	candidates=$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development|Developer ID Application/ && /"$/ {
+		name = $0
+		sub(/^[^"]*"/, "", name)
+		sub(/"$/, "", name)
+		print $2 " " name
+	}' | sort)
+	names=$(printf '%s' "$candidates" | cut -d' ' -f2- | sort -u | grep -c . || true)
+	if [ "$names" -eq 0 ]; then
+		echo "error: no valid code signing identity; set ZDIT_CODESIGN_IDENTITY (- for ad hoc, which resets privacy grants on each update)" >&2
+		return 1
+	fi
+	if [ "$names" -gt 1 ]; then
+		echo "error: several signing identities; choose one with ZDIT_CODESIGN_IDENTITY=<thumbprint>:" >&2
+		printf '%s\n' "$candidates" >&2
+		return 1
+	fi
+	printf '%s\n' "$candidates" | head -n 1 | awk '{print $1}'
+}
+
 app_bundle() {
 	bin=$HOME/.local/bin/zdit
 	share=$HOME/.local/share/zdit
@@ -151,6 +186,20 @@ SCRIPT
 </plist>
 PLIST
 	plutil -lint -s "$tmp/Contents/Info.plist"
+	# The start script runs zdit-bin with exec, so macOS identifies the running app by
+	# zdit-bin's own signature, not the bundle's: both carry the bundle ID.
+	identity=$(app_sign_identity) || exit 1
+	codesign --force --sign "$identity" --identifier dev.talles.zdit "$tmp/Contents/MacOS/zdit-bin"
+	codesign --force --sign "$identity" "$tmp"
+	codesign --verify --strict --deep "$tmp"
+	if [ "$identity" != - ]; then
+		for code in "$tmp/Contents/MacOS/zdit-bin" "$tmp"; do
+			codesign -d -r- "$code" 2>&1 | grep -q '^designated => identifier "dev.talles.zdit" and anchor apple generic' || {
+				echo "error: $code has no stable designated requirement" >&2
+				exit 1
+			}
+		done
+	fi
 	mkdir -p "$(dirname "$dest")" "$stage/old"
 	if [ -e "$dest" ]; then
 		mv "$dest" "$stage/old/zdit.app"
@@ -164,7 +213,7 @@ PLIST
 		exit 1
 	fi
 	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest"
-	echo "installed the macOS app $dest"
+	echo "installed the macOS app $dest (signed with $identity)"
 }
 
 build() {
