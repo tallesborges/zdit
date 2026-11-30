@@ -319,6 +319,10 @@ As_Fake :: struct {
 
 @(private = "file")
 THREAD_ID :: "99999999-9999-4999-8999-999999999999"
+@(private = "file")
+NEW_ID :: "77777777-7777-4777-8777-777777777777"
+@(private = "file")
+WRONG_ID :: "66666666-6666-4666-8666-666666666666"
 
 @(private = "file")
 as_fake_start :: proc(dir: string) -> ^As_Fake {
@@ -353,8 +357,20 @@ as_fake_start :: proc(dir: string) -> ^As_Fake {
 						engine_write_line(c, fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"Cart rounding talk"}}]}}}}`, THREAD_ID))
 					}
 				case "thread_view":
+					id := jstr(v, "thread_id")
+					sync.mutex_lock(&f.mutex)
+					append(&f.ops, fmt.aprintf("thread_view %s", id, allocator = runtime.heap_allocator()))
+					sync.mutex_unlock(&f.mutex)
+					if id == WRONG_ID {
+						engine_write_line(c, `{"reply":"view","body":{"id":"someone-else","title":"x","activity":[]}}`)
+						break
+					}
+					if id == NEW_ID {
+						engine_write_line(c, fmt.tprintf(`{{"reply":"view","body":{{"id":"%s","title":"A new talk","activity":[{{"type":"message","role":"user","text":"only in %s"}}]}}}}`, id, id))
+						break
+					}
 					b := strings.builder_make(context.temp_allocator)
-					strings.write_string(&b, `{"reply":"view","body":{"id":"x","title":"Cart rounding talk","run":null,"activity":[`)
+					fmt.sbprintf(&b, `{{"reply":"view","body":{{"id":"%s","title":"Cart rounding talk","run":null,"activity":[`, id)
 					for i in 0 ..< 400 {
 						fmt.sbprintf(&b, `{{"type":"message","role":"%s","text":"message %d %s"}},`, "user" if i % 2 == 0 else "assistant", i, strings.repeat("words ", 20, context.temp_allocator))
 					}
@@ -628,4 +644,93 @@ test_assist_model :: proc(t: ^testing.T) {
 	handle_event(app, Key.Escape)
 	as_keys(app, "ok")
 	testing.expect_value(t, string(ia.prompt[:]), "ok")
+}
+
+// An @thread reference reads exactly the picked thread: a thread created after the list
+// was read shows on the next @ and its messages are its own; the list answered again
+// in between (another order, the picked thread renamed) does not change what is read;
+// an answer for another thread, or an id that is not one, is an error on the reference,
+// nothing is sent, and the prompt stays.
+@(test)
+test_assist_thread_ref_identity :: proc(t: ^testing.T) {
+	e: As_Env
+	as_setup(t, &e)
+	defer as_teardown(&e)
+	app := &e.app
+	fake := as_fake_start(e.mock)
+	defer as_fake_stop(fake)
+	c := &app.chat
+	c.socket = strings.clone(fake.path)
+	testing.expect(t, open_path(app, "a.py"))
+	app.mode = .Normal
+	ia := &app.assist
+	reply :: proc(app: ^App, body: string) {
+		c := &app.chat
+		sync.mutex_lock(&c.mutex)
+		append(&c.inbox, Chat_Msg{kind = .Threads, gen = c.gen, line = strings.clone(fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[%s]}}}}`, body), runtime.heap_allocator()), err = strings.clone("", runtime.heap_allocator())})
+		sync.mutex_unlock(&c.mutex)
+		chat_poll(app)
+	}
+	wait_refs :: proc(app: ^App) {
+		start := time.tick_now()
+		for time.duration_seconds(time.tick_since(start)) < 10 {
+			app_tick(app)
+			pending := false
+			for r in app.assist.refs {
+				pending |= r.pending
+			}
+			if !pending && !app.chat.threads_loading {
+				return
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+	}
+	// The project's list as read before the new thread existed.
+	reply(app, fmt.tprintf(`{{"id":"%s","title":"Cart rounding talk"}}`, THREAD_ID))
+	handle_event(app, Key.Assist)
+	as_keys(app, "x ")
+	as_keys(app, "@")
+	wait_refs(app) // the refresh the @ asked for (the fake's own list) comes and goes
+	testing.expect(t, ia.picker.open && ia.picker.rows[0].key == THREAD_ID)
+	handle_event(app, Key.Escape)
+	// The new thread now exists: the next @ lists it (once the list is read again).
+	reply(app, fmt.tprintf(`{{"id":"%s","title":"A new talk"}},{{"id":"%s","title":"Cart rounding talk"}}`, NEW_ID, THREAD_ID))
+	as_keys(app, " @")
+	testing.expect(t, ia.picker.open && ia.picker.rows[0].key == NEW_ID && ia.picker.rows[0].title == "A new talk")
+	// In between, the engine's list is answered again (other order, renamed): the
+	// selection stays on the new thread.
+	reply(app, fmt.tprintf(`{{"id":"%s","title":"Cart rounding talk"}},{{"id":"%s","title":"A renamed talk"}}`, THREAD_ID, NEW_ID))
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, len(ia.refs), 1)
+	wait_refs(app)
+	if len(ia.refs) == 1 {
+		r := ia.refs[0]
+		testing.expect(t, r.key == NEW_ID && r.title == "A new talk" && len(r.error) == 0, assist_ref_label(r))
+		testing.expect(t, strings.contains(r.text, fmt.tprintf("only in %s", NEW_ID)) && !strings.contains(r.text, "message 0"), r.text)
+	}
+	sync.mutex_lock(&fake.mutex)
+	views := 0
+	for o in fake.ops {
+		if strings.has_prefix(o, "thread_view ") {
+			views += 1
+			testing.expect_value(t, o, fmt.tprintf("thread_view %s", NEW_ID))
+		}
+	}
+	sync.mutex_unlock(&fake.mutex)
+	testing.expect_value(t, views, 1)
+
+	// An answer for another thread: an error on the reference; Enter sends nothing.
+	reply(app, fmt.tprintf(`{{"id":"%s","title":"Wrong one"}}`, WRONG_ID))
+	as_keys(app, " @")
+	testing.expect(t, ia.picker.open && ia.picker.rows[0].key == WRONG_ID)
+	handle_event(app, Key.Enter)
+	wait_refs(app)
+	testing.expect(t, len(ia.refs) == 2 && strings.contains(ia.refs[1].error, "another thread"), assist_ref_label(ia.refs[1]))
+	prompt := strings.clone(string(ia.prompt[:]), context.temp_allocator)
+	handle_event(app, Key.Enter)
+	testing.expect(t, ia.phase == .Prompt && strings.contains(ia.message, "could not be read"), ia.message)
+	testing.expect_value(t, string(ia.prompt[:]), prompt)
+	testing.expect(t, !os.exists(fmt.tprintf("%s/argv", e.mock)), "zdx ran")
+	// An id that is not one is not even asked for.
+	testing.expect(t, !thread_id_ok("") && !thread_id_ok("..") && !thread_id_ok("a/b") && !thread_id_ok("a\x00b") && thread_id_ok(NEW_ID))
 }

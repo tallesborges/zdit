@@ -411,6 +411,9 @@ assist_pick :: proc(app: ^App) {
 	ref := Assist_Ref{kind = row.kind, key = strings.clone(row.key), title = strings.clone(row.title)}
 	if row.kind == .File {
 		assist_read_file(app, &ref)
+	} else if !thread_id_ok(row.key) {
+		ref.error = strings.clone("its id is not a thread id: not read")
+		ref.state = strings.clone("not read")
 	} else {
 		ref.pending = true
 		ref.state = strings.clone("reading its messages…")
@@ -782,6 +785,21 @@ assist_run_worker :: proc(j: ^Assist_Job) {
 	}
 }
 
+// Whether `id` can be a thread id (letters, digits, '-', '_', '.'; not "." or ".."), as
+// the engine takes it. Anything else is not sent.
+thread_id_ok :: proc(id: string) -> bool {
+	if len(id) == 0 || id == "." || id == ".." {
+		return false
+	}
+	for c in transmute([]u8)id {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // A thread's messages for an @thread reference: thread_view from the engine, as
 // "User:" and "Assistant:" paragraphs, the newest kept when they are too long.
 @(private = "file")
@@ -823,6 +841,11 @@ assist_fetch_worker :: proc(j: ^Assist_Job) {
 	if !jok || jstr(v, "reply") != "view" {
 		msg := jstr(v, "message") if jok else ""
 		j.err = strings.clone(msg if len(msg) > 0 else "the thread could not be read")
+		return
+	}
+	// The engine keeps the requested id in the body: anything else is another thread.
+	if got := jstr(jget(v, "body"), "id"); got != j.key {
+		j.err = fmt.aprintf("the engine answered for another thread (%q)", got)
 		return
 	}
 	b := strings.builder_make(context.temp_allocator)
