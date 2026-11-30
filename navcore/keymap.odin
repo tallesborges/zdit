@@ -285,7 +285,7 @@ BINDINGS := [?]Binding {
 	{keys = {"b"}, does = "previous word", ctx = READ, group = .Move},
 	{keys = {"e"}, does = "end of the word", ctx = READ, also = "word end Vim", group = .Move},
 	// Editing (edit.odin).
-	{keys = {"i", "a", "I", "A", "o", "O"}, label = "i a I A o O", does = "edit: Insert mode before / after the cursor, at the line's start / end, on a new line below / above", ctx = {.Reader}, also = "insert edit type change Vim", group = .Edit},
+	{keys = {"i", "a", "I", "A", "o", "O"}, label = "i a I A o O", does = "Insert mode (before / after the cursor, at the line's start / end, on a new line below / above)", ctx = {.Reader}, also = "insert edit type change Vim", group = .Edit},
 	{keys = {"x"}, does = "delete the character (3x: three; a selection: the selection)", ctx = READ, also = "delete remove cut edit", group = .Edit},
 	{keys = {"d"}, does = "with a selection: delete it (V: whole lines)", ctx = {.Visual}, also = "delete remove cut selection edit Vim", group = .Edit},
 	{keys = {"d d"}, does = "delete the line (3dd: three lines)", ctx = {.Reader}, act = .Delete_Line, also = "delete remove line comment edit Vim", group = .Edit},
@@ -302,7 +302,7 @@ BINDINGS := [?]Binding {
 	{keys = {"PgUp", "PgDn"}, does = "Insert mode: a page up / down", ctx = {.Insert}, also = "page edit", group = .Edit},
 	{keys = {"Esc"}, does = "Insert mode: back to Normal mode", ctx = {.Insert}, also = "normal mode edit Vim", group = .Edit},
 	{keys = {"f", "F"}, label = "f F + character", does = "to the next / previous character on the line (3fx: the third)", ctx = READ, also = "find char jump line Vim", group = .Move},
-	{keys = {"t", "T"}, label = "t T + character", does = "to just before the next / just after the previous character", ctx = READ, also = "till char jump line Vim", group = .Move},
+	{keys = {"t", "T"}, label = "t T + character", does = "to just before / after the character (t: forward, T: backward)", ctx = READ, also = "till char jump line Vim", group = .Move},
 	{keys = {";", ","}, does = "repeat the last f F t T, the same way / the other way", ctx = READ, also = "find char again Vim", group = .Move},
 	{keys = {"0"}, does = "start of the line", ctx = READ, group = .Move},
 	{keys = {"$"}, does = "end of the line", ctx = READ, group = .Move},
@@ -514,7 +514,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Esc"}, does = "close the list; this window is as it was", ctx = {.Projects}, group = .Lists},
 	// Space, where it is a prefix.
 	{keys = {"Space ?"}, does = "search all keys", ctx = SPACE_CONTEXTS, act = .Keys_Open, also = "help keybindings shortcuts", group = .Help},
-	{keys = {"Space"}, label = "Space (pause)", does = "show every key of this view", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
+	{keys = {"Space"}, label = "Space (pause)", does = "show this view's keys", ctx = SPACE_CONTEXTS, also = "help which-key", group = .Help},
 	// Everywhere.
 	{keys = {"Cmd-P"}, does = "run a command by name (again: close)", ctx = EVERYWHERE, act = .Palette_Toggle, also = "command palette actions Zed", group = .Help},
 	{keys = {"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed go to symbol IntelliJ", group = .Symbols},
@@ -1045,6 +1045,119 @@ key_hint_rows :: proc(app: ^App, out: ^[dynamic]int) {
 		}
 	}
 	key_sheet_sort(out[:])
+}
+
+// One line of the hint: the keys (as shown after the prefix), what they do in short,
+// and the group. Keys that do the same thing are one line.
+Key_Overview_Item :: struct {
+	keys, does: string,
+	group:      Key_Group,
+	binding:    int, // the first of its bindings (BINDINGS index)
+}
+
+// The hint's lines after a pause on a prefix: after Space, the keys of the view itself
+// (not the Cmd shortcuts, which work everywhere, the chat's and the terminal's own keys,
+// typing, or the pause itself), one line per thing they do (aliases together, "next" and
+// "previous" pairs in one line), in key_sheet_sort order with the basic moves last;
+// after another prefix, its chords. Space ? and Cmd-/ list everything, whole.
+key_overview :: proc(app: ^App, out: ^[dynamic]Key_Overview_Item) {
+	clear(out)
+	p := key_pending(app)
+	rows := make([dynamic]int, context.temp_allocator)
+	key_hint_rows(app, &rows)
+	for i in rows {
+		b := &BINDINGS[i]
+		keys: string
+		if p == .Space {
+			if b.chat || b.terminal || len(b.keys) == 0 || has_only_global_keys(b) {
+				continue
+			}
+			keys = binding_keys(b)
+		} else {
+			keys = binding_after(b, p)
+		}
+		if p == .Space && b.act == .None && len(b.keys) == 1 && b.keys[0] == "Space" {
+			continue // the pause that shows this
+		}
+		does := overview_does(b.does)
+		if n := len(out); n > 0 && out[n - 1].group == b.group && out[n - 1].does == does {
+			out[n - 1].keys = strings.concatenate({out[n - 1].keys, ", ", keys}, context.temp_allocator)
+			continue
+		}
+		// A pair in one line: "next change" and "previous change" as "next / previous
+		// change"; "page down" and "page up" as "page down / up".
+		if pair := overview_pair_of(out[:], b.group, does); pair >= 0 {
+			o := &out[pair]
+			o.keys = strings.concatenate({o.keys, ", ", keys}, context.temp_allocator)
+			o.does = overview_pair_text(o.does, does)
+			continue
+		}
+		append(out, Key_Overview_Item{keys, does, b.group, i})
+	}
+	if p == .Space {
+		// The basic moves (h j k l, w b, ...) last: a window too small for every line
+		// drops them first, and the keys that are less known stay.
+		slice.stable_sort_by(out[:], proc(a, b: Key_Overview_Item) -> bool {
+			return a.group != .Move && b.group == .Move
+		})
+	}
+}
+
+// The line of `out` in `group` that `does` pairs with: "next X" with "previous X",
+// "X down" with "X up". -1 when none.
+@(private = "file")
+overview_pair_of :: proc(out: []Key_Overview_Item, group: Key_Group, does: string) -> int {
+	for o, i in out {
+		if o.group != group {
+			continue
+		}
+		if strings.has_prefix(does, "previous ") && o.does == strings.concatenate({"next ", does[len("previous "):]}, context.temp_allocator) {
+			return i
+		}
+		if strings.has_suffix(does, " up") && len(does) > 3 && o.does == strings.concatenate({does[:len(does) - 3], " down"}, context.temp_allocator) {
+			return i
+		}
+	}
+	return -1
+}
+
+@(private = "file")
+overview_pair_text :: proc(first, second: string) -> string {
+	if strings.has_prefix(second, "previous ") {
+		return strings.concatenate({"next / previous ", second[len("previous "):]}, context.temp_allocator)
+	}
+	return strings.concatenate({first, " / up"}, context.temp_allocator)
+}
+
+@(private = "file")
+has_only_global_keys :: proc(b: ^Binding) -> bool {
+	for k in b.keys {
+		if !is_global_spec(k) {
+			return false
+		}
+	}
+	return true
+}
+
+// What a key does, in short for the hint: without the details in parentheses and after
+// a semicolon (Cmd-/ shows them), and at most OVERVIEW_DOES_MAX cells, cut at a comma.
+OVERVIEW_DOES_MAX :: 44
+
+overview_does :: proc(does: string) -> string {
+	s := does
+	if i := strings.index(s, " ("); i > 0 {
+		s = s[:i]
+	}
+	if i := strings.index(s, "; "); i > 0 {
+		s = s[:i]
+	}
+	if utf8.rune_count(s) > OVERVIEW_DOES_MAX {
+		cut := s[:min(len(s), OVERVIEW_DOES_MAX + 1)]
+		if i := strings.last_index(cut, ", "); i > 0 {
+			s = s[:i]
+		}
+	}
+	return s
 }
 
 // The keys of `b` that follow prefix `p` ("d" of "g d"), joined by ", "; "" when none.

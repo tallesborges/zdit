@@ -8,6 +8,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 
 // The key table (keymap.odin) against the code that handles keys. Chords and global
 // shortcuts run through the table, so the table is right by construction for them;
@@ -1466,4 +1467,68 @@ test_keys_screen_groups :: proc(t: ^testing.T) {
 	testing.expect_value(t, ks.sel, move_end - 1)
 	testing.expect(t, ks.scroll <= ks.sel)
 	keys_close(&app)
+}
+
+// The Space overview's lines (key_overview) come from the table: in the reader, the
+// reader's own keys (no Cmd shortcut, no chat or terminal key, no typing, not the pause
+// itself), one line per thing they do: aliases together, "next" and "previous" in one
+// line. Every key of the reader that is left out is a Cmd shortcut or the chat's or the
+// terminal's own (Cmd-/ lists them).
+// The basic moves come last. After g the lines are its chords, as before.
+@(test)
+test_key_overview :: proc(t: ^testing.T) {
+	app: App
+	app_init_viewer(&app, "/tmp")
+	defer app_destroy(&app)
+	d := doc_from_bytes(strings.clone("a.rs"), transmute([]u8)strings.clone("fn a() {}\n"))
+	app.docs[d.path] = d
+	app.doc = d
+	app.mode = .Normal
+	handle_event(&app, ' ')
+	items := make([dynamic]Key_Overview_Item, context.temp_allocator)
+	key_overview(&app, &items)
+	lines := make(map[string]string, 64, context.temp_allocator)
+	shown := make(map[string]bool, 64, context.temp_allocator)
+	moves_started := false
+	for it in items {
+		lines[it.keys] = it.does
+		for k in strings.split(it.keys, ", ", context.temp_allocator) {
+			shown[k] = true
+		}
+		testing.expectf(t, !strings.has_prefix(it.keys, "Cmd-"), "%s: a Cmd shortcut in the overview", it.keys)
+		testing.expectf(t, !strings.contains(it.does, "chat"), "%s: a chat key in the reader's overview", it.keys)
+		testing.expectf(t, !strings.contains(it.does, " ("), "%s: %q is not short", it.keys, it.does)
+		testing.expectf(t, utf8.rune_count(it.does) <= OVERVIEW_DOES_MAX + 10, "%s: %q is long", it.keys, it.does)
+		if it.group == .Move {
+			moves_started = true
+		}
+		testing.expectf(t, !moves_started || it.group == .Move, "%s: after the basic moves", it.keys)
+	}
+	testing.expect_value(t, lines["] c, [ c"], "next / previous change")
+	testing.expect_value(t, lines["n, N"], "next / previous match")
+	testing.expect_value(t, lines["Ctrl-D, Ctrl-U"], "half a page down / up")
+	testing.expect_value(t, lines["g s, g O, Space s"], "symbols in this file")
+	testing.expect_value(t, lines["i a I A o O"], "Insert mode")
+	testing.expect_value(t, lines["Space ?"], "search all keys")
+	testing.expect(t, "Space (pause)" not_in lines)
+	// Every key of the reader's sheet is in it, but the Cmd shortcuts and the pause.
+	for i in sheet_of(.Reader) {
+		b := &BINDINGS[i]
+		for k in b.keys {
+			if is_global_spec(k) || k == "Space" || len(b.label) > 0 || b.chat || b.terminal {
+				continue
+			}
+			testing.expectf(t, shown[k], "%s (%s): not in the overview", k, b.does)
+		}
+	}
+	handle_event(&app, Key.Escape)
+	// After g: its chords.
+	handle_event(&app, 'g')
+	key_overview(&app, &items)
+	got := make([dynamic]string, context.temp_allocator)
+	for it in items {
+		append(&got, it.keys)
+	}
+	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "g / d r R D s, O S")
+	handle_event(&app, Key.Escape)
 }

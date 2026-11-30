@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:strings"
 import "core:unicode/utf8"
 
 import nav "../navcore"
@@ -11,10 +12,6 @@ import nav "../navcore"
 // in the text color; group headings (Move, Search, ...) in C_GROUP.
 
 C_GROUP :: Color{97, 175, 239, 255}
-
-// Cells kept for what a key does in the hint; longer text ends with "…".
-@(private = "file")
-HINT_DOES_CELLS :: 34
 
 // A cell of the hint's columns: a group heading or a key.
 Sheet_Cell :: struct {
@@ -63,12 +60,9 @@ sheet_place :: proc(sizes: []int, groups: []nav.Key_Group, cols, per_col: int, c
 	return true
 }
 
-Sheet_Item :: struct {
-	keys, does: string,
-}
-
-// How the hint's keys are laid out: the cells, and per column where it starts and how
-// many cells its keys and what they do get (in cells of the box's inner width).
+// How the hint's lines are laid out: the cells, and per column where it starts and how
+// many cells its keys and texts get (each column as wide as its own lines, so they are
+// read whole).
 Sheet_Plan :: struct {
 	cells:   [dynamic]Sheet_Cell,
 	cols:    int,
@@ -76,153 +70,103 @@ Sheet_Plan :: struct {
 	col_x:   []int,
 	key_w:   []int,
 	does_w:  []int,
-	hidden:  int, // keys that did not fit (the last cell then says how many)
-	cut:     int, // keys or texts shortened with "…"
-	splits:  int, // groups that go on in another column
+	width:   int, // cells of all columns
+	hidden:  int, // lines that did not fit: the note says where they are
 }
 
-// Least cells for what a key does; below that a column is not worth having.
-SHEET_MIN_DOES :: 14
+// Widest keys a column gets; longer ones end with "…" (the hint's texts are short
+// already: navcore.overview_does).
+SHEET_KEY_MAX :: 20
+// Cells between columns.
+SHEET_GAP :: 4
 
-// Chooses the hint's layout for a box `inner` cells wide and `max_rows` rows high:
-// every column count, and a limit on how wide the keys may be (22, 16, or 12 cells),
-// placed with sheet_place, each column as wide as its own keys need. The plan that
-// hides the fewest keys wins, then the one that shortens the fewest (a shortened key
-// counts three times), then the one that splits the fewest groups over two columns,
-// then the lowest box.
-sheet_plan :: proc(items: []Sheet_Item, sizes: []int, groups: []nav.Key_Group, inner, max_rows: int) -> (best: Sheet_Plan) {
-	best.hidden = max(int)
+// Chooses the hint's layout for a box `inner` cells wide and `max_rows` rows high, from
+// one to twelve columns, each as wide as its own keys and texts: the plan that shows
+// every line in the fewest rows; when none does, the one that shows the most (in group
+// order, the last row kept for the note). A window narrower than one column cuts the
+// texts to fit.
+sheet_plan :: proc(items: []nav.Key_Overview_Item, sizes: []int, groups: []nav.Key_Group, inner, max_rows: int) -> (best: Sheet_Plan) {
+	rows := max(max_rows, 2)
 	lines := len(items) + len(groups)
 	cells := make([dynamic]Sheet_Cell, context.temp_allocator)
-	for cols in 1 ..= max(min(lines, 12), 1) {
-		for cap in ([]int{22, 16, 12}) {
-			per_col := -1
-			for pc := max((lines + cols - 1) / cols, 2); pc <= max_rows; pc += 1 {
-				if sheet_place(sizes, groups, cols, pc, &cells) {
-					per_col = pc
+	best.hidden = max(int)
+	best.per_col = max(int)
+	for cols in 1 ..= 12 {
+		per_col := -1
+		for pc := max((lines + cols - 1) / cols, 2); pc <= rows; pc += 1 {
+			if sheet_place(sizes, groups, cols, pc, &cells) {
+				per_col = pc
+				break
+			}
+		}
+		hidden := 0
+		if per_col < 0 {
+			per_col = rows
+			sheet_place(sizes, groups, cols, rows, &cells)
+			for len(cells) > 0 {
+				last := cells[len(cells) - 1]
+				if !(last.col == cols - 1 && last.row == rows - 1) && !last.heading {
 					break
 				}
+				pop(&cells)
 			}
-			hidden := 0
-			if per_col < 0 {
-				// Not all fit: as many as do, the last cell kept for the note.
-				per_col = max(max_rows, 2)
-				sheet_place(sizes, groups, cols, per_col, &cells)
-				for len(cells) > 0 {
-					last := cells[len(cells) - 1]
-					if !(last.col == cols - 1 && last.row == per_col - 1) && !last.heading {
-						break
-					}
-					pop(&cells)
-				}
-				shown := 0
-				for c in cells {
-					if !c.heading {
-						shown = c.item + 1
-					}
-				}
-				hidden = len(items) - shown
-			}
-			// Each column: its widest keys (up to `cap`), its widest text (up to
-			// HINT_DOES_CELLS), and headings.
-			key_w := make([]int, cols, context.temp_allocator)
-			need := make([]int, cols, context.temp_allocator)
-			head := make([]int, cols, context.temp_allocator)
+			shown := 0
 			for c in cells {
-				if c.heading {
-					head[c.col] = max(head[c.col], utf8.rune_count(nav.KEY_GROUP_NAMES[c.group]) + (8 if c.cont else 0))
-					continue
+				if !c.heading {
+					shown = c.item + 1
 				}
-				it := items[c.item]
-				key_w[c.col] = max(key_w[c.col], min(utf8.rune_count(it.keys), cap))
-				need[c.col] = max(need[c.col], min(utf8.rune_count(it.does), HINT_DOES_CELLS))
 			}
-			// The widest text every column may have: as much as fits.
-			width :: proc(key_w, need, head: []int, x: int) -> int {
-				total := 3 * (len(key_w) - 1)
-				for kw, c in key_w {
-					total += max(kw + 2 + min(need[c], x), head[c])
-				}
-				return total
-			}
-			x := HINT_DOES_CELLS
-			for x > SHEET_MIN_DOES && width(key_w, need, head, x) > inner {
-				x -= 1
-			}
-			if width(key_w, need, head, x) > inner {
+			hidden = len(items) - shown
+		}
+		used := 0
+		for c in cells {
+			used = max(used, c.col + 1)
+		}
+		key_w := make([]int, max(used, 1), context.temp_allocator)
+		does_w := make([]int, max(used, 1), context.temp_allocator)
+		for c in cells {
+			if c.heading {
+				does_w[c.col] = max(does_w[c.col], utf8.rune_count(nav.KEY_GROUP_NAMES[c.group]) + (8 if c.cont else 0) - key_w[c.col] - 2)
 				continue
 			}
-			cut, splits := 0, 0
-			for c in cells {
-				if c.heading {
-					splits += 1 if c.cont else 0
-					continue
-				}
-				it := items[c.item]
-				if utf8.rune_count(it.keys) > key_w[c.col] {
-					cut += 3
-				}
-				if utf8.rune_count(it.does) > min(need[c.col], x) {
-					cut += 1
-				}
-			}
-			Score :: [4]int // compared in order: lower is better
-			now, was := Score{hidden, cut, splits, per_col}, Score{best.hidden, best.cut, best.splits, best.per_col}
-			better := false
-			for k in 0 ..< len(now) {
-				if now[k] != was[k] {
-					better = now[k] < was[k]
-					break
-				}
-			}
-			if !better {
+			it := items[c.item]
+			key_w[c.col] = max(key_w[c.col], min(utf8.rune_count(it.keys), SHEET_KEY_MAX))
+			does_w[c.col] = max(does_w[c.col], utf8.rune_count(it.does))
+		}
+		width := 0
+		for k in 0 ..< len(key_w) {
+			width += key_w[k] + 2 + max(does_w[k], 0) + (SHEET_GAP if k > 0 else 0)
+		}
+		if width > inner {
+			if cols > 1 {
 				continue
 			}
-			best.hidden, best.cut, best.splits, best.cols, best.per_col = hidden, cut, splits, cols, per_col
-			best.cells = make([dynamic]Sheet_Cell, len(cells), context.temp_allocator)
-			copy(best.cells[:], cells[:])
-			best.col_x = make([]int, cols, context.temp_allocator)
-			best.key_w = make([]int, cols, context.temp_allocator)
-			best.does_w = make([]int, cols, context.temp_allocator)
-			at := 0
-			for c in 0 ..< cols {
-				best.col_x[c] = at
-				best.key_w[c] = key_w[c]
-				best.does_w[c] = min(need[c], x)
-				at += max(key_w[c] + 2 + best.does_w[c], head[c]) + 3
-			}
+			does_w[0] = max(inner - key_w[0] - 2, 8) // a narrow window: texts end with "…"
+			width = inner
 		}
-	}
-	if best.cols == 0 {
-		// Nothing fits at all (a tiny window): one column, keys only.
-		best.cols, best.per_col, best.hidden = 1, max(max_rows, 2), 0
-		best.col_x = make([]int, 1, context.temp_allocator)
-		best.key_w = make([]int, 1, context.temp_allocator)
-		best.does_w = make([]int, 1, context.temp_allocator)
-		best.key_w[0] = max(min(22, inner / 2), 4)
-		best.does_w[0] = max(inner - best.key_w[0] - 2, 1)
-		best.cells = make([dynamic]Sheet_Cell, context.temp_allocator)
-		sheet_place(sizes, groups, 1, best.per_col, &best.cells)
-		for len(best.cells) > 0 && (best.cells[len(best.cells) - 1].row == best.per_col - 1 || best.cells[len(best.cells) - 1].heading) {
-			pop(&best.cells)
+		// Fewest hidden, then the lowest box, then the fewest columns.
+		if hidden > best.hidden || (hidden == best.hidden && per_col >= best.per_col) {
+			continue
 		}
-		shown := 0
-		for c in best.cells {
-			if !c.heading {
-				shown = c.item + 1
-			}
+		best.hidden, best.per_col, best.cols, best.width = hidden, per_col, max(used, 1), width
+		best.cells = make([dynamic]Sheet_Cell, len(cells), context.temp_allocator)
+		copy(best.cells[:], cells[:])
+		best.key_w, best.does_w = key_w, does_w
+		best.col_x = make([]int, len(key_w), context.temp_allocator)
+		at := 0
+		for k in 0 ..< len(key_w) {
+			best.col_x[k] = at
+			at += key_w[k] + 2 + max(does_w[k], 0) + SHEET_GAP
 		}
-		best.hidden = len(items) - shown
 	}
 	return
 }
 
 // The hint after a pause on g, z, d, [, ], or Space: a box over the bottom of the
-// window, its keys in columns under their group headings. After Space it lists every
-// key of the view (Space e is shown as "Space e", g d as "g d"); after another prefix
-// only the keys that follow it. The box grows up to the height of the code and adds
-// columns, shortening what the keys do, to show every key; only a window too small for
-// that ends with "… N more: Cmd-/".
+// window, its lines in columns under their group headings, each key with what it does
+// in short (navcore.key_overview: after Space, the view's own keys, one line per thing
+// they do). Every line is read whole; when the window cannot hold them all, the note
+// on the last row says how many more and where, and Space ? (or Cmd-/) lists every key.
 build_key_hint :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if !nav.key_hint_visible(app) {
 		return
@@ -231,50 +175,45 @@ build_key_hint :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	cw, lh := gc.cell_w, gc.line_h
 	p := nav.key_pending(app)
-	rows := make([dynamic]int, context.temp_allocator)
-	nav.key_hint_rows(app, &rows)
-	items := make([dynamic]Sheet_Item, 0, len(rows), context.temp_allocator)
+	items := make([dynamic]nav.Key_Overview_Item, context.temp_allocator)
+	nav.key_overview(app, &items)
 	sizes := make([dynamic]int, context.temp_allocator)
 	groups := make([dynamic]nav.Key_Group, context.temp_allocator)
-	for i in rows {
-		b := &nav.BINDINGS[i]
-		k := nav.binding_keys(b) if p == .Space else nav.binding_after(b, p)
-		append(&items, Sheet_Item{k, b.does})
-		if len(groups) == 0 || groups[len(groups) - 1] != b.group {
-			append(&groups, b.group)
+	for it in items {
+		if len(groups) == 0 || groups[len(groups) - 1] != it.group {
+			append(&groups, it.group)
 			append(&sizes, 0)
 		}
 		sizes[len(sizes) - 1] += 1
 	}
-	box_x := cw
-	box_w := l.w - 2 * cw
-	inner := box_w / cw - 2
+	ctx := nav.key_context(app)
+	title: string
+	if p == .Space {
+		title = fmt.tprintf("Space: keys of the %s", nav.KEY_CONTEXT_NAMES[ctx])
+	} else {
+		title = fmt.tprintf("%s: keys that follow", nav.KEY_PREFIX_NAMES[p])
+	}
+	help := "Esc closes · Space ? all keys, with search" if p == .Space else "Esc closes · Cmd-/ all keys"
+	max_w := l.w - 2 * cw
+	max_inner := max_w / cw - 2
 	max_rows := max(l.text_h / lh - 3, 2)
-	plan := sheet_plan(items[:], sizes[:], groups[:], inner, max_rows)
-	cells := plan.cells
-	per_col, cols := plan.per_col, plan.cols
-	shown := len(items) - plan.hidden
-	box_h := (per_col + 2) * lh
+	plan := sheet_plan(items[:], sizes[:], groups[:], max_inner, max_rows)
+	inner := clamp(max(plan.width, utf8.rune_count(title) + 2 + utf8.rune_count(help)), 1, max_inner)
+	box_w := (inner + 2) * cw
+	box_x := (l.w - box_w) / 2
+	box_h := (plan.per_col + 1) * lh + lh / 2 // the title row, the lines, a margin
 	box_y := max(l.text_h - box_h - lh / 2, 0)
 	push_rect(r, box_x - 2, box_y - 2, box_w + 4, box_h + 4, C_BORDER)
 	push_rect(r, box_x, box_y, box_w, box_h, C_PANEL)
 
 	x := box_x + cw
-	ctx := nav.key_context(app)
-	title: string
-	if p == .Space {
-		title = fmt.tprintf("Space: every key in the %s (%d)", nav.KEY_CONTEXT_NAMES[ctx], len(items))
-	} else {
-		title = fmt.tprintf("%s: keys that follow", nav.KEY_PREFIX_NAMES[p])
-	}
 	n := push_str(r, title, x, box_y, C_FG)
-	help := "Esc cancels · Cmd-/ searches all keys"
 	if hn := utf8.rune_count(help); n + 2 + hn <= inner {
 		push_str(r, help, box_x + box_w - (hn + 1) * cw, box_y, SYM_MUTED)
 	}
 	push_rect(r, box_x, box_y + lh, box_w, max(1, cw / 8), C_BORDER)
 
-	for c in cells {
+	for c in plan.cells {
 		cx := x + plan.col_x[c.col] * cw
 		cy := box_y + (c.row + 1) * lh + lh / 8
 		if c.heading {
@@ -290,9 +229,18 @@ build_key_hint :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_clipped(r, it.keys, cx, cy, C_ACCENT, kw)
 		push_clipped(r, it.does, cx + (kw + 2) * cw, cy, C_FG, plan.does_w[c.col])
 	}
-	if shown < len(items) {
-		last := cols - 1
-		push_clipped(r, fmt.tprintf("… %d more: Cmd-/", len(items) - shown), x + plan.col_x[last] * cw, box_y + per_col * lh + lh / 8, SYM_MUTED, plan.key_w[last] + 2 + plan.does_w[last])
+	if plan.hidden > 0 {
+		// Where the lines that do not fit are: their groups.
+		names := make([dynamic]string, context.temp_allocator)
+		for it in items[len(items) - plan.hidden:] {
+			name := nav.KEY_GROUP_NAMES[it.group]
+			if len(names) == 0 || names[len(names) - 1] != name {
+				append(&names, name)
+			}
+		}
+		note := fmt.tprintf("… %d more, Space ?: %s", plan.hidden, strings.join(names[:], ", ", context.temp_allocator))
+		last := plan.cols - 1
+		push_clipped(r, note, x + plan.col_x[last] * cw, box_y + plan.per_col * lh + lh / 8, SYM_MUTED, max(inner - plan.col_x[last], 8))
 	}
 }
 

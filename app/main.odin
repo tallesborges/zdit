@@ -442,11 +442,11 @@ Preview: every result list (Ctrl-P files, Cmd-Shift-F text, gs and Cmd-Shift-R
        saved in ~/Library/Application Support/zdit/preferences (or $ZDIT_PREFS).
 Keys: after g, z, d, [, ], Space, or Space h, a pause of half a second shows the keys that can
        follow (a chord typed faster runs at once, with no hint). Space then a pause
-       shows every key of the view, global shortcuts too, in the code, the tree, the
-       Git sidebar, and the gd / gr / gR lists; the next key works as usual. Esc
-       cancels. Keys are shown in groups (Move, Jump, Search, Select & copy, Symbols &
-       references, Git review, Files & tree, Tabs & windows, Terminal, Lists & input,
-       Help).
+       shows the view's own keys in groups, in the code, the tree, the Git sidebar,
+       and the gd / gr / gR lists: one line per thing they do, in short (aliases and
+       next / previous pairs together), the basic moves last; not the Cmd shortcuts.
+       Each line is shown whole; a window too small for all of them says how many
+       more. The next key works as usual; Esc cancels.
        Cmd-/ (or Space ? in those views) lists all keys the same way, this view's
        first, and filters them as you type: a key, what it does, a group, or a view
        (Space is a letter there); Esc or Enter goes back to the view as it was. Keys

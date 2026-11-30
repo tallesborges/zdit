@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 import CA "vendor:darwin/QuartzCore"
 import MTL "vendor:darwin/Metal"
@@ -326,4 +327,69 @@ test_intellij_keys :: proc(t: ^testing.T) {
 	handle_key(st, key_event("\x0f", "o", o, {.Control})) // Ctrl-O: back, not a list
 	testing.expect_value(t, app.mode, nav.Mode.Normal)
 	testing.expect(t, !app.keys.open)
+}
+
+// The Space overview's layout from the real lines of the reader: every shown key and
+// text is read whole (no "…") in a wide and in a narrow window; a window tall enough
+// shows every line; one too small for that says how many more and that Space ? lists
+// them. Space then Esc leaves the reader as it was.
+@(test)
+test_key_overview_layout :: proc(t: ^testing.T) {
+	app: nav.App
+	nav.app_init_viewer(&app, "/tmp")
+	defer nav.app_destroy(&app)
+	d := nav.doc_from_bytes(strings.clone("a.rs"), transmute([]u8)strings.clone("fn a() {}\nfn b() {}\n"))
+	app.docs[d.path] = d
+	app.doc = d
+	app.mode = .Normal
+	app.view.cursor = 10
+	view := app.view
+	nav.handle_event(&app, ' ')
+	items := make([dynamic]nav.Key_Overview_Item, context.temp_allocator)
+	nav.key_overview(&app, &items)
+	sizes := make([dynamic]int, context.temp_allocator)
+	groups := make([dynamic]nav.Key_Group, context.temp_allocator)
+	for it in items {
+		if len(groups) == 0 || groups[len(groups) - 1] != it.group {
+			append(&groups, it.group)
+			append(&sizes, 0)
+		}
+		sizes[len(sizes) - 1] += 1
+	}
+	whole :: proc(t: ^testing.T, plan: Sheet_Plan, items: []nav.Key_Overview_Item, inner: int, name: string) {
+		testing.expectf(t, plan.width <= inner, "%s: %d cells wide in %d", name, plan.width, inner)
+		for c in plan.cells {
+			if c.heading {
+				continue
+			}
+			it := items[c.item]
+			testing.expectf(t, utf8.rune_count(it.keys) <= plan.key_w[c.col], "%s: keys %q cut", name, it.keys)
+			testing.expectf(t, utf8.rune_count(it.does) <= plan.does_w[c.col], "%s: %q cut", name, it.does)
+		}
+	}
+	// Wide and tall (4 columns of 30 rows): every line, whole.
+	plan := sheet_plan(items[:], sizes[:], groups[:], 260, 30)
+	testing.expect_value(t, plan.hidden, 0)
+	whole(t, plan, items[:], 260, "wide")
+	shown := 0
+	for c in plan.cells {
+		shown += 0 if c.heading else 1
+	}
+	testing.expect_value(t, shown, len(items))
+	// The window of the screenshot (about 150 cells, 30 rows): the lines that fit, whole;
+	// the rest is the basic moves.
+	plan = sheet_plan(items[:], sizes[:], groups[:], 150, 30)
+	whole(t, plan, items[:], 150, "150 cells")
+	testing.expect(t, plan.cols >= 2)
+	for it in items[len(items) - plan.hidden:] {
+		testing.expectf(t, it.group == .Move, "150 cells: %s hidden", it.keys)
+	}
+	// Narrow: one column, whole lines, the rest noted.
+	plan = sheet_plan(items[:], sizes[:], groups[:], 70, 24)
+	testing.expect_value(t, plan.cols, 1)
+	testing.expect(t, plan.hidden > 0)
+	whole(t, plan, items[:], 70, "narrow")
+	// Space, Esc: nothing changed.
+	nav.handle_event(&app, nav.Key.Escape)
+	testing.expect(t, app.mode == .Normal && app.view == view && nav.key_pending(&app) == .None)
 }
