@@ -21,6 +21,7 @@ C_FG :: Color{212, 212, 212, 255}
 C_DIM :: Color{92, 99, 112, 255}
 C_CURLINE :: Color{42, 44, 49, 255}
 C_CURSOR :: Color{200, 211, 245, 255}
+C_LABEL :: Color{255, 121, 198, 255} // a / search label: unlike any syntax or match color
 C_MATCH :: Color{88, 74, 32, 255}
 C_STATUS :: Color{43, 45, 49, 255}
 C_ACCENT :: Color{229, 192, 123, 255}
@@ -383,6 +384,9 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		n := push_str(r, ":" if app.search_line else "/", x, y, C_ACCENT)
 		n += push_str(r, string(app.search_input[:]), x + n * gc.cell_w, y, C_FG)
 		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		if len(nav.search_labels(app)) > 0 {
+			push_str(r, "type a match's label to go there", x + (n + 3) * gc.cell_w, y, C_DIM)
+		}
 		build_status_right(r, app, l, "")
 		return
 	}
@@ -441,6 +445,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	mark_first, mark_last, mark_removed, marked := nav.change_mark_for(app, d)
 	sel_lo, sel_hi, has_sel := nav.visual_range(app) // v / V selection, byte range
 	mk_lo, mk_hi, has_mk := nav.preview_mark(app) // gr / gR preview: the name shown
+	labels := nav.search_labels(app) // / typed: a letter on each match shown
 	num_buf: [24]u8
 	// Where each line on screen was drawn, for the Git marks drawn after the lines.
 	shown := make([dynamic][2]int, 0, app.rows + 2, context.temp_allocator)
@@ -510,6 +515,15 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				off += i + len(pat)
 			}
 		}
+		// The labels on this line.
+		line_labels: [len(nav.SEARCH_LABEL_CHARS)]nav.Search_Label
+		nlab := 0
+		for lb in labels {
+			if lb.pos >= ls && lb.pos < le && nlab < len(line_labels) {
+				line_labels[nlab] = lb
+				nlab += 1
+			}
+		}
 		col := 0
 		p := ls
 		h := 0
@@ -546,7 +560,17 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				} else if is_cursor {
 					push_rect(r, x, y, gc.cell_w, gc.line_h, C_CURSOR)
 				}
-				if ch != ' ' && ch != '\t' {
+				label: rune
+				for k in 0 ..< nlab {
+					if line_labels[k].pos == p {
+						label = line_labels[k].ch
+					}
+				}
+				if label != 0 {
+					// A label: the letter that goes here, over the match's first character.
+					push_rect(r, x, y, gc.cell_w, gc.line_h, C_LABEL)
+					push_rune(r, label, x, y, C_BG)
+				} else if ch != ' ' && ch != '\t' {
 					if ch == utf8.RUNE_ERROR {
 						ch = '?'
 					}

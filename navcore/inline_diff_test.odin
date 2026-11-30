@@ -435,9 +435,11 @@ test_inline_diff_space_h_p :: proc(t: ^testing.T) {
 	app.view.cursor = line_start(app.doc, 9) + 3
 	keys(app, "h")
 	testing.expect_value(t, app.view.cursor, line_start(app.doc, 9) + 2)
-	// In / Space and h are text.
-	keys(app, "/ hp")
-	testing.expect_value(t, string(app.search_input[:]), " hp")
+	// In / Space is text, not the Space h prefix. (A letter after it may be a search
+	// label, search_labels.odin, when it follows no space in the file.)
+	keys(app, "/ ")
+	testing.expect_value(t, string(app.search_input[:]), " ")
+	testing.expect_value(t, key_pending(app), Key_Prefix.None)
 	handle_event(app, Key.Escape)
 	testing.expect(t, !app.inline.on && key_pending(app) == .None)
 	// In the tree Space h is not a group: h works there as before.

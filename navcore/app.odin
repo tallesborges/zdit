@@ -134,6 +134,7 @@ App :: struct {
 	pending_d:    bool, // d typed in the reader: d o follows
 	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
 	search_line:  bool, // the .Search input is the : line jump, not a / search
+	search_labels: Search_Labels, // labels on the matches while / is typed (search_labels.odin)
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
 	puses:        Project_Uses, // gR: candidate uses in all files (project_uses.odin)
 	preview:      Preview, // the result lists' live preview (preview.odin)
@@ -935,6 +936,9 @@ view_restore :: proc(app: ^App, line, col, top: int) {
 search_event :: proc(app: ^App, ev: Event) {
 	switch e in ev {
 	case rune:
+		if search_label_take(app, e) {
+			return // a label: its match (search_labels.odin)
+		}
 		if e >= 32 {
 			buf, n := utf8.encode_rune(e)
 			append(&app.search_input, ..buf[:n])
@@ -1006,9 +1010,12 @@ search_next :: proc(app: ^App, forward: bool) {
 	}
 }
 
-// The text whose matches the reader marks, and whether only whole words count; "" when
-// there is no search or Esc hid it.
+// The text whose matches the reader marks, and whether only whole words count: the
+// query while / is typed, else the last search; "" when there is none or Esc hid it.
 search_highlight :: proc(app: ^App) -> (pat: string, whole_word: bool) {
+	if app.mode == .Search && !app.search_line && len(app.search_input) > 0 {
+		return string(app.search_input[:]), false // the query being typed, with its labels
+	}
 	if app.search_hidden {
 		return "", false
 	}
@@ -1241,6 +1248,7 @@ app_destroy :: proc(app: ^App) {
 	delete(app.picker.matches)
 	delete(app.picker.scratch)
 	delete(app.search_input)
+	search_labels_destroy(&app.search_labels)
 	delete(app.last_search)
 	delete(app.prefs_path)
 	tree_destroy(&app.tree)

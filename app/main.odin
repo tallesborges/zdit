@@ -300,6 +300,10 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        nearest column shown; the scroll stops at the end of the cursor's line.
        Esc hides the inline diff (d o), else the search matches; n/N or a new search
        shows them again.
+       While / is typed, the matches shown get a letter each (a label, as in
+       flash.nvim): typing that letter goes to that match and keeps the search for
+       n/N. A letter that follows the query anywhere in the file is never a label, so
+       typing it refines the query as before; Enter and Esc work as before.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
        copies it to the clipboard; Esc cancels.
        A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a

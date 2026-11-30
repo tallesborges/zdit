@@ -476,7 +476,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Esc"}, does = "close the list", ctx = FILTER_LISTS, group = .Lists},
 	{keys = {"Cmd-Option-P"}, does = "preview on or off", ctx = RESULT_LISTS, act = .Preview_Toggle, group = .Lists},
 	// The / and : inputs.
-	{label = "type", does = "the text to find", ctx = {.Search}, text = .Letters_And_Space, group = .Search},
+	{label = "type", does = "the text to find; a match's label (the letter shown on it) goes there", ctx = {.Search}, text = .Letters_And_Space, also = "label jump flash", group = .Search},
 	{label = "type", does = "the line number", ctx = {.Line_Jump}, text = .Letters_And_Space, group = .Jump},
 	{keys = {"Enter"}, does = "find it, then n and N repeat", ctx = {.Search}, group = .Search},
 	{keys = {"Enter"}, does = "go to the line", ctx = {.Line_Jump}, group = .Jump},
