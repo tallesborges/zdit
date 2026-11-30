@@ -494,8 +494,11 @@ Projects: a window holds several projects, as in Zed; one is shown. The button a
        ~/Library/Application Support/zdit/recent-projects (or $ZDIT_RECENT_PROJECTS);
        self-tests, --measure, --shot, and --bench do not. Local folders only.
 Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard (again:
-       hides it); drag its left edge to resize it. It talks to the ZDX engine service
-       (zdx service start engine; $ZDX_HOME/run/engine.sock): ZDX works in this folder
+       hides it); drag its left edge to resize it. The speech bubble in the status bar,
+       left of the Changes button, shows the pane with the keyboard or hides it (filled,
+       with an accent line, while the pane is shown); it attaches no selected code. It
+       talks to the ZDX engine service (zdx service start engine;
+       $ZDX_HOME/run/engine.sock): ZDX works in this folder
        with its usual tools and settings, as in its terminal chat. Enter sends,
        Shift-Enter or Option-Enter adds a line, Cmd-V pastes; the reply streams in with
        its tool calls (✓ done, ✗ failed). Ctrl-C stops the running turn, Cmd-W or Cmd-L

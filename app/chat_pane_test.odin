@@ -762,3 +762,226 @@ test_chat_vim_keys :: proc(t: ^testing.T) {
 
 @(private = "file")
 vim_copied: string
+
+// The status bar's ZDX chat button, with a fake engine: it sits left of the Git button,
+// which keeps its place. A click on it shows the pane with the keyboard, as Cmd-L, but
+// with code selected it attaches nothing and sends nothing; a click while the pane is
+// shown hides it, also when the keyboard is in the code (where Cmd-L takes the keyboard
+// back instead). A click beside it or on the Git button does not touch the pane. Hover
+// is its own; a narrow window drops it before it reaches the sidebar button, and the
+// terminal button before it reaches it. Drawn: a dim outline while the pane is hidden,
+// filled with an accent line while it is shown; the tooltip names the action and ⌘L.
+// Accessibility: a button whose label follows the pane, and AXPress clicks it. The bar
+// is saved as chat-button-hidden.png and chat-button-shown.png under ZDIT_PREVIEW_DIR.
+@(test)
+test_chat_button :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	context.allocator = runtime.heap_allocator() // the renderer lives for the process in the app
+	mouse = {}
+	defer mouse = {}
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zcb-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.make_directory(fmt.tprintf("%s/src", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/cart.py", dir), "def cart_total(items, tax=0.08):\n    return round(sum(items) * (1 + tax), 2)\n")
+	f := fake_start(dir)
+	defer fake_stop(f)
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	app.chat.socket = strings.clone(f.path)
+	c := &app.chat
+	wait :: proc(app: ^nav.App, done: proc(app: ^nav.App) -> bool) -> bool {
+		start := time.tick_now()
+		for time.duration_seconds(time.tick_since(start)) < 5 {
+			nav.app_tick(app)
+			if done(app) {
+				return true
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		return false
+	}
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.files_done}))
+	testing.expect(t, nav.open_path(app, "src/cart.py"))
+	app.mode = .Normal
+	app.tree_shown = true
+
+	device := MTL.CreateSystemDefaultDevice()
+	if !testing.expect(t, device != nil && renderer_init(&st.r, device), "no Metal device") {
+		return
+	}
+	glyph_cache_init(&st.r.gc, device, DEFAULT_FONT_SIZE, 2)
+	defer delete(st.r.insts)
+	gc := &st.r.gc
+	st.scale = 2
+	st.px_w, st.px_h = 2400, 1400
+	relayout :: proc(st: ^State) {st.layout = layout(&st.app, &st.r.gc, st.px_w, st.px_h)}
+	relayout(st)
+	l := st.layout
+
+	// Geometry: left of the Git button, which stays at the right; the terminal button
+	// stays right of the sidebar button.
+	bx, by, bw, bh := chat_button(app, gc, l)
+	cx, cy, cw, ch := changes_button(app, gc, l)
+	sx, _, sw, _ := sidebar_button(app, gc, l)
+	tx, _, tw, _ := terminal_button(app, gc, l)
+	testing.expect(t, bw == 3 * gc.cell_w && bx + bw == cx)
+	testing.expect(t, by == l.text_h && bh == l.h - l.text_h)
+	testing.expect(t, cw > 0 && cx + cw == l.w - gc.cell_w)
+	testing.expect(t, tw > 0 && tx == sx + sw)
+	mid_y := by + bh / 2
+
+	// Drawn while hidden: a dim outline, no accent, no dots cut out.
+	rects_in :: proc(r: ^Renderer, x, y, w, h: int, color: Color) -> int {
+		n := 0
+		for i in r.insts {
+			if i.uv_size.x == 0 && i.color == color && int(i.pos.x) >= x && int(i.pos.x) < x + w && int(i.pos.y) >= y && int(i.pos.y) < y + h {
+				n += 1
+			}
+		}
+		return n
+	}
+	glyphs_in :: proc(r: ^Renderer, x, y, w, h: int, color: Color) -> int {
+		n := 0
+		for i in r.insts {
+			if i.uv_size.x > 0 && i.color == color && int(i.pos.x) >= x && int(i.pos.x) < x + w && int(i.pos.y) >= y && int(i.pos.y) < y + h {
+				n += 1
+			}
+		}
+		return n
+	}
+	r := &st.r
+	build_frame(r, app, st.layout)
+	testing.expect(t, rects_in(r, bx, by, bw, bh, C_DIM) >= 4 + 3) // the outline, the dots
+	testing.expect_value(t, rects_in(r, bx, by, bw, bh, C_FG), 0)
+	testing.expect_value(t, rects_in(r, bx, by, bw, bh, C_ACCENT), 0)
+	testing.expect_value(t, rects_in(r, bx, by, bw, bh, C_STATUS), 0)
+	preview, has_preview := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator)
+	if has_preview {
+		offscreen_png(t, st, st.px_w, st.px_h, fmt.tprintf("%s/chat-button-hidden.png", preview))
+	}
+
+	// Code selected, then a click on the button: the pane with the keyboard; no chip,
+	// nothing sent.
+	handle_key(st, key_event("V", "V", 9, {.Shift}))
+	testing.expect(t, app.visual.kind != .None)
+	mouse_down(st, bx + bw / 2, mid_y, 1, false)
+	testing.expect(t, c.shown && c.keys)
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.caps_ok && app.chat.sub_ready}))
+	testing.expect_value(t, len(c.draft), 0)
+	testing.expect_value(t, len(c.input), 0)
+	sync.mutex_lock(&f.mutex)
+	testing.expect_value(t, len(f.submits), 0)
+	sync.mutex_unlock(&f.mutex)
+	relayout(st)
+	testing.expect(t, st.layout.chat[2] > 0)
+	// The buttons keep their places with the pane shown.
+	nbx, _, nbw, _ := chat_button(app, gc, st.layout)
+	testing.expect(t, nbx == bx && nbw == bw)
+
+	// Drawn while shown: filled in the text color, the dots cut out, the accent line.
+	build_frame(r, app, st.layout)
+	testing.expect(t, rects_in(r, bx, by, bw, bh, C_FG) >= 1)
+	testing.expect_value(t, rects_in(r, bx, by, bw, bh, C_STATUS), 3)
+	testing.expect_value(t, rects_in(r, bx, by, bw, bh, C_ACCENT), 1)
+	// Hover: its own state, and the tooltip names the action and the key.
+	mouse_hover(st, bx + bw / 2, mid_y, true)
+	testing.expect(t, mouse.on_chat_button && !mouse.on_sidebar && !mouse.on_terminal && !pane_mouse.on_button)
+	mouse_hover(st, cx + cw / 2, cy + ch / 2, true)
+	testing.expect(t, !mouse.on_chat_button && pane_mouse.on_button)
+	mouse_hover(st, bx + bw / 2, mid_y, true)
+	build_frame(r, app, st.layout)
+	testing.expect_value(t, rects_in(r, 0, 0, l.w, by, C_TOOLTIP), 1)
+	testing.expect(t, glyphs_in(r, 0, by - 2 * gc.line_h, l.w, 2 * gc.line_h, C_FG) >= len("Hide ZDX chat") - 2)
+	testing.expect_value(t, chat_button_label(true), "Hide ZDX chat (⌘L)")
+	testing.expect_value(t, chat_button_label(false), "Show ZDX chat (⌘L)")
+	if has_preview {
+		offscreen_png(t, st, st.px_w, st.px_h, fmt.tprintf("%s/chat-button-shown.png", preview))
+	}
+	mouse_leave(st)
+	testing.expect(t, !mouse.on_chat_button)
+
+	// A click on its top-left pixel hides it.
+	mouse_down(st, bx + 1, by + 1, 1, false)
+	testing.expect(t, !c.shown && !c.keys)
+	// Beside it (the status text) and on the Git button: the pane stays hidden.
+	relayout(st)
+	mouse_down(st, bx - gc.cell_w, mid_y, 1, false)
+	testing.expect(t, !c.shown)
+	changes := app.changes.shown
+	mouse_down(st, cx + cw / 2, cy + ch / 2, 1, false)
+	testing.expect(t, !c.shown && app.changes.shown != changes)
+	nav.toggle_changes_pane(app)
+	relayout(st)
+
+	// Shown with the keyboard in the code: the click hides it; Cmd-L would take the
+	// keyboard back (unchanged), and Cmd-L again hides it.
+	nav.handle_event(app, nav.Key.Escape)
+	mouse_down(st, bx + bw / 2, mid_y, 1, false)
+	testing.expect(t, c.shown && c.keys)
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // Normal mode
+	handle_key(st, key_event("\x1b", "\x1b", 53, {})) // the code
+	testing.expect(t, c.shown && !c.keys)
+	relayout(st)
+	mouse_down(st, bx + bw / 2, mid_y, 1, false)
+	testing.expect(t, !c.shown && !c.keys)
+	handle_key(st, key_event("l", "l", 37, {.Command}))
+	testing.expect(t, c.shown && c.keys)
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	handle_key(st, key_event("l", "l", 37, {.Command}))
+	testing.expect(t, c.shown && c.keys)
+	handle_key(st, key_event("l", "l", 37, {.Command}))
+	testing.expect(t, !c.shown && !c.keys)
+	relayout(st)
+
+	// A narrow window: the button goes before it reaches the sidebar button, the terminal
+	// button before it reaches this one.
+	for w := st.px_w; w >= 8 * gc.cell_w; w -= gc.cell_w {
+		nl := layout(app, gc, w, st.px_h)
+		ax, _, aw, _ := chat_button(app, gc, nl)
+		nsx, _, nsw, _ := sidebar_button(app, gc, nl)
+		ntx, _, ntw, _ := terminal_button(app, gc, nl)
+		ncx, _, _, _ := changes_button(app, gc, nl)
+		if aw > 0 {
+			testing.expectf(t, ax >= nsx + nsw + gc.cell_w && ax + aw == ncx, "width %d: chat button at %d", w, ax)
+			if ntw > 0 {
+				testing.expectf(t, ntx + ntw <= ax - gc.cell_w, "width %d: terminal over the chat button", w)
+			}
+		}
+	}
+	nl := layout(app, gc, 10 * gc.cell_w, st.px_h)
+	_, _, naw, _ := chat_button(app, gc, nl)
+	_, _, ncw, _ := changes_button(app, gc, nl)
+	testing.expect(t, naw == 0 && ncw > 0)
+
+	// Accessibility: a button with the label, following the pane; AXPress clicks it.
+	st.view = msgSend(^NS.View, NS.View.alloc(), "initWithFrame:", NS.Rect{{0, 0}, {1200, 700}})
+	defer st.view->release()
+	chrome_init(st)
+	chrome_sync(st)
+	ax_label :: proc(el: ^NS.Object) -> string {
+		s := msgSend(^NS.String, el, "accessibilityLabel")
+		return strings.clone(s->odinString(), context.temp_allocator) if s != nil else ""
+	}
+	ae := chrome.ax_chat
+	testing.expect(t, ae != nil)
+	testing.expect_value(t, ax_label(ae), "Show ZDX chat (⌘L)")
+	kids := msgSend(^NS.Object, st.view, "accessibilityChildren")
+	testing.expect(t, kids != nil && msgSend(NS.UInteger, kids, "count") >= 4)
+	msgSend(NS.BOOL, ae, "accessibilityPerformPress")
+	chrome_tick(st)
+	testing.expect(t, c.shown && c.keys)
+	chrome_sync(st)
+	testing.expect_value(t, ax_label(ae), "Hide ZDX chat (⌘L)")
+	msgSend(NS.BOOL, ae, "accessibilityPerformPress")
+	chrome_tick(st)
+	testing.expect(t, !c.shown)
+}

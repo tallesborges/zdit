@@ -569,11 +569,14 @@ build_pane_header :: proc(r: ^Renderer, app: ^nav.App, row: nav.Change_Row, x, r
 }
 
 // The right end of the status bar, over anything the left text drew there: the line
-// and column indicator `right`, then the button.
+// and column indicator `right`, then the ZDX chat and Git changes buttons.
 build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string) {
 	gc := &r.gc
 	y := l.text_h
 	bx, _, bw, _ := changes_button(app, gc, l)
+	if ax, _, aw, _ := chat_button(app, gc, l); aw > 0 {
+		bx = ax
+	}
 	end := bx - gc.cell_w / 2 if bw > 0 else l.w
 	start := end - (len(right) + 1) * gc.cell_w if len(right) > 0 else end
 	if bw > 0 || len(right) > 0 {
@@ -584,6 +587,7 @@ build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string
 		push_str(r, right, start, y, C_DIM)
 	}
 	if bw > 0 {
+		build_chat_button(r, app, l)
 		build_changes_button(r, app, l)
 	}
 }

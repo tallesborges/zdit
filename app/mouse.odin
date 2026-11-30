@@ -31,6 +31,7 @@ Mouse :: struct {
 	on_chat_split: bool, // over the line over the chat input
 	on_sidebar:    bool, // over the sidebar button in the status bar (chrome.odin)
 	on_terminal:   bool, // over the terminal button, right of it
+	on_chat_button: bool, // over the ZDX chat button, left of the Git button
 	on_bar:        Bar_Kind, // scroll bar under the pointer (scrollbar.odin)
 	project_row:   int, // the project list's row under the pointer plus one; 0 when none
 	drag_bar:      Bar_Kind, // scroll bar being dragged
@@ -267,6 +268,10 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		terminal_button_press(st) // as Cmd-J, from any mode
 		return
 	}
+	if bx, by, bw, bh := chat_button(app, gc, l^); bw > 0 && in_rect(x, y, {bx, by, bw, bh}) {
+		chat_button_press(st) // as Cmd-L without a selection, from any mode
+		return
+	}
 	if on_chat_divider(st, x, y) {
 		mouse.drag = .Chat_Divider
 		st.dirty = true
@@ -501,12 +506,15 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		bx, bw := ignored_button(app, gc, l^)
 		button = bw > 0 && x >= bx && x < bx + bw
 	}
-	sidebar, term := false, false
+	sidebar, term, chat := false, false, false
 	if bx, by, bw, bh := sidebar_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
 		sidebar = in_rect(x, y, {bx, by, bw, bh})
 	}
 	if bx, by, bw, bh := terminal_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
 		term = in_rect(x, y, {bx, by, bw, bh})
+	}
+	if bx, by, bw, bh := chat_button(app, gc, l^); inside && bw > 0 && mouse.drag == .None {
+		chat = in_rect(x, y, {bx, by, bw, bh})
 	}
 	bar := Bar_Kind.None
 	if inside && !in_panel && mouse.drag == .None {
@@ -528,12 +536,13 @@ mouse_hover :: proc(st: ^State, x, y: int, inside: bool) {
 		mouse.on_tab = ttab + 1
 		st.dirty = true
 	}
-	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar || term != mouse.on_terminal {
+	if row + 1 != mouse.tree_row || button != mouse.on_button || divider != mouse.on_divider || sidebar != mouse.on_sidebar || term != mouse.on_terminal || chat != mouse.on_chat_button {
 		mouse.tree_row = row + 1
 		mouse.on_button = button
 		mouse.on_divider = divider
 		mouse.on_sidebar = sidebar
 		mouse.on_terminal = term
+		mouse.on_chat_button = chat
 		st.dirty = true
 	}
 	cursor := 0

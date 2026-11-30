@@ -325,6 +325,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	defer build_sidebar_tooltip(r, app, l) // over the panels
 	defer build_terminal_tooltip(r, app, l)
 	defer build_changes_tooltip(r, app, l)
+	defer build_chat_tooltip(r, app, l)
 	defer build_preview_strip(r, app, l) // after the list: its bar sits on the list's top edge
 	defer if app.mode == .Picker {
 		build_picker(r, app, l)
