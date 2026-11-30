@@ -191,6 +191,7 @@ Probe_State :: struct {
 	doc:           ^Document,
 	view:          View_State,
 	prefix:        Key_Prefix,
+	find:          u8, // f F t T waits for its character
 	count:         int,
 	message:       string,
 	visual:        Visual_Kind,
@@ -251,6 +252,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		doc = app.doc,
 		view = app.view,
 		prefix = key_pending(app),
+		find = app.pending_find,
 		count = app.count,
 		message = strings.clone(app.message, a),
 		visual = app.visual.kind,
@@ -1325,7 +1327,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 20, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

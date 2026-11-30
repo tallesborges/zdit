@@ -126,6 +126,8 @@ App :: struct {
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
 	count:        int, // Vim count typed in the reader (12 of 12j); 0 when none
 	pending_z:    bool, // z typed in the reader: zz, zt, or zb follows
+	pending_find: u8, // f, F, t, or T typed in the reader: the character follows
+	last_find:    Char_Find, // the last f F t T, for ; and ,
 	pending_d:    bool, // d typed in the reader: d o follows
 	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
 	search_line:  bool, // the .Search input is the : line jump, not a / search
@@ -408,6 +410,7 @@ prefix_clear :: proc(app: ^App) {
 	app.pending_bracket = 0
 	app.pending_z = false
 	app.pending_d = false
+	app.pending_find = 0
 	app.count = 0
 }
 
@@ -421,6 +424,16 @@ normal_event :: proc(app: ^App, ev: Event) {
 	// A count (12 of 12j) is used by the key after it, or dropped.
 	count := app.count
 	app.count = 0
+	if app.pending_find != 0 {
+		// f, F, t, T: this key is the character (another key, Esc too, cancels).
+		kind := app.pending_find
+		app.pending_find = 0
+		if r, ok := ev.(rune); ok && app.doc != nil && !app.doc.binary {
+			app.last_find = {kind, r}
+			char_find(app, kind, r, max(count, 1), false)
+		}
+		return
+	}
 	// After g, z, d, [, ], or Space: a chord of BINDINGS (keymap.odin), or Esc to cancel.
 	if key_prefix_event(app, ev, count) {
 		return
@@ -535,6 +548,32 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.pending_g = true
 			app.count = count // 12gg
 			return
+		case 'f', 'F', 't', 'T':
+			app.pending_find = u8(e)
+			app.count = count // 3fx
+			return
+		case ';', ',':
+			f := app.last_find
+			if f.kind == 0 {
+				set_message(app, "%c: no f, F, t, or T to repeat yet", e)
+				return
+			}
+			kind := f.kind
+			if e == ',' {
+				kind = char_find_reverse(kind)
+			}
+			char_find(app, kind, f.ch, n, true)
+		case 'e':
+			if !d.binary {
+				for _ in 0 ..< n {
+					next := next_word_end(d.text, v.cursor)
+					if next == v.cursor || word_class(d.text, next) == .Blank {
+						break // no word ends after the cursor
+					}
+					v.cursor = next
+				}
+			}
+			v.want_col = visual_col(d, v.cursor)
 		case 'z':
 			app.pending_z = true
 			app.count = count // 10zl; zz, zt, zb and the folds do not use it
@@ -1323,4 +1362,21 @@ tree_collapse_or_parent :: proc(app: ^App) {
 		}
 	}
 	tree_scroll_to_sel(t, app.tree_rows)
+}
+
+// f, F, t, T (and ; ,) at the cursor: moves on its line, or says the character is not
+// there. A selection (v, V) extends, as with the other motions.
+@(private)
+char_find :: proc(app: ^App, kind: u8, ch: rune, n: int, repeat: bool) {
+	d := app.doc
+	v := &app.view
+	line := line_of(d, v.cursor)
+	to, ok := char_find_target(d.text, line_start(d, line), line_end(d, line), v.cursor, kind, ch, n, repeat)
+	if !ok {
+		set_message(app, "%c%c: not found on this line", kind, ch)
+		return
+	}
+	v.cursor = to
+	v.want_col = visual_col(d, v.cursor)
+	ensure_visible(app, false)
 }

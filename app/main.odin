@@ -289,7 +289,9 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        swipe, sideways wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
        In the Ctrl-P, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
        a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
-Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
+Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
+       f F t T and a character go to it on the line (t, T: next to it; 3fx: the
+       third x); ; and , repeat the last one the same way and the other way.
        Line numbers are relative, as Vim's number with relativenumber: the cursor's
        line shows its number, the others how many j or k reach them (12j). A closed
        fold counts as one line; the inline diff's rows have no number.

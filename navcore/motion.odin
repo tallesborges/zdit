@@ -155,3 +155,59 @@ word_backward :: proc(d: ^Document, pos: int) -> int {
 	}
 	return prev_word_start(d.text, pos)
 }
+
+// f, F, t, T in the reader: the character `ch` on the cursor's line.
+Char_Find :: struct {
+	kind: u8, // 'f', 'F', 't', 'T'; 0: none yet
+	ch:   rune,
+}
+
+char_find_reverse :: proc(kind: u8) -> u8 {
+	switch kind {
+	case 'f':
+		return 'F'
+	case 'F':
+		return 'f'
+	case 't':
+		return 'T'
+	}
+	return 't'
+}
+
+// Where `kind` with `ch` and count `n` goes from `pos` on its line, as in Vim: f to the
+// n-th `ch` after the cursor, F before it, t just before that `ch`, T just after it.
+// With `repeat` (; and ,), t and T skip the `ch` right next to the cursor, so they move.
+// ok is false when the line has not that many: the cursor stays.
+char_find_target :: proc(text: []u8, ls, le, pos: int, kind: u8, ch: rune, n: int, repeat: bool) -> (int, bool) {
+	fwd := kind == 'f' || kind == 't'
+	till := kind == 't' || kind == 'T'
+	from := pos
+	if till && repeat {
+		from = next_cp(text, pos) if fwd else prev_cp(text, pos)
+	}
+	found, q := 0, from
+	for found < n {
+		if fwd {
+			if q >= le {
+				return pos, false
+			}
+			q = next_cp(text, q)
+			if q >= le {
+				return pos, false
+			}
+		} else {
+			if q <= ls {
+				return pos, false
+			}
+			q = prev_cp(text, q)
+		}
+		r, _ := utf8.decode_rune(text[q:le])
+		if r == ch {
+			found += 1
+		}
+	}
+	if till {
+		return prev_cp(text, q) if fwd else next_cp(text, q), true
+	}
+	return q, true
+}
