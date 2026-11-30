@@ -833,7 +833,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 					continue
 				}
 				// What earlier chords started (a parse, a search) ends first.
-				tick_until(app, proc(app: ^App) -> bool {return !app.nav.pending && app.review.pending == .None && app.changes.job == nil})
+				tick_until(app, proc(app: ^App) -> bool {return !app.nav.pending && !app.pdecl.pending && app.review.pending == .None && app.changes.job == nil})
 				if !prep(t, app, ctx) {
 					return
 				}
@@ -1022,7 +1022,7 @@ test_key_hint :: proc(t: ^testing.T) {
 		append(&got, binding_after(&BINDINGS[i], .G))
 	}
 	// By group: Move (g g), Search (g /), Symbols & references.
-	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "g / d r R s, O S")
+	testing.expect_value(t, strings.join(got[:], " ", context.temp_allocator), "g / d r R D s, O S")
 	// The next key is used as usual: g then j moves down, and the hint goes.
 	line := line_of(app.doc, app.view.cursor)
 	keys(&app, 'j')
@@ -1325,7 +1325,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 18, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 18, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

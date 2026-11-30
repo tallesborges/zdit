@@ -247,6 +247,7 @@ locations_clear :: proc(n: ^Navigation) {
 // on it is for its old text.
 nav_doc_replaced :: proc(app: ^App, d: ^Document) {
 	n := &app.nav
+	pdecl_doc_replaced(app, d)
 	if n.pending && n.pending_doc == d {
 		n.pending = false
 		if app.mode == .Normal {

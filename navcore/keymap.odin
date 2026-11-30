@@ -124,6 +124,7 @@ Key_Action :: enum u8 {
 	Declaration,
 	Uses,
 	Project_Uses,
+	Project_Declaration, // gD: declarations of the name under the cursor in all files (project_decl.odin)
 	Symbols,
 	Project_Symbols,
 	Project_Types, // Cmd-O: Go to type
@@ -306,6 +307,7 @@ BINDINGS := [?]Binding {
 	{keys = {"g d"}, does = "go to the declaration", ctx = READ, act = .Declaration, also = "definition", group = .Symbols},
 	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references", group = .Symbols},
 	{keys = {"g R"}, does = "uses in all files", ctx = READ, act = .Project_Uses, also = "references project", group = .Symbols},
+	{keys = {"g D"}, does = "declarations with this name in all files (by name, not resolved)", ctx = READ, act = .Project_Declaration, also = "definition declaration project go to exact name", group = .Symbols},
 	{keys = {"g s", "g O", "Space s"}, does = "symbols in this file", ctx = READ + TREE, act = .Symbols, also = "outline Zed Helix", group = .Symbols},
 	{keys = {"g S", "Space S"}, does = "symbols in all files", ctx = READ + TREE, act = .Project_Symbols, also = "project symbols Zed Helix", group = .Symbols},
 	{keys = {"g /"}, does = "find text in files", ctx = READ + TREE, act = .Grep_Open, also = "grep search Zed", group = .Search},
@@ -781,6 +783,10 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 	case .Declaration, .Uses, .Project_Uses:
 		if app.doc != nil {
 			nav_request(app, .Declaration if act == .Declaration else .Uses if act == .Uses else .Project_Uses)
+		}
+	case .Project_Declaration:
+		if app.doc != nil {
+			pdecl_request(app)
 		}
 	case .Symbols:
 		open_symbols(app)

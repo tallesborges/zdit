@@ -106,6 +106,7 @@ Project_Symbols :: struct {
 	entries:    int, // symbols in `files`
 	type_count: int, // of them, type declarations (TYPE_KINDS)
 	types:      bool, // Go to type: only TYPE_KINDS match
+	exact:      bool, // gD: only declarations named exactly the query (project_decl.odin)
 	too_large:  int, // files skipped for their size
 	too_slow:   int, // files skipped because their query took too long
 	query:      [dynamic]u8,
@@ -146,12 +147,13 @@ psym_candidate :: proc(path: string) -> bool {
 // modules, or headings.
 TYPE_KINDS :: bit_set[syntax.Symbol_Kind]{.Struct, .Enum, .Union, .Interface, .Trait, .Type, .Class}
 
-// Opens the list of symbols in all files; `types`: only type declarations (Go to type).
+// Opens the list of symbols in all files; `types`: only type declarations (Go to type);
+// `exact`: only the declarations named exactly the query (gD sets the query first).
 // From the other list, the filter changes and the query stays.
-open_project_symbols :: proc(app: ^App, types := false) {
+open_project_symbols :: proc(app: ^App, types := false, exact := false) {
 	ps := &app.psym
-	if ps.types != types {
-		ps.types = types
+	if ps.types != types || ps.exact != exact || exact {
+		ps.types, ps.exact = types, exact
 		clear(&ps.last_query) // the old matches are of the other filter
 		psym_refilter(app)
 	}
@@ -392,6 +394,13 @@ psym_merge :: proc(app: ^App, results: []Psym_Result) {
 		ps.too_slow += 1 if f.skip == .Too_Slow else 0
 		if matching {
 			for e, i in f.entries {
+				if ps.exact {
+					if decl_named(e, string(ps.query[:])) {
+						append(&ps.matches, psym_match(f, i, 0))
+						changed = true
+					}
+					continue
+				}
 				if ps.types && e.kind not_in TYPE_KINDS {
 					continue
 				}
@@ -551,8 +560,20 @@ psym_refilter :: proc(app: ^App) {
 		clear(&ps.matches)
 		return
 	}
-	lquery := ascii_lower(query, context.temp_allocator)
 	clear(&ps.scratch)
+	if ps.exact {
+		for _, f in ps.files {
+			for e, i in f.entries {
+				if decl_named(e, query) {
+					append(&ps.scratch, psym_match(f, i, 0))
+				}
+			}
+		}
+		ps.matches, ps.scratch = ps.scratch, ps.matches
+		psym_sort(ps.matches[:])
+		return
+	}
+	lquery := ascii_lower(query, context.temp_allocator)
 	if len(last) > 0 && strings.has_prefix(query, last) {
 		for m in ps.matches {
 			e := m.file.entries[m.entry]
@@ -630,6 +651,7 @@ psym_event :: proc(app: ^App, ev: Event) {
 		if e >= 32 && e != ' ' && e != 0x7f {
 			buf, n := utf8.encode_rune(e)
 			append(&ps.query, ..buf[:n])
+			psym_by_name(ps)
 			psym_refilter(app)
 		}
 	case Key:
@@ -639,6 +661,7 @@ psym_event :: proc(app: ^App, ev: Event) {
 		case .Backspace:
 			if len(ps.query) > 0 {
 				pop_rune(&ps.query)
+				psym_by_name(ps)
 				psym_refilter(app)
 			}
 		case .Up, .Ctrl_P:
@@ -676,8 +699,24 @@ psym_open_selected :: proc(app: ^App) {
 	f := m.file
 	e := f.entries[m.entry]
 	path := strings.clone(f.path, context.temp_allocator)
-	h := f.hash
 	preview_commit(app, path) // back to the origin first: the jump records it
+	psym_goto(app, f, e)
+}
+
+// Typing in a gD list: it lists by name again, like Cmd-Shift-R.
+@(private)
+psym_by_name :: proc(ps: ^Project_Symbols) {
+	if ps.exact {
+		ps.exact = false
+		clear(&ps.last_query) // the exact matches are not a fuzzy list to narrow
+	}
+}
+
+// Opens declaration `e` of file `f` at its name, as a jump (Ctrl-O comes back).
+@(private)
+psym_goto :: proc(app: ^App, f: ^Proj_File, e: Symbol_Entry) {
+	path := strings.clone(f.path, context.temp_allocator)
+	h := f.hash
 	if app.doc != nil && app.doc.path == path {
 		if app.doc.stale {
 			reload_doc(app, app.doc)

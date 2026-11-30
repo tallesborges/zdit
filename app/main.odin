@@ -397,6 +397,12 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        name matches too. The search runs in the background, shows rows as it goes,
        follows file changes while open, and reports files skipped (over 8 MiB,
        binary, too slow). On a local name gR says so; gr lists its uses.
+       gD looks up the word at the cursor among the declarations of all files (the
+       Cmd-Shift-R index), by exact name: not resolved, gd stays the file's lookup by
+       scope. One declaration: the cursor goes there (Ctrl-O comes back). Several:
+       the Cmd-Shift-R list with only them, with file and line (typing there lists
+       by name again). None: it says so. It waits while the index is being built or
+       updated and runs then, if the cursor did not move.
 Preview: every result list (Ctrl-P files, Cmd-Shift-F text, gs and Cmd-Shift-R
        symbols, gd / gr / gR) has a Preview switch: Cmd-Option-P or the "Preview ⌘⌥P"
        button over the list. On, the list is docked under the code (the sidebars stay

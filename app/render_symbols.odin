@@ -172,8 +172,8 @@ sym_row_text :: proc(r: ^Renderer, e: nav.Symbol_Entry, x, ry, avail: int, query
 	}
 }
 
-// Project symbol panel (Cmd-Shift-R; Cmd-O: types only): query line with the index
-// state, then one row per
+// Project symbol panel (Cmd-Shift-R; Cmd-O: types only; gD: one exact name, "="): query
+// line with the index state, then one row per
 // match: kind tag, label and signature as in the gs list, and "path:line" on the
 // right, cut from the left so the file name and line stay.
 build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
@@ -186,7 +186,7 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	x := px + gc.cell_w
 	max_cells := (pw - 2 * gc.cell_w) / gc.cell_w
 
-	n := push_str(r, "T " if ps.types else "# ", x, py, C_ACCENT)
+	n := push_str(r, "= " if ps.exact else "T " if ps.types else "# ", x, py, C_ACCENT)
 	n += push_str(r, string(ps.query[:]), x + n * gc.cell_w, py, C_FG)
 	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
 	end_x := x + n * gc.cell_w // after the query
@@ -205,6 +205,8 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	switch {
 	case app.snap == nil:
 		info = "reading the file list…"
+	case ps.exact:
+		info = fmt.tprintf("gD: %d declarations named this; type to search by name", matches)
 	case pending > 0 && len(ps.query) > 0:
 		info = fmt.tprintf("%d found, indexing %d files…", matches, pending)
 	case pending > 0:

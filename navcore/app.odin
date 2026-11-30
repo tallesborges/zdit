@@ -135,6 +135,7 @@ App :: struct {
 	preview_on:   [Preview_List]bool, // each list's Preview switch
 	prefs_path:   string, // user preferences file (prefs.odin); "" saves nothing
 	nav:          Navigation, // gd / gr (navigation.odin)
+	pdecl:        Project_Decl, // gD (project_decl.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
 	keys:         Keys_Screen, // the Cmd-/ list (keys.odin)
@@ -188,6 +189,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= psym_poll(app)
 	hl_changed |= puses_poll(app)
 	hl_changed |= nav_poll(app)
+	hl_changed |= pdecl_poll(app)
 	hl_changed |= ignored_poll(app)
 	hl_changed |= key_hint_tick(app)
 	hl_changed |= chat_poll(app)
