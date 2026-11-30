@@ -45,6 +45,7 @@ Key_Context :: enum u8 {
 	Keys, // the Cmd-/ list
 	Palette, // the Cmd-P command palette
 	Projects, // the recent projects list (projects.odin)
+	Insert, // the code in Insert mode: keys type (edit.odin)
 }
 
 Key_Contexts :: bit_set[Key_Context]
@@ -78,6 +79,7 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Keys            = "keys",
 	.Palette         = "commands",
 	.Projects        = "recent projects",
+	.Insert          = "insert",
 }
 
 @(private)
@@ -183,6 +185,9 @@ Key_Action :: enum u8 {
 	Project_New_Window, // the project list: the selected folder in a new window (app)
 	Project_Close, // the project list: close the selected project of this window (app)
 	Chat_Toggle, // Cmd-L: the ZDX chat pane (app)
+	Delete_Line, // dd (edit.odin)
+	Save, // Cmd-S: write the open file's edits (app)
+	Paste, // Cmd-V: the clipboard at the cursor in the code (app)
 	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
 }
 
@@ -204,6 +209,7 @@ Key_Group :: enum u8 {
 	Search,
 	Select,
 	Symbols,
+	Edit,
 	Git,
 	Files,
 	Tabs,
@@ -221,6 +227,7 @@ KEY_GROUP_NAMES := [Key_Group]string {
 	.Search   = "Search",
 	.Select   = "Select & copy",
 	.Symbols  = "Symbols & references",
+	.Edit     = "Edit & save",
 	.Git      = "Git review",
 	.Files    = "Files & tree",
 	.Tabs     = "Tabs & windows",
@@ -239,6 +246,7 @@ KEY_GROUP_ALSO := [Key_Group]string {
 	.Search   = "find filter match",
 	.Select   = "selection visual yank clipboard",
 	.Symbols  = "declaration definition outline uses names",
+	.Edit     = "insert change type delete paste undo save write modify",
 	.Git      = "changes diff hunk",
 	.Files    = "folder sidebar explorer open",
 	.Tabs     = "buffer window close quit",
@@ -276,6 +284,21 @@ BINDINGS := [?]Binding {
 	{keys = {"w"}, does = "next word", ctx = READ, group = .Move},
 	{keys = {"b"}, does = "previous word", ctx = READ, group = .Move},
 	{keys = {"e"}, does = "end of the word", ctx = READ, also = "word end Vim", group = .Move},
+	// Editing (edit.odin).
+	{keys = {"i", "a", "I", "A", "o", "O"}, label = "i a I A o O", does = "edit: Insert mode before / after the cursor, at the line's start / end, on a new line below / above", ctx = {.Reader}, also = "insert edit type change Vim", group = .Edit},
+	{keys = {"x"}, does = "delete the character (3x: three; a selection: the selection)", ctx = READ, also = "delete remove cut edit", group = .Edit},
+	{keys = {"d d"}, does = "delete the line (3dd: three lines)", ctx = {.Reader}, act = .Delete_Line, also = "delete remove line comment edit Vim", group = .Edit},
+	{keys = {"p", "P"}, does = "put the clipboard after / before the cursor (lines: below / above)", ctx = {.Reader}, also = "paste put edit Vim", group = .Edit},
+	{keys = {"u", "Ctrl-R"}, does = "undo, redo an edit", ctx = {.Reader}, also = "undo redo edit", group = .Edit},
+	{keys = {"Cmd-S"}, does = "save the open file's edits (asks before overwriting a change on disk)", ctx = EVERYWHERE, act = .Save, also = "write save file edit", group = .Edit},
+	{keys = {"Cmd-V"}, does = "in the code: put the clipboard at the cursor", ctx = READ + {.Insert}, act = .Paste, also = "paste clipboard edit", group = .Edit},
+	{label = "type", does = "Insert mode: the text goes in at the cursor", ctx = {.Insert}, text = .Letters_And_Space, also = "insert edit type", group = .Edit},
+	{keys = {"Enter"}, does = "Insert mode: a new line (with the indentation)", ctx = {.Insert}, also = "newline return edit", group = .Edit},
+	{keys = {"Backspace", "Delete"}, does = "Insert mode: delete the character before / after the cursor", ctx = {.Insert}, also = "erase edit", group = .Edit},
+	{keys = {"Tab"}, does = "Insert mode: indent (a tab, or four spaces, as the file does)", ctx = {.Insert}, also = "indent edit", group = .Edit},
+	{keys = {"Left", "Right", "Up", "Down"}, does = "Insert mode: move the cursor", ctx = {.Insert}, also = "arrows edit", group = .Edit},
+	{keys = {"PgUp", "PgDn"}, does = "Insert mode: a page up / down", ctx = {.Insert}, also = "page edit", group = .Edit},
+	{keys = {"Esc"}, does = "Insert mode: back to Normal mode", ctx = {.Insert}, also = "normal mode edit Vim", group = .Edit},
 	{keys = {"f", "F"}, label = "f F + character", does = "to the next / previous character on the line (3fx: the third)", ctx = READ, also = "find char jump line Vim", group = .Move},
 	{keys = {"t", "T"}, label = "t T + character", does = "to just before the next / just after the previous character", ctx = READ, also = "till char jump line Vim", group = .Move},
 	{keys = {";", ","}, does = "repeat the last f F t T, the same way / the other way", ctx = READ, also = "find char again Vim", group = .Move},
@@ -611,6 +634,9 @@ key_context :: proc(app: ^App) -> Key_Context {
 	}
 	switch app.mode {
 	case .Normal:
+		if app.edit.insert && app.doc != nil {
+			return .Insert
+		}
 		return .Visual if app.visual.kind != .None else .Reader
 	case .Search:
 		return .Line_Jump if app.search_line else .Search
@@ -798,6 +824,10 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		}
 	case .Changes_Hunk_Next, .Changes_Hunk_Prev:
 		changes_hunk_step(app, act == .Changes_Hunk_Next)
+	case .Delete_Line:
+		if app.doc != nil {
+			edit_delete_lines(app, max(count, 1))
+		}
 	case .Project_Declaration:
 		if app.doc != nil {
 			pdecl_request(app)

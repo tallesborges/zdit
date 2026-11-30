@@ -50,6 +50,7 @@ session_new :: proc(st: ^State, root: string) -> ^Session {
 	nav.prefs_load(app, st.app.prefs_path)
 	nav.projects_init(app, st.app.projects.path)
 	app.copy = clipboard_copy
+	app.paste = paste_text
 	app.hl.notify = proc() {
 		perf.post_app_event()
 	}
@@ -155,6 +156,9 @@ project_close :: proc(st: ^State, root: string) -> bool {
 			nav.set_message(&st.app, "%s stays open", name)
 			return false
 		}
+	}
+	if !confirm_drop_all(st, fmt.tprintf("Close %s", name), {s}) {
+		return false
 	}
 	i := session_index(st, s)
 	if s == st.sess {

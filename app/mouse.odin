@@ -731,7 +731,7 @@ mouse_other :: proc(st: ^State, x, y, button: int, down, inside: bool) {
 	}
 	pressed := mouse.middle_tab
 	mouse.middle_tab = nil
-	if under != nil && under == pressed && nav.tab_close_at(app, i) {
+	if under != nil && under == pressed && confirm_drop_doc(st, app, under) && nav.tab_close_at(app, i) {
 		st.dirty = true
 	}
 }

@@ -259,6 +259,9 @@ preview_drop_loaded :: proc(app: ^App) {
 // and not shown now.
 @(private)
 retire_unvisited :: proc(app: ^App, d: ^Document) {
+	if doc_dirty(app, d) {
+		return // unsaved edits are never dropped
+	}
 	if cur, ok := app.docs[d.path]; ok && cur == d {
 		delete_key(&app.docs, d.path)
 	}

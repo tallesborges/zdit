@@ -18,7 +18,7 @@ import "core:time"
 // ---------------------------------------------------------------- the table itself
 
 @(private = "file")
-SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I"}
+SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete"}
 
 @(private = "file")
 is_single_key :: proc(k: string) -> bool {
@@ -192,6 +192,7 @@ Probe_State :: struct {
 	view:          View_State,
 	prefix:        Key_Prefix,
 	find:          u8, // f F t T waits for its character
+	insert:        bool, // Insert mode
 	count:         int,
 	message:       string,
 	visual:        Visual_Kind,
@@ -253,6 +254,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		view = app.view,
 		prefix = key_pending(app),
 		find = app.pending_find,
+		insert = app.edit.insert,
 		count = app.count,
 		message = strings.clone(app.message, a),
 		visual = app.visual.kind,
@@ -335,6 +337,10 @@ set_text :: proc(buf: ^[dynamic]u8, s: string) {
 @(private = "file")
 prep_reader :: proc(app: ^App) {
 	close_all(app)
+	app.edit.insert = false
+	if app.doc != nil {
+		edit_discard(app, app.doc) // the edits a key made go
+	}
 	app.mode = .Normal
 	if app.doc == nil || app.doc.path != "src/main.rs" {
 		open_path(app, "src/main.rs")
@@ -353,6 +359,9 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 	switch ctx {
 	case .Reader:
 		prep_reader(app)
+	case .Insert:
+		prep_reader(app)
+		insert_start(app, 'i')
 	case .Visual:
 		prep_reader(app)
 		visual_toggle(app, .Char)
@@ -728,6 +737,10 @@ event_spec :: proc(ev: Event) -> string {
 			return "Ctrl-U"
 		case .Ctrl_I:
 			return "Ctrl-I"
+		case .Ctrl_R:
+			return "Ctrl-R"
+		case .Delete:
+			return "Delete"
 		}
 	}
 	return ""
@@ -801,7 +814,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects}
+	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -1327,7 +1340,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 7, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

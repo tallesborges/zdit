@@ -1,5 +1,6 @@
 package navcore
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -33,6 +34,8 @@ Key :: enum {
 	Ctrl_O,
 	Ctrl_D,
 	Ctrl_U,
+	Ctrl_R, // redo (edit.odin)
+	Delete, // forward delete (Insert mode)
 	Toggle_Tree,
 	Grep, // open project-wide search
 	Changes, // open the Git changes view
@@ -147,6 +150,8 @@ App :: struct {
 	chat:         Chat, // the ZDX chat pane (chat.odin)
 	// Puts text on the clipboard; set by the UI. Returns false on failure.
 	copy:         proc(text: string) -> bool,
+	paste:        proc(allocator: runtime.Allocator) -> (string, bool), // the clipboard's text (the app); nil: none
+	edit:         Edits, // edits of the open files (edit.odin)
 }
 
 // Folder mode: lists the files in the background and focuses the folder tree.
@@ -263,6 +268,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer visual_check(app)
 	defer preview_check(app)
 	defer changes_peek_check(app)
+	defer edit_check(app)
 	ev := ev
 	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	if app.projects.open {
@@ -420,6 +426,11 @@ MAX_COUNT :: 999_999
 
 @(private)
 normal_event :: proc(app: ^App, ev: Event) {
+	edit_check(app) // a click may have left the code or started a selection
+	if app.edit.insert && app.doc != nil {
+		insert_event(app, ev) // edit.odin: keys type, Esc ends it
+		return
+	}
 	app.message = ""
 	// A count (12 of 12j) is used by the key after it, or dropped.
 	count := app.count
@@ -454,6 +465,11 @@ normal_event :: proc(app: ^App, ev: Event) {
 			jump_back(app)
 		case .Ctrl_I, .Tab:
 			jump_forward(app)
+		case .Ctrl_R:
+			if app.visual.kind == .None {
+				edit_undo(app, true)
+			}
+		case .Delete:
 		case .Ctrl_D:
 			scroll_cursor(app, max(app.rows / 2, 1))
 		case .Ctrl_U:
@@ -579,7 +595,24 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.count = count // 10zl; zz, zt, zb and the folds do not use it
 			return
 		case 'd':
-			app.pending_d = true // a count before d is dropped
+			app.pending_d = true
+			app.count = count // 3dd; d o does not use it
+			return
+		case 'i', 'a', 'I', 'A', 'o', 'O':
+			insert_start(app, e) // edit.odin; nothing with a selection
+			return
+		case 'x':
+			edit_delete_chars(app, n)
+			return
+		case 'p', 'P':
+			if app.visual.kind == .None {
+				edit_put(app, e == 'p', n)
+			}
+			return
+		case 'u':
+			if app.visual.kind == .None {
+				edit_undo(app, false)
+			}
 			return
 		case 'G':
 			line_jump(app, count if count > 0 else line_count(d))
@@ -1168,6 +1201,7 @@ pop_rune :: proc(buf: ^[dynamic]u8) {
 }
 
 app_destroy :: proc(app: ^App) {
+	edits_destroy(app)
 	delete(app.tabs)
 	keys_destroy(&app.keys)
 	projects_destroy(&app.projects)

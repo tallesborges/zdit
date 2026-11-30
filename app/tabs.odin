@@ -90,7 +90,11 @@ tab_strip :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (s: Tab_Strip) 
 		return
 	}
 	for d, i in app.tabs {
-		s.labels[i] = fit_middle(nav.tab_label(app, d), TAB_MAX_CELLS)
+		label := nav.tab_label(app, d)
+		if nav.doc_dirty(app, d) {
+			label = strings.concatenate({"● ", label}, context.temp_allocator) // unsaved edits
+		}
+		s.labels[i] = fit_middle(label, TAB_MAX_CELLS)
 		s.w[i] = (utf8.rune_count(s.labels[i]) + 2) * cw // one cell of padding each side
 	}
 	x0, x1 := l.code_x, l.code_r

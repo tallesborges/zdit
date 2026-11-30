@@ -60,7 +60,7 @@ test_global_spec :: proc(t: ^testing.T) {
 			testing.expectf(t, spec == k, "typed %s: named %q", k, spec)
 			testing.expectf(t, nav.global_action(spec) == b.act, "%s: runs %v, the table says %v", k, nav.global_action(spec), b.act)
 			_, is_event := nav.global_event(b.act)
-			testing.expectf(t, is_event || b.act == .Close || b.act == .Quit || b.act == .Copy || b.act == .New_Window || b.act == .Terminal_Toggle || b.act == .Terminal_Focus || b.act == .Terminal_Split || b.act == .Terminal_New_Tab || b.act == .Project_New_Window || b.act == .Project_Close || b.act == .Chat_Toggle || b.act == .Chat_Attach, "%s: %v runs nothing", k, b.act)
+			testing.expectf(t, is_event || b.act == .Close || b.act == .Quit || b.act == .Copy || b.act == .New_Window || b.act == .Terminal_Toggle || b.act == .Terminal_Focus || b.act == .Terminal_Split || b.act == .Terminal_New_Tab || b.act == .Project_New_Window || b.act == .Project_Close || b.act == .Chat_Toggle || b.act == .Chat_Attach || b.act == .Save || b.act == .Paste, "%s: %v runs nothing", k, b.act)
 			n += 1
 		}
 	}

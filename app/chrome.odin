@@ -88,7 +88,7 @@ chrome_title_update :: proc(st: ^State) {
 	folder := root[strings.last_index_byte(root, '/') + 1:] if len(root) > 1 else root
 	title := folder
 	if app.doc != nil {
-		title = fmt.tprintf("%s — %s", folder, app.doc.path)
+		title = fmt.tprintf("%s — %s%s", folder, app.doc.path, " ● modified" if nav.doc_dirty(app, app.doc) else "")
 	}
 	if title == chrome.title && len(title) > 0 {
 		return

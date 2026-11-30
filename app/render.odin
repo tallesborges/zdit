@@ -396,10 +396,20 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		col := nav.visual_col(d, app.view.cursor)
 		right = fmt.tprintf("%d/%d:%d", line + 1, nav.line_count(d), col + 1)
 		w := push_ui_str(r, d.path, x, y, C_FG)
+		if nav.doc_dirty(app, d) {
+			w += push_ui_str(r, "  ● modified", x + w, y, C_ACCENT)
+			if nav.doc_conflict(app, d) {
+				w += push_ui_str(r, ", changed on disk", x + w, y, C_ERROR)
+			}
+		}
 		if d.missing {
 			w += push_ui_str(r, "  deleted on disk, showing the last version", x + w, y, C_ERROR)
 		}
 		x += w + 3 * gc.cell_w
+	}
+	if app.edit.insert && app.doc != nil && app.mode == .Normal {
+		n := push_str(r, "-- INSERT --", x, y, C_ACCENT)
+		x += (n + 2) * gc.cell_w
 	}
 	if vk := app.visual.kind; vk != .None && app.doc != nil {
 		n := push_str(r, "-- VISUAL LINE --" if vk == .Line else "-- VISUAL --", x, y, C_ACCENT)
@@ -422,6 +432,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	cur_line := nav.line_of(d, v.cursor)
 	n_lines := nav.line_count(d)
+	inserting := app.edit.insert // Insert mode (navcore/edit.odin): the cursor is a bar
 	blocks := nav.inline_blocks(app) // d o: rows drawn between the lines
 	row := 0
 	text := d.text
@@ -529,7 +540,10 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 					push_rect(r, x, y, cw * gc.cell_w, gc.line_h, C_VISUAL)
 				}
 				is_cursor := p == v.cursor && app.mode == .Normal && !app.chat.keys
-				if is_cursor {
+				if is_cursor && inserting {
+					push_rect(r, x, y, insert_bar_w(gc), gc.line_h, C_CURSOR) // Insert mode: a bar before the character
+					is_cursor = false
+				} else if is_cursor {
 					push_rect(r, x, y, gc.cell_w, gc.line_h, C_CURSOR)
 				}
 				if ch != ' ' && ch != '\t' {
@@ -553,8 +567,8 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		if has_sel && le >= sel_lo && le < sel_hi && col >= v.left && col - v.left <= app.cols {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_VISUAL)
 		}
-		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys {
-			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys && col >= v.left {
+			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, insert_bar_w(gc) if inserting else gc.cell_w, gc.line_h, C_CURSOR)
 		}
 		if folded > 0 {
 			// A closed fold: how many lines it hides, after the line's text.
@@ -1131,4 +1145,9 @@ render :: proc(r: ^Renderer, layer: ^CA.MetalLayer, app: ^nav.App, l: Layout, in
 		cb->waitUntilCompleted()
 	}
 	return idx
+}
+
+// The Insert mode cursor: a bar at the left of the cell.
+insert_bar_w :: proc(gc: ^Glyph_Cache) -> int {
+	return max(2, gc.cell_w / 6)
 }

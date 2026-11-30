@@ -25,7 +25,8 @@ test_terminal_route :: proc(t: ^testing.T) {
 	for act in ([]nav.Key_Action{.Palette_Toggle, .Files_Open, .Project_Types, .Symbols, .Project_Symbols, .Grep_Open, .Changes_Open, .Reveal_Toggle, .Keys_Toggle}) {
 		testing.expectf(t, terminal_route(act) == .Navigator, "%v", act)
 	}
-	// The keys as typed: Cmd-J and Ctrl-` are the table's; Cmd-K, Cmd-V, and Ctrl-C are not.
+	// The keys as typed: Cmd-J and Ctrl-` are the table's; Cmd-K and Ctrl-C are not, and
+	// Cmd-V (the code's paste) still goes to the shell.
 	buf: [48]u8
 	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 38, "j", buf[:])), nav.Key_Action.Terminal_Toggle)
 	testing.expect_value(t, nav.global_action(global_spec(false, true, false, false, KEY_GRAVE, "`", buf[:])), nav.Key_Action.Terminal_Focus)
@@ -35,7 +36,8 @@ test_terminal_route :: proc(t: ^testing.T) {
 	testing.expect_value(t, global_spec(false, true, false, false, 8, "c", buf[:]), "") // Ctrl-C
 	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 40, "k", buf[:])), nav.Key_Action.None)
 	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 15, "r", buf[:])), nav.Key_Action.None) // Cmd-R: the shell's
-	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, 9, "v", buf[:])), nav.Key_Action.None)
+	testing.expect_value(t, terminal_route(nav.global_action(global_spec(true, false, false, false, 9, "v", buf[:]))), Terminal_Route.Shell)
+	testing.expect_value(t, terminal_route(.Save), Terminal_Route.Shell) // Cmd-S: the shell's too
 }
 
 @(test)

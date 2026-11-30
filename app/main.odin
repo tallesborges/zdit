@@ -1,4 +1,4 @@
-// zdit: read-only code navigator for macOS. AppKit window, Core Text glyphs, Metal rendering.
+// zdit: keyboard-first code navigator for macOS, with small edits (navcore/edit.odin). AppKit window, Core Text glyphs, Metal rendering.
 package main
 
 import "base:intrinsics"
@@ -302,6 +302,19 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
        copies it to the clipboard; Esc cancels.
+Edit:  small edits of the open file, as in Vim. i a I A o O start Insert mode
+       (before, after the cursor, line start, line end, new line below, above): keys
+       type, Enter keeps the indentation, Backspace/Delete erase, Tab indents as the
+       file does, Esc goes back. In Normal mode x deletes a character (a selection:
+       the selection), dd a line (3dd: three), p / P put the clipboard after / before
+       (lines: below / above), u undoes, Ctrl-R redoes; Cmd-V puts the clipboard at
+       the cursor. Nothing is written until Cmd-S: the whole file is written at once,
+       with its permissions and line breaks. A file with unsaved edits shows ● in its
+       tab and "modified" in the status bar; its edits stay while other files are
+       shown. When another program changes it meanwhile, the edits stay and Cmd-S
+       asks before overwriting; closing its tab, its project, the window, or Cmd-Q
+       asks before dropping edits. Read-only: binary and non-UTF-8 files, links, a
+       commit's diff, files deleted on disk, previews, and the chat transcript.
        A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
        selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
        back; past the end: the last line). A bare 0 is the line start. Esc cancels a
@@ -741,6 +754,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		st.test.root = root
 	}
 	st.app.copy = clipboard_copy
+	st.app.paste = paste_text
 	if opt.visual {
 		st.vtest = vtest_make(root, opt.shots)
 	}
@@ -778,6 +792,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	msgSend(nil, st.window, "setAnimationBehavior:", NS.Integer(2)) // NSWindowAnimationBehaviorNone
 	// The content view frames the navigator's view and, after Cmd-J, the terminal's.
 	the_state = st
+	window_guard_install(st) // the close button asks before unsaved edits go
 	st.term.dir = root
 	st.term.notify = proc() {
 		perf.post_app_event(TERMINAL_WAKE_EVENT)
@@ -1077,8 +1092,14 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 	}
 	#partial switch act {
 	case .Quit:
-		st.quit = true
-		st.quit_by_key = true
+		if confirm_drop_all(st, "Quit zdit", st.sessions[:]) {
+			st.quit = true
+			st.quit_by_key = true
+		}
+	case .Save:
+		edit_save_key(st)
+	case .Paste:
+		nav.edit_paste(&st.app)
 	case .Chat_Toggle:
 		if !repeat {
 			// With code selected: attach it to the message being typed (nothing is
@@ -1109,7 +1130,13 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		}
 		// Closes the focused panel first, else the active tab. Only single-file mode
 		// (no folder, no tabs) closes the window; in a folder Cmd-Q quits.
-		if !nav.close_panel(&st.app) && !nav.tab_close(&st.app) {
+		if nav.close_panel(&st.app) {
+			return
+		}
+		if d := st.app.doc; d != nil && nav.tab_index(&st.app, d) >= 0 && !confirm_drop_doc(st, &st.app, d) {
+			return
+		}
+		if !nav.tab_close(&st.app) && confirm_drop_all(st, "Quit zdit", st.sessions[:]) {
 			st.quit = true
 			st.quit_by_key = true
 		}
@@ -1232,6 +1259,8 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 		nav.handle_event(app, nav.Key.Page_Up)
 	case 121:
 		nav.handle_event(app, nav.Key.Page_Down)
+	case 117: // forward delete
+		nav.handle_event(app, nav.Key.Delete)
 	case:
 		if .Control in flags && .Shift in flags {
 			buf: [48]u8
@@ -1258,6 +1287,8 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				nav.handle_event(app, nav.Key.Ctrl_N)
 			case "i":
 				nav.handle_event(app, nav.Key.Ctrl_I)
+			case "r":
+				nav.handle_event(app, nav.Key.Ctrl_R)
 			}
 		} else {
 			for r in ev->characters()->odinString() {

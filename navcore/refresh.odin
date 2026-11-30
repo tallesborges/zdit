@@ -142,14 +142,28 @@ reload_doc :: proc(app: ^App, d: ^Document) -> ^Document {
 			}
 		}
 	}
+	if !edit_allows_reload(app, d, data) {
+		delete(data) // unsaved edits stay (edit.odin)
+		d.stale, d.missing = false, false
+		return d
+	}
 	d.stale = false
 	d.missing = false
 	if bytes.equal(data, d.text) {
 		delete(data)
 		return d
 	}
-	nd := doc_from_bytes(strings.clone(d.path), data)
+	nd := doc_replace(app, d, data)
 	nd.reloaded = true
+	return nd
+}
+
+// Replaces `d` with a new version holding `data` (owned): a reload from disk, or an
+// edit (edit.odin). Everything that points at `d` (tabs, jumps, the view, the
+// selection, previews, folds, colors) moves to the same text in the new version; `d`
+// is freed later.
+doc_replace :: proc(app: ^App, d: ^Document, data: []u8) -> ^Document {
+	nd := doc_from_bytes(strings.clone(d.path), data)
 	df := text_diff(d.text, nd.text)
 	nd.last = map_view(d, nd, df, d.last)
 	nd.has_last = d.has_last

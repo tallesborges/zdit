@@ -1,11 +1,11 @@
 # zdit
 
-Read-only, keyboard-first code navigator for macOS in Odin (AppKit + Core Text + Metal). `zdit --help` (`app/main.odin`) is the user guide; `build.sh` says how to build, test, and install.
+Keyboard-first code navigator for macOS, with small Vim-style edits, in Odin (AppKit + Core Text + Metal). `zdit --help` (`app/main.odin`) is the user guide; `build.sh` says how to build, test, and install.
 
 ## Principles
 
 - Keyboard-first, Vim-inspired. The mouse complements the keyboard; it never replaces it. Every action has a key in `navcore/keymap.odin`, so Cmd-/ and Cmd-P list it.
-- Read-only: zdit never writes the project's files or Git state. The chat's agent changes files through ZDX, not through zdit.
+- zdit writes a project file only on the user's explicit Cmd-S after an edit in the code (`navcore/edit.odin`): no autosave, and unsaved edits are never dropped or overwritten without asking. It never writes Git state. Diffs, history, previews, the chat transcript, binary and non-UTF-8 files, and links stay read-only. The chat's agent changes files through ZDX, not through zdit.
 - The UI never waits. Git, `rg`, parsing, and the ZDX engine run on worker threads. A result applies only to what it was for (the file, the thread, the selection), never by a global counter, and a stale result is dropped.
 - When zdit is not sure, it asks. For example, Cmd-W asks before closing a shell when zdit cannot tell what runs there.
 - `navcore/` holds the logic and no AppKit; `app/` holds the window, drawing, and input.
