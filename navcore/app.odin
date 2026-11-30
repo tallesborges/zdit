@@ -536,7 +536,8 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.count = count // 12gg
 			return
 		case 'z':
-			app.pending_z = true // a count before z is dropped
+			app.pending_z = true
+			app.count = count // 10zl; zz, zt, zb and the folds do not use it
 			return
 		case 'd':
 			app.pending_d = true // a count before d is dropped
@@ -571,6 +572,42 @@ line_jump :: proc(app: ^App, line: int) {
 	d := app.doc
 	l := clamp(line - 1, 0, line_count(d) - 1)
 	jump_to(app, first_non_blank(d, l), l != 0 && l != line_count(d) - 1)
+}
+
+// zl, zh: the code scrolls `n` columns right (n < 0: left), as in Vim; the line
+// numbers stay. The cursor stays where it is while it is on screen; one the scroll
+// would hide moves to the nearest column shown (kept off the edge by the same margin as
+// ensure_visible). The scroll stops at the widest line, and at the end of the cursor's
+// line: the cursor stays on screen.
+@(private)
+scroll_columns_keys :: proc(app: ^App, n: int) {
+	d := app.doc
+	if d == nil || d.binary || n == 0 {
+		return
+	}
+	v := &app.view
+	cols := max(app.cols, 1)
+	margin := min(4, cols / 4)
+	v.left = clamp(v.left + n, 0, max(doc_max_cols(d) - cols, v.left, 0))
+	line := line_of(d, v.cursor)
+	lo := v.left + margin if v.left > 0 else 0
+	hi := v.left + cols - 1 - margin
+	last := last_char(d, line)
+	col := visual_col(d, v.cursor)
+	if col < lo {
+		for v.cursor < last && visual_col(d, v.cursor) < lo {
+			v.cursor = next_cp(d.text, v.cursor)
+		}
+	} else if col > hi {
+		for v.cursor > line_start(d, line) && visual_col(d, v.cursor) > hi {
+			v.cursor = prev_cp(d.text, v.cursor)
+		}
+	}
+	col = visual_col(d, v.cursor)
+	if col < lo {
+		v.left = max(0, col - margin) // a short line: the scroll ends with its end on screen
+	}
+	v.want_col = col
 }
 
 // zz, zt, zb: the cursor line to the middle, top, or bottom of the screen; the cursor

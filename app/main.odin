@@ -293,6 +293,9 @@ Code:  hjkl, w/b, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        Line numbers are relative, as Vim's number with relativenumber: the cursor's
        line shows its number, the others how many j or k reach them (12j). A closed
        fold counts as one line; the inline diff's rows have no number.
+       zl / zh scroll the code right / left a column (10zl: 10), as in Vim; the line
+       numbers stay. The cursor stays while it is on screen, else it moves to the
+       nearest column shown; the scroll stops at the end of the cursor's line.
        Esc hides the inline diff (d o), else the search matches; n/N or a new search
        shows them again.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C

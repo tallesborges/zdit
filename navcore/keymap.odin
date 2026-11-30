@@ -134,6 +134,8 @@ Key_Action :: enum u8 {
 	Files_Open, // Space f: the Ctrl-P list
 	Keys_Open,
 	Scroll_Middle,
+	Scroll_Right, // zl: the code n columns to the left (the view right)
+	Scroll_Left, // zh
 	Scroll_Top,
 	Scroll_Bottom,
 	Tab_Next,
@@ -285,6 +287,8 @@ BINDINGS := [?]Binding {
 	{keys = {"z z"}, does = "cursor line to the middle", ctx = READ, act = .Scroll_Middle, also = "center scroll", group = .Move},
 	{keys = {"z t"}, does = "cursor line to the top", ctx = READ, act = .Scroll_Top, also = "scroll", group = .Move},
 	{keys = {"z b"}, does = "cursor line to the bottom", ctx = READ, act = .Scroll_Bottom, also = "scroll", group = .Move},
+	{keys = {"z l"}, does = "scroll right a column (10zl: 10)", ctx = READ, act = .Scroll_Right, also = "horizontal sideways long lines Vim", group = .Move},
+	{keys = {"z h"}, does = "scroll left a column (10zh: 10)", ctx = READ, act = .Scroll_Left, also = "horizontal sideways long lines Vim", group = .Move},
 	// The code: folds.
 	{keys = {"z a"}, does = "open or close the fold at the cursor", ctx = READ, act = .Fold_Toggle, also = "toggle collapse expand function block", group = .Fold},
 	{keys = {"z o"}, does = "open the fold at the cursor", ctx = READ, act = .Fold_Open, also = "expand unfold", group = .Fold},
@@ -804,6 +808,9 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		open_picker(app)
 	case .Keys_Open:
 		keys_open(app)
+	case .Scroll_Right, .Scroll_Left:
+		n := max(count, 1)
+		scroll_columns_keys(app, n if act == .Scroll_Right else -n)
 	case .Scroll_Middle, .Scroll_Top, .Scroll_Bottom:
 		if app.doc != nil {
 			scroll_cursor_line(app, 'z' if act == .Scroll_Middle else 't' if act == .Scroll_Top else 'b')
