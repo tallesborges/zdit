@@ -45,7 +45,11 @@ test_chat_view_keys :: proc(t: ^testing.T) {
 		cv_copied = strings.clone(text)
 		return true
 	}
-	defer delete(cv_copied)
+	cv_copied = "" // a test before on this thread freed its own
+	defer {
+		delete(cv_copied)
+		cv_copied = "" // the runner reuses threads: the next test must not free it again
+	}
 	device := MTL.CreateSystemDefaultDevice()
 	if !testing.expect(t, device != nil && renderer_init(&st.r, device), "no Metal device") {
 		return
@@ -291,7 +295,11 @@ test_chat_draft_visual_keys :: proc(t: ^testing.T) {
 		cv_copied = strings.clone(text)
 		return true
 	}
-	defer delete(cv_copied)
+	cv_copied = "" // a test before on this thread freed its own
+	defer {
+		delete(cv_copied)
+		cv_copied = "" // the runner reuses threads: the next test must not free it again
+	}
 	device := MTL.CreateSystemDefaultDevice()
 	if !testing.expect(t, device != nil && renderer_init(&st.r, device), "no Metal device") {
 		return
