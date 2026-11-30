@@ -40,8 +40,8 @@ state_free :: proc(st: ^State) {
 }
 
 // Sets up a new session for `root` as a normal launch does: the user's preferences and
-// recent list (the same files as the shown session), the file list, and its terminal's
-// folder. It is not shown yet.
+// recent list (the same files as the shown session), the file list, the folder's README
+// in the code (when it has one), and its terminal's folder. It is not shown yet.
 @(private = "file")
 session_new :: proc(st: ^State, root: string) -> ^Session {
 	s := new(Session)
@@ -54,6 +54,7 @@ session_new :: proc(st: ^State, root: string) -> ^Session {
 	app.hl.notify = proc() {
 		perf.post_app_event()
 	}
+	nav.open_default_file(app)
 	s.term.dir = app.root
 	s.term.notify = st.term.notify
 	s.term.no_user_config = st.term.no_user_config

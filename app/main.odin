@@ -236,8 +236,10 @@ usage :: proc() {
        zdit [folder] --bench
 
 Opens a folder (default: the current one) with a file tree on the left.
-The file is relative to the folder. Files come from Git (tracked, then untracked
-and not ignored); outside Git, from a walk of the folder.
+The file is relative to the folder. With no file named, the folder's own README.md
+(else readme.md) is shown when it has one; folders below are not searched.
+Files come from Git (tracked, then untracked and not ignored); outside Git, from a
+walk of the folder.
 Syntax colors (Tree-sitter) for Odin, Rust, Go, Markdown, Bash (.sh, .bash, .bashrc,
 and files without an extension that start with #! bash or sh), Python (.py .pyi, and
 #! python or python3), JSON, TOML, go.mod, Just, JavaScript (.js .mjs .cjs .jsx),
@@ -508,10 +510,11 @@ Any:   Space f (in the code, the tree, and the Git sidebar; elsewhere the Cmd-P
        the previous place, Space e show the current file in the tree, Cmd-B show/hide
        the tree, Cmd-Q quit.
 Window: Cmd-Shift-N opens a new window on the same folder with the file shown here, at
-       the same line and scroll (only the folder when no file is shown). It is a new
-       zdit process started from this program file; this window, its tabs, and its
-       history stay as they are. While a list previews a place, the new window opens
-       that place and the list here stays open. A held-down key opens one window.
+       the same line and scroll (only the folder, with its README, when no file is
+       shown). It is a new zdit process started from this program file; this window,
+       its tabs, and its history stay as they are. While a list previews a place, the
+       new window opens that place and the list here stays open. A held-down key
+       opens one window.
 Projects: a window holds several projects, as in Zed; one is shown. The button after
        the traffic lights (the shown project's initials on its color, its name, and a
        chevron), Cmd-Option-N, or "projects" in Cmd-P lists This Window (the shown one
@@ -520,8 +523,9 @@ Projects: a window holds several projects, as in Zed; one is shown. The button a
        filter by name or path (Space is a letter); Up/Down choose.
        Enter or a click: a project of this window is shown as it was left (its files,
        tabs, places, tree, Git sidebar, and terminal); a recent or chosen folder is
-       added to this window and shown. Cmd-Enter or the ↗ button opens the folder in a
-       new window instead (a new zdit process with its own terminal; this window stays).
+       added to this window and shown (with its README, as at launch). Cmd-Enter or
+       the ↗ button opens the folder in a new window instead (a new zdit process with
+       its own terminal; this window stays).
        Cmd-Backspace or the × button closes a project of this window: when its shell
        still runs, zdit asks first (closing ends that shell and its jobs; files are not
        touched); the last project stays (Cmd-Q quits). Esc or a click outside closes
@@ -686,6 +690,22 @@ Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file),
      earlier look. JetBrains Mono is built in; if it cannot be read, SF Mono is used).`)
 }
 
+// The file a launch shows: the one named, else in a normal session the folder's README
+// (navcore/readme.odin). False when the named file cannot be read (the reason is in
+// app.message).
+launch_open :: proc(app: ^nav.App, opt: Options, normal: bool) -> bool {
+	if len(opt.file) > 0 && !opt.selftest {
+		if !nav.open_path(app, opt.file) {
+			return false
+		}
+		app.mode = .Normal
+		app.message = ""
+	} else if len(opt.file) == 0 && normal {
+		nav.open_default_file(app)
+	}
+	return true
+}
+
 run :: proc(opt: Options, t_main: f64) -> int {
 	NS.scoped_autoreleasepool()
 	launch: Launch
@@ -738,19 +758,16 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	}
 	// The user's preferences, only for a normal session: timings and self-tests run with
 	// the defaults and never write the file.
-	if !(measure || still || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse) {
+	normal := !(measure || still || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse)
+	if normal {
 		nav.prefs_load(&st.app, prefs_path())
 		// The recent projects: this folder first (not a temporary folder).
 		nav.projects_init(&st.app, recent_projects_path())
 		nav.recent_add(st.app.projects.path, root)
 	}
-	if len(opt.file) > 0 && !opt.selftest {
-		if !nav.open_path(&st.app, opt.file) {
-			fmt.eprintfln("zdit: %s", st.app.message)
-			return 1
-		}
-		st.app.mode = .Normal
-		st.app.message = ""
+	if !launch_open(&st.app, opt, normal) {
+		fmt.eprintfln("zdit: %s", st.app.message)
+		return 1
 	}
 	if opt.selftest {
 		st.test = selftest_make(opt.file, opt.shots)
