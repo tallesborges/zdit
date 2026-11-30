@@ -607,7 +607,11 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        row adds no line break), Esc cancels. Enter opens the file reference or chip
        under the cursor, else the next one on its row; za shows or hides that chip's
        code; yy copies the cursor's line. j on the last row, or i a I A o O, go back
-       to the message. Edits there are refused: sent messages never change. Ctrl-D and Ctrl-U also scroll the transcript from the message. Esc in
+       to the message. Edits there are refused: sent messages never change.
+       Shift-Tab (in Insert or Normal mode, on any line of the message) goes to the
+       transcript at the place last read in this thread (the first time: the lowest
+       row shown); Shift-Tab there goes back to the message, its cursor and mode as
+       they were. Plain Tab still shows Threads. Ctrl-D and Ctrl-U also scroll the transcript from the message. Esc in
        Normal mode gives the keyboard to the code. Cmd-L (and a click in the input)
        comes back in Insert mode, where typing stopped when nothing moved since.
 Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel under the

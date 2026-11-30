@@ -224,6 +224,8 @@ Chat :: struct {
 	tvis:       Visual_Kind, // v or V in the transcript: from `tanchor` to the cursor
 	tanchor:    int,
 	vim_find:   u8, // f, F, t, or T typed in the transcript: its character follows
+	tfrom:      Chat_Vim, // the message's mode when the transcript took the keyboard
+	tmarks:     map[string]int, // owned keys: each thread's place last read in VIEW
 	ins_cur, ins_at, ins_len: int, // where Insert mode stopped, the cursor and length after its Esc
 	has_pending: bool, // a message waits for the subscription
 	pending_sels: [dynamic]Code_Sel, // its selections
@@ -345,6 +347,7 @@ chat_switch :: proc(app: ^App, id: string) {
 	code_sels_free(&c.pending_sels)
 	clear(&c.expanded)
 	c.peek, c.anchor_cols = 0, 0
+	c.focus, c.tvis = .Draft, .None // the transcript's cursor belongs to the thread left
 	chat_models_clear(&c.models) // the picked model belongs to the thread left
 	c.pick, c.pick_wanted = .None, .None
 	chat_items_clear(c)

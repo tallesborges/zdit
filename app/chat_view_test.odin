@@ -146,3 +146,123 @@ test_chat_view_keys :: proc(t: ^testing.T) {
 	testing.expect(t, app.doc != nil && app.doc.path == "src/util.odin")
 	testing.expect(t, !c.keys)
 }
+
+// Shift-Tab with real keys: from a multiline message in Insert mode (on its second
+// line, where k would not reach the transcript) to the transcript, the first time at
+// the lowest row shown; back to the message in Insert mode, its cursor where it was, so
+// typing goes on there. From Normal mode the same, and the transcript comes back at the
+// place last read. Another thread starts at its own first place. Plain Tab still shows
+// Threads, where Shift-Tab does nothing; an open picker keeps the key; an empty
+// transcript keeps the keyboard in the message. Nothing in the transcript changes.
+@(test)
+test_chat_view_shift_tab :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zcst-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	gc := &st.r.gc
+	gc.cell_w, gc.line_h, gc.scale = 16, 32, 2
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	st.px_w, st.px_h = 2400, 1400
+	c := &app.chat
+	c.shown, c.started, c.root, c.keys = true, true, app.root, true // no engine: the transcript only
+	c.socket = strings.clone(fmt.tprintf("%s/none.sock", dir))
+	c.thread_id = strings.clone("thread-a")
+	relayout :: proc(st: ^State) {st.layout = layout(&st.app, &st.r.gc, st.px_w, st.px_h)}
+	shift_tab :: proc(st: ^State) {
+		handle_key(st, key_event("\x19", "\x19", 48, {.Shift}))
+		relayout(st)
+	}
+	tab :: proc(st: ^State) {
+		handle_key(st, key_event("\t", "\t", 48, {}))
+		relayout(st)
+	}
+	type :: proc(st: ^State, s: string) {
+		for ch in s {
+			buf := [1]u8{u8(ch)}
+			handle_key(st, key_event(string(buf[:]), string(buf[:]), 0, {}))
+			relayout(st)
+		}
+	}
+	draft :: proc(c: ^nav.Chat) -> string {return string(c.input[:])}
+
+	// An empty transcript: the message keeps the keyboard.
+	relayout(st)
+	nav.chat_input_insert(c, "first line\nsecond")
+	shift_tab(st)
+	testing.expect(t, c.focus == .Draft && c.vim == .Insert)
+	testing.expect(t, strings.contains(c.status, "empty"), c.status)
+
+	it := nav.Chat_Item{kind = .Agent, who = strings.clone("Z", runtime.heap_allocator())}
+	append(&it.text, ..transmute([]u8)string("One reply line.\nTwo reply line.\nThree reply line."))
+	append(&c.items, it)
+	c.dirty = true
+	nav.chat_poll(app)
+	relayout(st)
+	before := strings.clone(string(c.doc.text), context.temp_allocator)
+
+	// Insert mode, the second line: Shift-Tab reads the transcript from its lowest row.
+	cur := c.cur
+	testing.expect_value(t, cur, len(draft(c)))
+	shift_tab(st)
+	testing.expect(t, c.focus == .Transcript && c.vim == .Normal)
+	testing.expect(t, strings.has_prefix(string(c.doc.text[c.tpos:]), "Three"), string(c.doc.text[c.tpos:]))
+	type(st, "kw") // to "reply" of the second line
+	read := c.tpos
+	testing.expect(t, strings.has_prefix(string(c.doc.text[read:]), "reply line.\nThree"))
+	testing.expect_value(t, c.cur, cur)
+	// Back: Insert mode, the cursor where it was; typing goes on there.
+	shift_tab(st)
+	testing.expect(t, c.focus == .Draft && c.vim == .Insert && c.cur == cur)
+	type(st, "!")
+	testing.expect_value(t, draft(c), "first line\nsecond!")
+
+	// Normal mode on the second line: the transcript at the place last read.
+	handle_key(st, key_event("\x1b", "\x1b", 53, {}))
+	relayout(st)
+	testing.expect(t, c.vim == .Normal && c.focus == .Draft)
+	type(st, "0")
+	cur = c.cur
+	shift_tab(st)
+	testing.expect(t, c.focus == .Transcript && c.tpos == read)
+	type(st, "j")
+	read = c.tpos
+	shift_tab(st)
+	testing.expect(t, c.focus == .Draft && c.vim == .Normal && c.cur == cur)
+	type(st, "x") // Normal mode keys work on the message again
+	testing.expect_value(t, draft(c), "first line\necond!")
+
+	// Plain Tab: Threads; Shift-Tab there does nothing; Tab back to the chat.
+	tab(st)
+	testing.expect(t, c.tab == .Threads)
+	shift_tab(st)
+	testing.expect(t, c.tab == .Threads && c.focus == .Draft)
+	tab(st)
+	testing.expect(t, c.tab == .Chat)
+	// A picker keeps the key.
+	c.pick = .Model
+	shift_tab(st)
+	testing.expect(t, c.focus == .Draft && c.pick == .Model)
+	c.pick = .None
+
+	// Another thread: its own first place; the first thread's place comes back.
+	delete(c.thread_id)
+	c.thread_id = strings.clone("thread-b")
+	shift_tab(st)
+	testing.expect(t, strings.has_prefix(string(c.doc.text[c.tpos:]), "Three"))
+	shift_tab(st)
+	delete(c.thread_id)
+	c.thread_id = strings.clone("thread-a")
+	shift_tab(st)
+	testing.expect_value(t, c.tpos, read)
+	shift_tab(st)
+	testing.expect_value(t, string(c.doc.text), before)
+}

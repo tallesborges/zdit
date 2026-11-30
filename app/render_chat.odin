@@ -248,15 +248,15 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case c.peek > 0 && c.peek <= len(c.draft):
 		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript && c.tvis != .None:
-		status = "move to select · y copy · Esc cancel"
+		status = "move to select · y copy · Esc cancel · ⇧Tab message"
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript:
-		status = "hjkl w b e move · v select · Enter open · za code · yy copy · i message · Esc code"
+		status = "hjkl w b e move · v select · Enter open · yy copy · ⇧Tab message · Esc code"
 	case len(status) == 0 && c.keys && c.vim == .Normal:
-		status = "i/a type · hjkl w b e move · d c y x p edit · u undo · k up · Esc code"
+		status = "i/a type · hjkl w b e move · d c y x p edit · u undo · ⇧Tab read · Esc code"
 	case len(status) == 0 && c.keys && len(c.draft) > 0:
 		status = "Enter sends · on a chip: Ctrl-E its code, Ctrl-G open · Esc Normal mode"
 	case len(status) == 0 && c.keys:
-		status = "Enter sends · Esc Normal mode · Ctrl-L model · Cmd-N new · Tab threads"
+		status = "Enter sends · Esc Normal mode · ⇧Tab read · Ctrl-L model · Tab threads"
 	}
 	sx := g.text_x
 	if c.keys && c.tab == .Chat && c.pick == .None {
@@ -1037,6 +1037,13 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 					nav.chat_pick_type(c, string(buf[:n]))
 				}
 			}
+		}
+		return
+	}
+	if code == 48 && shift {
+		// Shift-Tab: the message and the transcript take turns (plain Tab: Threads).
+		if c.tab == .Chat {
+			nav.chat_view_toggle(app)
 		}
 		return
 	}

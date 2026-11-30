@@ -38,6 +38,8 @@ import "core:unicode/utf8"
 //   za                                  show or hide the code of that chip
 //   yy                                  copy the cursor's line to the clipboard
 //   i a I A o O                         back to the message, in Insert mode
+// Shift-Tab (chat_view_toggle) goes from the message, in either mode, to the transcript
+// at the place last read in the thread, and back to the message as it was.
 // Ctrl-D and Ctrl-U scroll the transcript half a page from the message too. Deleted and
 // copied text stays in the chat's own register, not the clipboard. Sent messages are
 // never changed.
@@ -333,6 +335,10 @@ chat_undo :: proc(c: ^Chat, redo: bool) {
 
 // Frees the modes' state (chat_stop).
 chat_vim_free :: proc(c: ^Chat) {
+	for k in c.tmarks {
+		delete(k)
+	}
+	delete(c.tmarks)
 	chat_reg_free(&c.reg)
 	chat_snaps_clear(&c.undo)
 	delete(c.undo)
@@ -681,6 +687,7 @@ chat_vim_ctrl :: proc(app: ^App, r: rune) -> bool {
 		n := half if r == 'd' else -half
 		if c.focus == .Transcript {
 			chat_trow_move(app, n)
+			chat_tmark(c)
 		} else {
 			chat_scroll(c, n, len(c.rows))
 		}
@@ -814,8 +821,57 @@ chat_vim_enter_transcript :: proc(app: ^App) {
 	c.twant = c.want // the message's column
 	c.tpos = chat_row_at(c, row, c.twant)
 	c.tvis = .None
-	c.focus = .Transcript
+	c.focus, c.tfrom = .Transcript, c.vim
 	chat_trow_show(c)
+	chat_tmark(c)
+}
+
+// Records the cursor as this thread's place last read in the transcript.
+@(private = "file")
+chat_tmark :: proc(c: ^Chat) {
+	if c.doc == nil {
+		return
+	}
+	if _, ok := c.tmarks[c.thread_id]; !ok {
+		c.tmarks[strings.clone(c.thread_id)] = 0
+	}
+	c.tmarks[c.thread_id] = c.tpos
+}
+
+// Shift-Tab in the Chat tab. From the message (Insert or Normal mode, any line): the
+// transcript, at the place last read in this thread, else (the first time) at the
+// start of the lowest row on screen. From the transcript: the message, its cursor and
+// mode as they were. An empty transcript keeps the keyboard in the message.
+chat_view_toggle :: proc(app: ^App) {
+	c := &app.chat
+	if c.tab != .Chat || c.pick != .None {
+		return
+	}
+	chat_vim_reset(c)
+	c.vim_find = 0
+	if c.focus == .Transcript {
+		chat_tmark(c)
+		chat_tleave(c)
+		c.vim = c.tfrom
+		chat_set_status(c, "", false)
+		return
+	}
+	rows := chat_trows(c)
+	if c.doc == nil || len(rows) == 0 {
+		chat_set_status(c, "nothing to read yet: the conversation is empty", false)
+		return
+	}
+	if pos, ok := c.tmarks[c.thread_id]; ok {
+		c.tpos = valid_cursor(c.doc, pos)
+		c.twant = chat_row_col(c, chat_trow(c), c.tpos)
+	} else {
+		row := max(min(c.scroll + max(c.view_rows, 1) - 1, len(rows) - 1), 0)
+		c.tpos, c.twant = rows[row][0], 0
+	}
+	c.tvis = .None
+	c.focus, c.tfrom, c.vim = .Transcript, c.vim, .Normal
+	chat_trow_show(c)
+	chat_tmark(c)
 }
 
 // The selection in the transcript: bytes [lo, hi) of c.doc.
@@ -850,6 +906,7 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 		chat_tleave(c)
 		return
 	}
+	defer chat_tmark(c)
 	d := c.doc
 	if c.vim_find != 0 {
 		// f, F, t, T: this key is the character (another key cancels).
