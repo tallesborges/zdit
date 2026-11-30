@@ -155,8 +155,8 @@ Key_Action :: enum u8 {
 	Fold_Close, // zc
 	Fold_Close_All, // zM
 	Fold_Open_All, // zR
-	// Global shortcuts (Cmd, Ctrl-Shift, and Ctrl-`): global_event, or the app for the
-	// last six.
+	// Global shortcuts (Cmd, Ctrl-Shift, and Ctrl-`): global_event, or the app for Close,
+	// Quit, Copy, New_Window, the Terminal_ actions, and the ones marked (app).
 	Palette_Toggle,
 	Tree_Toggle,
 	Changes_Open,
@@ -178,6 +178,7 @@ Key_Action :: enum u8 {
 	Project_New_Window, // the project list: the selected folder in a new window (app)
 	Project_Close, // the project list: close the selected project of this window (app)
 	Chat_Toggle, // Cmd-L: the ZDX chat pane (app)
+	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -496,6 +497,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-D"}, does = "split the terminal right: a new shell beside it (two at most)", ctx = EVERYWHERE, act = .Terminal_Split, also = "split pane side by side shell Zed", group = .Terminal},
 	{keys = {"Cmd-N"}, does = "a new shell in a new terminal tab", ctx = EVERYWHERE, act = .Terminal_New_Tab, also = "new tab shell console Zed", group = .Terminal},
 	{keys = {"Cmd-L"}, does = "the ZDX chat pane (again: hide); with code selected, a chip of it at the message's cursor", ctx = EVERYWHERE, act = .Chat_Toggle, also = "zdx agent ai assistant conversation threads Cursor", group = .Chat},
+	{keys = {"Cmd-Shift-."}, does = "the selected code as a chip at the chat message's cursor (Cmd-Shift->; as Cmd-L, but never opens or hides the pane alone)", ctx = EVERYWHERE, act = .Chat_Attach, also = "Cmd-Shift-> ⌘⇧> add selection attach chip zdx agent ai Cursor", group = .Chat},
 	{keys = {"Cmd-N"}, does = "in the chat pane: a new conversation", ctx = EVERYWHERE, also = "new chat thread", group = .Chat, chat = true},
 	{keys = {"Tab"}, does = "in the chat pane: this project's conversations (Enter switches)", ctx = EVERYWHERE, also = "threads switch change chat history resume", group = .Chat, chat = true},
 	{keys = {"Ctrl-L"}, does = "in the chat pane: this thread's model (or a mode, or the default)", ctx = EVERYWHERE, also = "model picker switch llm provider fast smart", group = .Chat, chat = true},

@@ -527,6 +527,8 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        kept, partial lines too. Esc Esc gives the keyboard to the code and the message's
        cursor waits there, so text and chips mix: type, Esc Esc, select, Cmd-L, type
        on (moved in Normal mode first: the chip goes before the cursor's character).
+       Cmd-Shift-> (Cmd-Shift-.) does the same as Cmd-L with code selected; with
+       nothing selected it only says so: it never opens or hides the pane.
        In the message a chip is one character: Left/Right and Option-Left/Right step
        over it, Backspace or Delete removes it. With the cursor on a chip (just after
        it, else just before it), Ctrl-E shows its code in place of the transcript
@@ -1045,6 +1047,8 @@ KEY_RETURN :: 36
 KEY_DELETE :: 51 // Backspace
 KEY_KEYPAD_ENTER :: 76
 
+CHAT_ATTACH_HINT :: "no code selected: select it in the code (v, V, or a drag), then Cmd-Shift-> or Cmd-L adds it to the chat"
+
 // Runs a global shortcut of the table (nav.BINDINGS).
 run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 	if k, ok := nav.global_event(act); ok {
@@ -1064,6 +1068,18 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 			}
 			if st.app.chat.keys {
 				chat_take_keys(st)
+			}
+		}
+	case .Chat_Attach:
+		// Cmd-Shift-> (Cmd-Shift-.): only the attach half of Cmd-L. Without a selection
+		// it says how, and the pane stays as it is.
+		if !repeat {
+			if nav.chat_attach_selection(&st.app) {
+				chat_take_keys(st)
+			} else if st.app.chat.keys {
+				nav.chat_set_status(&st.app.chat, CHAT_ATTACH_HINT, false)
+			} else {
+				nav.set_message(&st.app, "%s", CHAT_ATTACH_HINT)
 			}
 		}
 	case .Close:

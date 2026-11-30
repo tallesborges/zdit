@@ -985,3 +985,125 @@ test_chat_button :: proc(t: ^testing.T) {
 	chrome_tick(st)
 	testing.expect(t, !c.shown)
 }
+
+// Cmd-Shift-> (Cmd-Shift-., named by its US key code) through the real key handler: with
+// code selected it does what Cmd-L does (a chip at the message's cursor, where typing
+// stopped, the keyboard in the message, nothing sent). With nothing selected it only
+// says how, from the code and from the chat, and never opens, hides, or sends. Cmd-. is
+// not a zdit key; in the terminal the key stays the shell's; Cmd-L is unchanged.
+@(test)
+test_chat_attach_alias :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zca-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.make_directory(fmt.tprintf("%s/src", dir))
+	_ = os.write_entire_file(fmt.tprintf("%s/src/cart.py", dir), "def cart_total(items, tax=0.08):\n    return round(sum(items) * (1 + tax), 2)\n")
+	f := fake_start(dir)
+	defer fake_stop(f)
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	gc := &st.r.gc
+	gc.cell_w, gc.line_h, gc.scale = CW, LH, 2
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	app.chat.socket = strings.clone(f.path)
+	c := &app.chat
+	wait :: proc(app: ^nav.App, done: proc(app: ^nav.App) -> bool) -> bool {
+		start := time.tick_now()
+		for time.duration_seconds(time.tick_since(start)) < 5 {
+			nav.app_tick(app)
+			if done(app) {
+				return true
+			}
+			time.sleep(2 * time.Millisecond)
+		}
+		return false
+	}
+	submits :: proc(f: ^Fake) -> int {
+		sync.mutex_lock(&f.mutex)
+		defer sync.mutex_unlock(&f.mutex)
+		return len(f.submits)
+	}
+	PERIOD :: 47
+	alias :: proc(st: ^State) {
+		handle_key(st, key_event(">", ">", PERIOD, {.Command, .Shift}))
+		st.layout = layout(&st.app, &st.r.gc, 2400, 1400)
+	}
+	type :: proc(st: ^State, s: string) {
+		for ch in s {
+			buf, n := utf8.encode_rune(ch)
+			handle_key(st, key_event(string(buf[:n]), string(buf[:n]), 0, {}))
+		}
+	}
+	esc :: proc(st: ^State) {handle_key(st, key_event("\x1b", "\x1b", 53, {}))}
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.files_done}))
+	testing.expect(t, nav.open_path(app, "src/cart.py"))
+	app.mode = .Normal
+	st.layout = layout(app, gc, 2400, 1400)
+
+	// The name: Shift names the key by its code, so the typed ">" is Cmd-Shift-.;
+	// Cmd-. alone is free.
+	buf: [48]u8
+	testing.expect_value(t, global_spec(true, false, false, true, PERIOD, ">", buf[:]), "Cmd-Shift-.")
+	testing.expect_value(t, nav.global_action("Cmd-Shift-."), nav.Key_Action.Chat_Attach)
+	testing.expect_value(t, global_spec(true, false, false, false, PERIOD, ".", buf[:]), "Cmd-.")
+	testing.expect_value(t, nav.global_action("Cmd-."), nav.Key_Action.None)
+	testing.expect_value(t, terminal_route(.Chat_Attach), Terminal_Route.Shell)
+
+	// Nothing selected, from the code: the hint; the pane stays hidden, nothing starts.
+	alias(st)
+	testing.expect(t, !c.shown && !c.keys && !c.started)
+	testing.expect_value(t, app.message, CHAT_ATTACH_HINT)
+	// Cmd-. does nothing.
+	handle_key(st, key_event(".", ".", PERIOD, {.Command}))
+	testing.expect(t, !c.shown && !c.keys && app.mode == .Normal)
+
+	// V and Cmd-Shift->: the chip in the message, the keyboard there, nothing sent.
+	type(st, "V")
+	testing.expect(t, app.visual.kind != .None)
+	alias(st)
+	testing.expect(t, c.shown && c.keys && c.vim == .Insert)
+	testing.expect(t, app.visual.kind == .None)
+	testing.expect_value(t, len(c.draft), 1)
+	testing.expect_value(t, string(c.input[:]), nav.SEL_CHIP)
+	testing.expect_value(t, nav.code_sel_chip(c.draft[0]), "cart.py:1")
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.sub_ready}))
+
+	// Text, then Esc Esc to the code, line 2 selected: the second chip goes where typing
+	// stopped, after the text.
+	type(st, " vs ")
+	esc(st)
+	esc(st)
+	testing.expect(t, c.shown && !c.keys)
+	type(st, "jV")
+	alias(st)
+	testing.expect(t, c.keys && len(c.draft) == 2)
+	testing.expect_value(t, string(c.input[:]), nav.SEL_CHIP + " vs " + nav.SEL_CHIP)
+	testing.expect_value(t, c.cur, len(c.input))
+
+	// From the chat, nothing selected: the hint in the chat; the pane, the keyboard, and
+	// the message stay.
+	alias(st)
+	testing.expect(t, c.shown && c.keys && len(c.draft) == 2)
+	testing.expect_value(t, c.status, CHAT_ATTACH_HINT)
+	testing.expect_value(t, string(c.input[:]), nav.SEL_CHIP + " vs " + nav.SEL_CHIP)
+
+	// From the code with the pane shown and nothing selected: still only the hint (Cmd-L
+	// would take the keyboard to the pane).
+	esc(st)
+	esc(st)
+	testing.expect(t, c.shown && !c.keys)
+	alias(st)
+	testing.expect(t, c.shown && !c.keys)
+	handle_key(st, key_event("l", "l", 37, {.Command}))
+	testing.expect(t, c.shown && c.keys)
+	handle_key(st, key_event("l", "l", 37, {.Command}))
+	testing.expect(t, !c.shown)
+	testing.expect_value(t, submits(f), 0)
+}
