@@ -61,7 +61,7 @@ test_global_spec :: proc(t: ^testing.T) {
 			testing.expectf(t, spec == k, "typed %s: named %q", k, spec)
 			testing.expectf(t, nav.global_action(spec) == b.act, "%s: runs %v, the table says %v", k, nav.global_action(spec), b.act)
 			_, is_event := nav.global_event(b.act)
-			testing.expectf(t, is_event || b.act == .Close || b.act == .Quit || b.act == .Copy || b.act == .New_Window || b.act == .Terminal_Toggle || b.act == .Terminal_Focus || b.act == .Terminal_Split || b.act == .Terminal_New_Tab || b.act == .Project_New_Window || b.act == .Project_Close || b.act == .Chat_Toggle || b.act == .Chat_Attach || b.act == .Save || b.act == .Paste, "%s: %v runs nothing", k, b.act)
+			testing.expectf(t, is_event || b.act == .Close || b.act == .Quit || b.act == .Copy || b.act == .New_Window || b.act == .Terminal_Toggle || b.act == .Terminal_Focus || b.act == .Terminal_Split || b.act == .Terminal_New_Tab || b.act == .Project_New_Window || b.act == .Project_Close || b.act == .Chat_Toggle || b.act == .Chat_Attach || b.act == .Save || b.act == .Paste || b.act == .Open_Chooser, "%s: %v runs nothing", k, b.act)
 			n += 1
 		}
 	}
@@ -260,10 +260,14 @@ test_sheet_place :: proc(t: ^testing.T) {
 	}
 }
 
-// The IntelliJ keys, by their modifiers, through handle_key: Cmd-O Go to type,
-// Cmd-Option-O all symbols; Ctrl-O and Cmd-Ctrl-O are not them. Cmd-Shift-O and Ctrl-P
-// open nothing (Space f is the file list). Cmd-R is not a zdit key (gs is this file's
-// symbols). Cmd-P is the palette.
+// The O keys, by their modifiers, through handle_key: Cmd-O the system's chooser (here
+// a stand-in that cancels: nothing changes), Cmd-Shift-O the project list, Cmd-Option-O
+// all symbols; Go to type is the palette's "types in all files"; Ctrl-O and Cmd-Ctrl-O
+// are not them. Ctrl-P opens nothing (Space f is the file list). Cmd-R is not a zdit key
+// (gs is this file's symbols). Cmd-P is the palette.
+@(thread_local, private = "file")
+ij_chooser_asked: int
+
 @(test)
 test_intellij_keys :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -272,8 +276,8 @@ test_intellij_keys :: proc(t: ^testing.T) {
 	spec :: proc(cmd, ctrl, opt, shift: bool, code: u16, chars: string, buf: []u8) -> nav.Key_Action {
 		return nav.global_action(global_spec(cmd, ctrl, opt, shift, code, chars, buf))
 	}
-	testing.expect_value(t, spec(true, false, false, false, o, "o", buf[:]), nav.Key_Action.Project_Types)
-	testing.expect_value(t, spec(true, false, false, true, o, "O", buf[:]), nav.Key_Action.None)
+	testing.expect_value(t, spec(true, false, false, false, o, "o", buf[:]), nav.Key_Action.Open_Chooser)
+	testing.expect_value(t, spec(true, false, false, true, o, "O", buf[:]), nav.Key_Action.Projects_Open)
 	testing.expect_value(t, spec(true, false, true, false, o, "ø", buf[:]), nav.Key_Action.Project_Symbols)
 	testing.expect_value(t, spec(true, false, true, true, o, "Ø", buf[:]), nav.Key_Action.None) // Cmd-Option-Shift-O
 	testing.expect_value(t, spec(true, true, false, false, o, "o", buf[:]), nav.Key_Action.None) // Cmd-Ctrl-O
@@ -303,13 +307,28 @@ test_intellij_keys :: proc(t: ^testing.T) {
 		nav.handle_event(&st.app, nav.Key.Escape)
 		testing.expect_value(nil, st.app.mode, nav.Mode.Normal)
 	}
+	st.choose_open = proc(start: string) -> (string, bool) {
+		ij_chooser_asked += 1
+		return "", false
+	}
+	ij_chooser_asked = 0
 	handle_key(st, key_event("o", "o", o, {.Command}))
+	testing.expect_value(t, ij_chooser_asked, 1)
+	testing.expect(t, app.mode == .Normal && app.doc != nil && app.doc.path == "main.rs")
+	// Go to type: the palette's command.
+	handle_key(st, key_event("p", "p", 35, {.Command}))
+	for ch in "types in all" {
+		handle_key(st, key_event(fmt.tprintf("%c", ch), fmt.tprintf("%c", ch), 0, {}))
+	}
+	handle_key(st, key_event("\r", "\r", KEY_RETURN, {}))
 	testing.expect(t, app.mode == .Project_Symbols && app.psym.types)
 	handle_key(st, key_event("ø", "o", o, {.Command, .Option})) // in the list: switches
 	testing.expect(t, app.mode == .Project_Symbols && !app.psym.types)
 	esc(st)
 	handle_key(st, key_event("O", "O", o, {.Command, .Shift}))
-	testing.expect_value(t, app.mode, nav.Mode.Normal)
+	testing.expect(t, app.projects.open)
+	nav.handle_event(app, nav.Key.Escape)
+	testing.expect(t, !app.projects.open && app.mode == .Normal)
 	handle_key(st, key_event("r", "r", 15, {.Command})) // Cmd-R: nothing
 	testing.expect(t, app.mode == .Normal && !app.keys.open)
 	testing.expect_value(t, spec(true, false, false, false, 15, "r", buf[:]), nav.Key_Action.None)

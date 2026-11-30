@@ -12,7 +12,7 @@ import "core:unicode/utf8"
 // they never read or write the user's file. Folders under the system's temporary
 // folders are not recorded (test fixtures, throwaway clones).
 //
-// The project list (Cmd-Option-N, the project button in the title bar, or "projects"
+// The project list (Cmd-Shift-O or Cmd-Option-N, the project button in the title bar, or "projects"
 // in Cmd-P) shows two parts over the view: This Window, the projects open in this
 // window (the app sets them: projects_set_window; the shown one is marked), and Recent
 // Projects, the recent folders that are not open here and still exist. The last row is

@@ -149,8 +149,8 @@ test_project_badge :: proc(t: ^testing.T) {
 // Cmd-Enter on a recent folder starts `exe -- folder` (spaces and shell characters as
 // one argument) and leaves this window as it was. Open Folder… with Cmd-Enter asks the
 // chooser: a cancel does nothing, a folder opens in a new window. A folder that is gone
-// is reported and leaves the list; one that cannot be read is reported. Cmd-O is still
-// Go to Type.
+// is reported and leaves the list; one that cannot be read is reported. Cmd-Shift-O
+// opens the list too; Cmd-O is the file and folder chooser.
 @(test)
 test_project_launch :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -171,7 +171,8 @@ test_project_launch :: proc(t: ^testing.T) {
 	testing.expect_value(t, global_spec(true, false, true, false, n, "˜", buf[:]), "Cmd-Option-N")
 	testing.expect_value(t, terminal_route(.Projects_Open), Terminal_Route.Navigator)
 	o: u16 = 31 // O
-	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, o, "o", buf[:])), nav.Key_Action.Project_Types)
+	testing.expect_value(t, nav.global_action(global_spec(true, false, false, false, o, "o", buf[:])), nav.Key_Action.Open_Chooser)
+	testing.expect_value(t, nav.global_action(global_spec(true, false, false, true, o, "O", buf[:])), nav.Key_Action.Projects_Open)
 	// Cmd-Enter and Cmd-Backspace as typed (Return and Delete type control characters);
 	// in the terminal they stay the shell's.
 	testing.expect_value(t, global_spec(true, false, false, false, KEY_RETURN, "\r", buf[:]), "Cmd-Enter")

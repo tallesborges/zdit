@@ -59,6 +59,9 @@ State :: struct {
 	// The folder chooser of the project list's "Open Folder…": the folder, or ok =
 	// false when cancelled. nil: choose_folder_panel. Tests answer instead.
 	choose:    proc(start: string) -> (dir: string, ok: bool),
+	// Cmd-O's chooser (files and folders): the path, or ok = false when cancelled.
+	// nil: choose_open_panel. Tests answer instead.
+	choose_open: proc(start: string) -> (path: string, ok: bool),
 	// Asks the user to confirm (a modal alert); true: the `yes` button. nil: ask_alert.
 	// Tests answer instead.
 	ask:       proc(title, info, yes: string) -> bool,
@@ -432,11 +435,12 @@ Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, O
        8 MiB, binary files, and files whose symbols take over 5 s are skipped. In the
        code and the tree, gs opens this file's list and gS the Cmd-Shift-R one (Zed Vim
        mode keys); the Cmd-P palette lists both there (type "symbols").
-       Cmd-O (IntelliJ: Go to Type) is the same list from the same index with only
-       type declarations: structs, classes, enums, unions, interfaces, traits, and
-       type aliases. Cmd-Option-O (IntelliJ: Go to Symbol) is Cmd-Shift-R. From one of
-       the two lists the other key switches the filter and keeps the query; Enter,
-       Esc, Ctrl-O, and the Preview switch work the same in both.
+       "types in all files" in the Cmd-P palette (IntelliJ: Go to Type) is the same
+       list from the same index with only type declarations: structs, classes, enums,
+       unions, interfaces, traits, and type aliases. It has no key of its own.
+       Cmd-Option-O (IntelliJ: Go to Symbol) is Cmd-Shift-R; from the types list it
+       switches to all declarations and keeps the query. Enter, Esc, Ctrl-O, and the
+       Preview switch work the same in both.
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
        Go, Odin, Bash, Swift, Kotlin; current file only). Names match by text, with
        scopes from the syntax tree: a local wins over a file-level name, p.x looks for
@@ -541,9 +545,15 @@ Window: Cmd-Shift-N opens a new window on the same folder with the file shown he
        its tabs, and its history stay as they are. While a list previews a place, the
        new window opens that place and the list here stays open. A held-down key
        opens one window.
+Open:  Cmd-O opens a file or a folder with the system's chooser. A folder is a project of
+       this window: shown as it was left when it is open here, else added with its
+       README. A file opens in the project of this window that holds it, else in the
+       recent project that holds it, else in its folder (both added here). Cancel
+       changes nothing; other projects, their edits, and their terminals stay as they
+       are.
 Projects: a window holds several projects, as in Zed; one is shown. The button after
        the traffic lights (the shown project's initials on its color, its name, and a
-       chevron), Cmd-Option-N, or "projects" in Cmd-P lists This Window (the shown one
+       chevron), Cmd-Shift-O (or Cmd-Option-N), or "projects" in Cmd-P lists This Window (the shown one
        has a check mark) and Recent Projects (the folders zdit opened that are not open
        here and still exist), then Open Folder… (the system's folder chooser). Type to
        filter by name or path (Space is a letter); Up/Down choose.
@@ -678,7 +688,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        In the terminal, keys go to the shown shell of that group (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
        Cmd-D, Cmd-W, Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
-       Cmd-Shift-[; Cmd-P (the command palette), Cmd-T, Cmd-O,
+       Cmd-Shift-[; Cmd-P (the command palette), Cmd-T, Cmd-O, Cmd-Shift-O,
        Cmd-Option-O, Cmd-Shift-F, Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and
        Cmd-/ give the keyboard to the code and open their view there. When a shell
        exits its tab closes (its group too when it was the last one there); with the
@@ -1227,6 +1237,10 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 	case .New_Window:
 		if !repeat {
 			new_window(st)
+		}
+	case .Open_Chooser:
+		if !repeat {
+			open_chooser(st)
 		}
 	case .Project_New_Window:
 		if !repeat && st.app.projects.open {

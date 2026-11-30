@@ -10,7 +10,7 @@ import "../perf"
 
 // Projects in one window, as Zed's: each is a session (its navigator: files, tabs,
 // places, tree, Git sidebar; and its terminal with its shell and jobs), and one is
-// shown. The project list (Cmd-Option-N, the title bar switcher) switches between them,
+// shown. The project list (Cmd-Shift-O or Cmd-Option-N, the title bar switcher) switches between them,
 // adds a recent or chosen folder (or shows it when it is already open here), and closes
 // one. Keys, clicks, and drawing go to the shown session only.
 //
@@ -41,9 +41,10 @@ state_free :: proc(st: ^State) {
 
 // Sets up a new session for `root` as a normal launch does: the user's preferences and
 // recent list (the same files as the shown session), the file list, the folder's README
-// in the code (when it has one), and its terminal's folder. It is not shown yet.
+// in the code (when it has one, and `readme`), and its terminal's folder. It is not
+// shown yet.
 @(private = "file")
-session_new :: proc(st: ^State, root: string) -> ^Session {
+session_new :: proc(st: ^State, root: string, readme := true) -> ^Session {
 	s := new(Session)
 	app := &s.app
 	nav.app_init(app, strings.clone(root))
@@ -54,7 +55,9 @@ session_new :: proc(st: ^State, root: string) -> ^Session {
 	app.hl.notify = proc() {
 		perf.post_app_event()
 	}
-	nav.open_default_file(app)
+	if readme {
+		nav.open_default_file(app)
+	}
 	s.term.dir = app.root
 	s.term.notify = st.term.notify
 	s.term.no_user_config = st.term.no_user_config
@@ -120,8 +123,9 @@ session_activate :: proc(st: ^State, s: ^Session) {
 }
 
 // Opens `dir` in this window: shows it when it is open here, else adds it. Records it
-// in the recent list.
-project_open_here :: proc(st: ^State, dir: string) {
+// in the recent list. With `file` (relative to `dir`), that file is shown there (a new
+// project then opens it instead of its README).
+project_open_here :: proc(st: ^State, dir: string, file := "") {
 	if !project_launchable(st, dir) {
 		return
 	}
@@ -129,11 +133,32 @@ project_open_here :: proc(st: ^State, dir: string) {
 	nav.recent_add(st.app.projects.path, root)
 	if s := session_of(st, root); s != nil {
 		session_activate(st, s)
-		return
+	} else {
+		session_activate(st, session_new(st, root, readme = len(file) == 0))
+		nav.set_message(&st.app, "%s added to this window (%d projects): Cmd-Shift-O switches", nav.project_name(root), len(st.sessions))
 	}
-	s := session_new(st, root)
-	session_activate(st, s)
-	nav.set_message(&st.app, "%s added to this window (%d projects): Cmd-Option-N switches", nav.project_name(root), len(st.sessions))
+	if len(file) > 0 {
+		project_show_file(st, file)
+	}
+}
+
+// Shows `rel` (a file of the shown project) in the code, with the keyboard there.
+project_show_file :: proc(st: ^State, rel: string) {
+	app := &st.app
+	for _ in 0 ..< 4 {
+		if !nav.close_panel(app) {
+			break
+		}
+	}
+	if !nav.open_path(app, rel) {
+		return // the reason is in the message
+	}
+	app.mode = .Normal
+	app.chat.keys = false
+	if st.term.keys {
+		terminal_keys(st, false)
+	}
+	nav.set_message(app, "%s", rel)
 }
 
 // Closes the session of folder `root`. Asks first while its shell runs; keeps the last

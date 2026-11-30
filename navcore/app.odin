@@ -48,11 +48,11 @@ Key :: enum {
 	Next_Tab, // Cmd-Shift-]: next file tab (tabs.odin)
 	Prev_Tab, // Cmd-Shift-[: previous file tab
 	Project_Symbols, // Cmd-Shift-R, Cmd-Option-O: symbols in all files
-	Project_Types, // Cmd-O: type declarations in all files (Go to type)
+	Project_Types, // the palette's "types in all files" (Go to type)
 	Preview_Toggle, // Cmd-Option-P: the open list's Preview switch (preview.odin)
 	Keys, // Cmd-/: the list of keys (keys.odin)
 	Palette, // Cmd-P: the command palette (keys.odin)
-	Projects, // Cmd-Option-N: the recent projects (projects.odin)
+	Projects, // Cmd-Shift-O, Cmd-Option-N: the recent projects (projects.odin)
 	Assist, // Ctrl-Enter: the inline assistant (assist.odin)
 }
 

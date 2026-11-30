@@ -97,6 +97,80 @@ project_launch :: proc(st: ^State, dir: string) {
 	nav.set_message(app, "%s opens in a new window", nav.project_name(dir))
 }
 
+// Cmd-O: a file or a folder from the system's chooser. A folder opens as a project of
+// this window (shown as it was left when it is open here; else added, with its README).
+// A file opens in the project of this window that holds it, else in the recent project
+// that holds it (added here), else in its folder (added here). Cancel changes nothing.
+// Other projects, their edits, and their terminals are not touched.
+open_chooser :: proc(st: ^State) {
+	pick := st.choose_open if st.choose_open != nil else choose_open_panel
+	path, ok := pick(st.app.root)
+	if !ok {
+		return
+	}
+	path = strings.trim_right(path, "/") if len(path) > 1 else path
+	if nav.project_is_dir(path) {
+		project_open_here(st, path)
+		return
+	}
+	if !os.is_file(path) {
+		nav.set_message(&st.app, "open: %s is gone", path)
+		return
+	}
+	// The deepest project root above the file: this window's first, then the recent ones.
+	under :: proc(root, path: string) -> bool {
+		return len(root) > 0 && strings.has_prefix(path, root) && len(path) > len(root) && path[len(root)] == '/'
+	}
+	best := ""
+	for s in st.sessions {
+		if under(s.app.root, path) && len(s.app.root) > len(best) {
+			best = s.app.root
+		}
+	}
+	if len(best) == 0 {
+		for r in nav.recent_read(st.app.projects.path, context.temp_allocator) {
+			if under(r, path) && len(r) > len(best) {
+				best = r
+			}
+		}
+	}
+	if len(best) == 0 {
+		best = path[:max(strings.last_index_byte(path, '/'), 1)]
+	}
+	best = strings.clone(best, context.temp_allocator)
+	project_open_here(st, best, path[len(best) + 1:] if len(best) > 1 else path[1:])
+}
+
+// The system's chooser for Cmd-O: one file or folder, from `start`.
+choose_open_panel :: proc(start: string) -> (path: string, ok: bool) {
+	p := NS.OpenPanel.openPanel()
+	p->setCanChooseFiles(true)
+	p->setCanChooseDirectories(true)
+	p->setAllowsMultipleSelection(false)
+	p->setResolvesAliases(true)
+	msgSend(nil, p, "setPrompt:", NS.AT("Open"))
+	msgSend(nil, p, "setMessage:", NS.AT("Choose a file or a folder to open in this window"))
+	if len(start) > 0 {
+		s := NS.String.alloc()->initWithOdinString(start)
+		defer s->release()
+		u := NS.URL.alloc()->initFileURLWithPath(s)
+		defer u->release()
+		msgSend(nil, p, "setDirectoryURL:", u)
+	}
+	if p->runModal() != .OK {
+		return "", false
+	}
+	urls := p->URLs()
+	if urls == nil || urls->count() == 0 {
+		return "", false
+	}
+	cpath := urls->objectAs(0, ^NS.URL)->fileSystemRepresentation()
+	if cpath == nil {
+		return "", false
+	}
+	return strings.clone(string(cpath), context.temp_allocator), true
+}
+
 // The system's folder chooser, from `start`. Returns the folder, or ok = false when it
 // was cancelled.
 choose_folder_panel :: proc(start: string) -> (dir: string, ok: bool) {
@@ -568,7 +642,7 @@ switcher_update :: proc(st: ^State) {
 	img->release()
 	n := len(st.sessions)
 	open := fmt.tprintf(" (%d open here)", n) if n > 1 else ""
-	tip := NS.String.alloc()->initWithOdinString(fmt.tprintf("%s: projects in this window and recent ones%s (⌥⌘N)", st.app.root, open))
+	tip := NS.String.alloc()->initWithOdinString(fmt.tprintf("%s: projects in this window and recent ones%s (⇧⌘O)", st.app.root, open))
 	defer tip->release()
 	msgSend(nil, b, "setToolTip:", tip)
 	ax := NS.String.alloc()->initWithOdinString(fmt.tprintf("Project %s, switch or open projects%s", switcher.name, open))

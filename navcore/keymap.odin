@@ -131,7 +131,7 @@ Key_Action :: enum u8 {
 	Changes_Hunk_Prev,
 	Symbols,
 	Project_Symbols,
-	Project_Types, // Cmd-O: Go to type
+	Project_Types, // Go to type (the Cmd-P palette)
 	Reveal_In_Tree,
 	Files_Open, // Space f: the Ctrl-P list
 	Keys_Open,
@@ -183,6 +183,7 @@ Key_Action :: enum u8 {
 	Terminal_Split, // Cmd-D: a new shell in a split at the right (app)
 	Terminal_New_Tab, // Cmd-N: a new shell in a new tab (app)
 	Projects_Open, // the project list
+	Open_Chooser, // Cmd-O: a file or folder from the system's chooser (the app)
 	Project_New_Window, // the project list: the selected folder in a new window (app)
 	Project_Close, // the project list: close the selected project of this window (app)
 	Chat_Toggle, // Cmd-L: the ZDX chat pane (app)
@@ -272,6 +273,8 @@ Binding :: struct {
 	// A key of the chat pane while it has the keyboard (app/render_chat.odin handles
 	// it); listed so it can be found, never run here.
 	chat:     bool,
+	// A command with no key of its own: the Cmd-P palette runs it (`label` says so).
+	palette:  bool,
 }
 
 // In table order within a group (key_sheet): what the Space overview and the Cmd-/
@@ -519,7 +522,7 @@ BINDINGS := [?]Binding {
 	// Everywhere.
 	{keys = {"Cmd-P"}, does = "run a command by name (again: close)", ctx = EVERYWHERE, act = .Palette_Toggle, also = "command palette actions Zed", group = .Help},
 	{keys = {"Cmd-T", "Cmd-Shift-R", "Cmd-Option-O"}, does = "symbols in all files", ctx = EVERYWHERE, act = .Project_Symbols, also = "project Zed go to symbol IntelliJ", group = .Symbols},
-	{keys = {"Cmd-O"}, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ", group = .Symbols},
+	{label = "palette", palette = true, does = "types in all files (structs, classes, enums, ...)", ctx = EVERYWHERE, act = .Project_Types, also = "go to type class IntelliJ Cmd-P", group = .Symbols},
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
 	{keys = {"Cmd-0", "Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
 	{keys = {"Cmd-9"}, does = "Git history: the commits", ctx = EVERYWHERE, act = .History_Open, also = "log commits sidebar", group = .Git},
@@ -530,7 +533,8 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-W"}, does = "close the panel, else the tab (in the terminal: its shell's tab)", ctx = EVERYWHERE, act = .Close, also = "shell terminal tab", group = .Tabs},
 	{keys = {"Space b o"}, does = "close the other tabs of this project (this file's stays; asks before dropping unsaved edits)", ctx = READ + {.Tree}, act = .Close_Other_Tabs, also = "only buffers buffer BufOnly close others Neovim LazyVim Zed", group = .Tabs},
 	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
-	{keys = {"Cmd-Option-N"}, does = "projects: switch, add a recent one, or open one in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace window JetBrains Zed", group = .Tabs},
+	{keys = {"Cmd-Shift-O", "Cmd-Option-N"}, does = "projects: switch, add a recent one, or open one in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace window JetBrains Zed", group = .Tabs},
+	{keys = {"Cmd-O"}, does = "open a file or a folder (the system's chooser): a folder as a project of this window", ctx = EVERYWHERE, act = .Open_Chooser, also = "open file folder project finder browse macOS Zed", group = .Files},
 	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},
 	{keys = {"Cmd-Q"}, does = "quit", ctx = EVERYWHERE, act = .Quit, group = .Tabs},
 	{keys = {"Cmd-J"}, does = "show or hide the terminal (the shell stays)", ctx = EVERYWHERE, act = .Terminal_Toggle, also = "bottom dock Zed", group = .Terminal},

@@ -57,6 +57,11 @@ test_keymap_table_rules :: proc(t: ^testing.T) {
 			testing.expectf(t, len(b.keys) == 0 && b.act == .None, "binding %d: text entry with keys or an action", i)
 			continue
 		}
+		if b.palette {
+			// A command of the Cmd-P palette only: an action, no key.
+			testing.expectf(t, len(b.keys) == 0 && b.act != .None && len(b.label) > 0, "%s: a palette command with keys or no action", b.does)
+			continue
+		}
 		testing.expectf(t, len(b.keys) > 0, "binding %d (%s): no keys", i, b.does)
 		if b.chat {
 			// The chat pane's keys: the app's pane handles them; nothing runs them here.
@@ -880,7 +885,8 @@ test_keymap_parity :: proc(t: ^testing.T) {
 
 // Space f, the only key of its own for the file list, opens it from the code, the tree,
 // and the Git sidebar (Changes and History); Esc goes back to where it was. Ctrl-P and
-// Cmd-Shift-O no longer open it (Ctrl-P still moves up in the lists). Bare f in the tree
+// Cmd-Shift-O no longer open it (Ctrl-P still moves up in the lists; Cmd-Shift-O is the
+// project list). Bare f in the tree
 // and the sidebar still finds a shown name, g / still opens project search, and in text
 // entry Space does not prefix f.
 @(test)
@@ -894,7 +900,7 @@ test_space_f_files :: proc(t: ^testing.T) {
 	for ctx in ([]Key_Context{.Reader, .Visual, .Tree, .Tree_Find, .Changes, .Changes_Find, .History, .History_Find}) {
 		testing.expectf(t, chord_action(ctx, .Space, 'f') == .Files_Open, "%v: Space f", ctx)
 	}
-	testing.expect_value(t, global_action("Cmd-Shift-O"), Key_Action.None)
+	testing.expect_value(t, global_action("Cmd-Shift-O"), Key_Action.Projects_Open) // the project list, not the files
 	// Ctrl-P in the code, the tree, and the sidebar: no file list.
 	for ctx in ([]Key_Context{.Reader, .Tree, .Changes, .History}) {
 		if !prep(t, app, ctx) {
@@ -1367,7 +1373,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 9, Git review 5, Files & tree 4, Tabs & windows 11, Terminal 7, Chat 20, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 11, Terminal 7, Chat 20, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {
