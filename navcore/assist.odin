@@ -200,12 +200,15 @@ assist_set_message :: proc(ia: ^Assist, s: string) {
 }
 
 // The open file is no longer the target (another file, a closed tab): the assistant
-// closes, and a running call stops. Called before each key and each tick.
-assist_check :: proc(app: ^App) {
+// closes, and a running call stops. Called before each key and each tick; true when it
+// closed (only then is there something new to draw).
+assist_check :: proc(app: ^App) -> bool {
 	ia := &app.assist
 	if ia.phase != .None && (app.doc == nil || app.doc.path != ia.path) {
 		assist_close(app, "inline assistant closed: another file is shown")
+		return true
 	}
+	return false
 }
 
 assist_destroy :: proc(app: ^App) {

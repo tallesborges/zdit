@@ -462,3 +462,57 @@ test_assist_references :: proc(t: ^testing.T) {
 	handle_event(app, Key.Backspace)
 	testing.expect_value(t, len(ia.refs), 0)
 }
+
+// While the prompt is open and nothing happens, a tick reports no change: the window
+// does not draw frames in a loop (each tick that reports a change draws one, and keys
+// then wait behind those frames). A key still draws, and so does a close by a file
+// change. Typing in the prompt costs about what typing in the chat message does.
+@(test)
+test_assist_idle_ticks :: proc(t: ^testing.T) {
+	e: As_Env
+	as_setup(t, &e)
+	defer as_teardown(&e)
+	app := &e.app
+	testing.expect(t, open_path(app, "a.py"))
+	app.mode = .Normal
+	for _ in 0 ..< 5 {
+		app_tick(app) // what opening the file started
+	}
+	idle := 0
+	for _ in 0 ..< 100 {
+		if app_tick(app) {
+			idle += 1
+		}
+	}
+	handle_event(app, Key.Assist)
+	testing.expect_value(t, app.assist.phase, Assist_Phase.Prompt)
+	busy := 0
+	for _ in 0 ..< 100 {
+		if app_tick(app) {
+			busy += 1
+		}
+	}
+	testing.expectf(t, busy <= idle, "idle ticks that report a change: %d with the prompt open, %d without", busy, idle)
+
+	// The cost of a key in the prompt and in the chat message (no drawing).
+	N :: 2000
+	start := time.tick_now()
+	for i in 0 ..< N {
+		handle_event(app, 'a' if i % 2 == 0 else 'b')
+	}
+	prompt_ns := time.duration_nanoseconds(time.tick_since(start)) / N
+	c := &app.chat
+	c.keys = true
+	start = time.tick_now()
+	for i in 0 ..< N {
+		chat_input_insert(c, "a" if i % 2 == 0 else "b")
+	}
+	draft_ns := time.duration_nanoseconds(time.tick_since(start)) / N
+	c.keys = false
+	fmt.printfln("assist idle: %d of 100 ticks report a change (prompt open), %d (closed); a key: %d ns in the prompt, %d ns in the chat message", busy, idle, prompt_ns, draft_ns)
+	testing.expect(t, prompt_ns < 1_000_000, "a key in the prompt takes over 1 ms")
+
+	// Another file shown: that tick reports the change.
+	testing.expect(t, open_path(app, "b.py"))
+	testing.expect(t, app_tick(app) && app.assist.phase == .None)
+}

@@ -205,10 +205,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= ignored_poll(app)
 	hl_changed |= key_hint_tick(app)
 	hl_changed |= chat_poll(app)
-	if app.assist.phase != .None {
-		assist_check(app) // the target file is no longer shown: closed
-		hl_changed = true
-	}
+	hl_changed |= assist_check(app) // the target file is no longer shown: closed
 	hl_changed |= assist_poll(app)
 	if app.tree.q.kind != .None && app.mode != .Tree {
 		tree_query_check(app)
