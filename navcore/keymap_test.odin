@@ -2,6 +2,7 @@ package navcore
 
 import "base:runtime"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -508,6 +509,19 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 	case .History_Filter, .History_Filter_Input:
 		// Filter "alpha": three commits from git log; the middle one selected and open.
 		h := &app.history
+		if len(saved_alpha) == 3 && h.saved.on && h.q.kind == .Filter && app.mode == .Changes && app.changes.tab == .History && string(h.q.text[:]) != "alpha" {
+			// A key edited the text (and started a search): the text and its matches from
+			// the first search come back, without git (95 searches took 18 s). The key's
+			// search is dropped, as the next edit of the text would drop it.
+			history_filter_stop(app)
+			set_text(&h.q.text, "alpha")
+			set_text(&h.q.lower, "alpha")
+			history_clear_list(h)
+			a := virtual.arena_allocator(&h.arena)
+			for c in saved_alpha {
+				append(&h.commits, History_Commit{hash = strings.clone(c.hash, a), short = strings.clone(c.short, a), parent = strings.clone(c.parent, a), parents = c.parents, author = strings.clone(c.author, a), email = strings.clone(c.email, a), date = strings.clone(c.date, a), subject = strings.clone(c.subject, a)})
+			}
+		}
 		reuse := h.saved.on && string(h.q.text[:]) == "alpha" && len(h.commits) == 3 && !history_searching(app) && app.mode == .Changes && h.q.kind == .Filter
 		if !reuse {
 			if !prep(t, app, .History) {
@@ -518,6 +532,11 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			side_query_changed(app)
 			if !tick_until(app, proc(app: ^App) -> bool {return !history_searching(app) && len(app.history.commits) == 3}) {
 				return false
+			}
+			if len(saved_alpha) == 0 {
+				for c in h.commits {
+					append(&saved_alpha, History_Commit{hash = strings.clone(c.hash), short = strings.clone(c.short), parent = strings.clone(c.parent), parents = c.parents, author = strings.clone(c.author), email = strings.clone(c.email), date = strings.clone(c.date), subject = strings.clone(c.subject)})
+				}
 			}
 		}
 		prefix_clear(app)
@@ -661,6 +680,11 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 @(private = "file")
 saved_hits: [dynamic]Grep_Hit
 
+// The commits of the first history filter "alpha" (heap copies), given back the same
+// way.
+@(private = "file")
+saved_alpha: [dynamic]History_Commit
+
 // The table's name for an event.
 @(private = "file")
 event_spec :: proc(ev: Event) -> string {
@@ -754,6 +778,13 @@ test_keymap_parity :: proc(t: ^testing.T) {
 		}
 		delete(saved_hits)
 		saved_hits = nil
+		for c in saved_alpha {
+			for s in ([]string{c.hash, c.short, c.parent, c.author, c.email, c.date, c.subject}) {
+				delete(s)
+			}
+		}
+		delete(saved_alpha)
+		saved_alpha = nil
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)

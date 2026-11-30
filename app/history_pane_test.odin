@@ -130,7 +130,11 @@ test_history_pane :: proc(t: ^testing.T) {
 	name_x := st.layout.pane[0] + st.layout.pane[2] / 2
 	testing.expect_value(t, changes_row_at(app, gc, st.layout, name_x, row_y(app, 3)), 3)
 	testing.expect(t, changes_pane_mouse_down(st, name_x, row_y(app, 3), 1)) // "Add a helper", its info
-	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return idle(app) && len(app.history.files) > 0}))
+	// Its own files: the sizes may have read another commit's files first.
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {
+		h := &app.history
+		return idle(app) && h.sel < len(h.rows) && h.rows[h.sel].kind == .Commit && h.commits[h.rows[h.sel].commit].hash in h.files
+	}))
 	testing.expect_value(t, h.rows[h.sel].kind, nav.History_Row_Kind.Commit)
 	testing.expect_value(t, h.commits[h.rows[h.sel].commit].subject, "Add a helper")
 	testing.expect_value(t, h.rows[h.sel + 2].kind, nav.History_Row_Kind.File)

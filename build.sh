@@ -173,6 +173,27 @@ build() {
 	odin build app -out:build/zdit -vet -strict-style "$@"
 }
 
+# The tests, as two programs built and run at the same time, each printed when it ends:
+# navcore with syntax (it imports syntax: -all-packages runs both packages' tests) and
+# the app. The app stays a process of its own: its shell tests match shells to panes
+# among this process's children, and navcore's fixtures start /bin/sh children too.
+run_tests() {
+	logs=$(mktemp -d "${TMPDIR:-/tmp}/zdit-test.XXXXXX")
+	odin test navcore -all-packages -vet -strict-style -out:build/navcore-test -define:ODIN_TEST_FANCY=false > "$logs/navcore" 2>&1 &
+	core=$!
+	odin test app -vet -strict-style -out:build/app-test -define:ODIN_TEST_FANCY=false > "$logs/app" 2>&1 &
+	app=$!
+	failed=0
+	wait $core || failed=1
+	echo "== syntax and navcore"
+	cat "$logs/navcore"
+	wait $app || failed=1
+	echo "== app"
+	cat "$logs/app"
+	rm -rf "$logs"
+	return $failed
+}
+
 case "${1:-}" in
 	debug)
 		build -debug
@@ -180,9 +201,7 @@ case "${1:-}" in
 	test)
 		ts_lib
 		tools/ghostty.sh
-		odin test syntax -vet -strict-style
-		odin test navcore -vet -strict-style
-		odin test app -vet -strict-style -out:build/app-test
+		run_tests
 		;;
 	install)
 		build -o:speed

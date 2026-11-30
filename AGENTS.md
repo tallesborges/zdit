@@ -13,7 +13,8 @@ Read-only, keyboard-first code navigator for macOS in Odin (AppKit + Core Text +
 
 ## Verify
 
-- `./build.sh test` runs the syntax, navcore, and app tests. App tests are headless: no window, but a real Git, shell, and libghostty. Set `ZDIT_PREVIEW_DIR` to save their frames as offscreen PNGs.
+- `./build.sh test` builds two test programs and runs them at once: navcore with syntax, and the app. App tests are headless: no window, but a real Git, shell, and libghostty. Set `ZDIT_PREVIEW_DIR` to save their frames as offscreen PNGs. Each program sets its environment in its `testenv_test.odin` (test shells without the user's zsh files; git without the xcrun shim).
+- A test that starts shells holds `shell_test_lock`: shells are matched to panes by start time within one process. The app tests stay a separate program from navcore's because navcore's fixtures start `/bin/sh` children too.
 - Test a flow through the real key handler (`handle_key`), not only the procedures under it.
 - Tests wait for a condition with a deadline, never for a fixed time. A sleep that hides a race fails later on a slower run.
 - Chat tests use a fake engine on a Unix socket. To test against a real engine, run one with its own `ZDX_HOME`, never the user's.

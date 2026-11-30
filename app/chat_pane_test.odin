@@ -278,7 +278,9 @@ test_chat_pane :: proc(t: ^testing.T) {
 	// Enter stores the pick on this thread. The label at the status line's right opens
 	// it too; Esc closes it. Ctrl-T lists the thinking levels of the current model.
 	handle_key(st, key_event("l", "l", L, {.Command})) // the keyboard back to the pane
-	testing.expect(t, c.keys && c.models.loaded)
+	testing.expect(t, c.keys)
+	// The models are read in the background since the thread opened.
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.chat.models.loaded}))
 	testing.expect_value(t, nav.chat_model_label(c), "mode:smart → p:big@high")
 	handle_key(st, key_event("\x0c", "l", L, {.Control}))
 	testing.expect_value(t, c.pick, nav.Chat_Pick.Model)
