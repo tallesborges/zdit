@@ -379,7 +379,7 @@ test_review_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.doc.path, "c.txt")
 
 	// Pickers and the / input take [ and ] as text.
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	keys(app, "x[1]")
 	testing.expect_value(t, string(app.picker.query[:]), "x[1]")
 	testing.expect_value(t, app.pending_bracket, u8(0))

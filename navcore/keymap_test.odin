@@ -873,9 +873,11 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 }
 
-// Space f opens the Ctrl-P list from the code and the tree; Esc goes back to where it was.
-// Bare f in the tree still finds a shown name, g / still opens project search, and in
-// text entry Space does not prefix f.
+// Space f, the only key of its own for the file list, opens it from the code, the tree,
+// and the Git sidebar (Changes and History); Esc goes back to where it was. Ctrl-P and
+// Cmd-Shift-O no longer open it (Ctrl-P still moves up in the lists). Bare f in the tree
+// and the sidebar still finds a shown name, g / still opens project search, and in text
+// entry Space does not prefix f.
 @(test)
 test_space_f_files :: proc(t: ^testing.T) {
 	f: Fixture
@@ -884,13 +886,23 @@ test_space_f_files :: proc(t: ^testing.T) {
 		return
 	}
 	app := &f.app
-	for ctx in ([]Key_Context{.Reader, .Visual, .Tree, .Tree_Find}) {
+	for ctx in ([]Key_Context{.Reader, .Visual, .Tree, .Tree_Find, .Changes, .Changes_Find, .History, .History_Find}) {
 		testing.expectf(t, chord_action(ctx, .Space, 'f') == .Files_Open, "%v: Space f", ctx)
+	}
+	testing.expect_value(t, global_action("Cmd-Shift-O"), Key_Action.None)
+	// Ctrl-P in the code, the tree, and the sidebar: no file list.
+	for ctx in ([]Key_Context{.Reader, .Tree, .Changes, .History}) {
+		if !prep(t, app, ctx) {
+			return
+		}
+		mode := app.mode
+		handle_event(app, Key.Ctrl_P)
+		testing.expectf(t, app.mode == mode, "%v: Ctrl-P opened %v", ctx, app.mode)
 	}
 	for ctx in ([]Key_Context{.Files, .Grep, .Search, .Tree_Find_Input, .Tree_Filter_Input, .Keys}) {
 		testing.expectf(t, chord_action(ctx, .Space, 'f') == .None, "%v: Space f is text there", ctx)
 	}
-	for ctx in ([]Key_Context{.Reader, .Tree}) {
+	for ctx in ([]Key_Context{.Reader, .Tree, .Changes, .History}) {
 		if !prep(t, app, ctx) {
 			return
 		}
@@ -902,12 +914,21 @@ test_space_f_files :: proc(t: ^testing.T) {
 		handle_event(app, Key.Escape)
 		testing.expectf(t, app.mode == mode, "%v: Esc went to %v", ctx, app.mode)
 	}
-	// Typing in the list: f is a letter of the query (the file list takes no Space).
-	handle_event(app, Key.Ctrl_P)
+	// Typing in the list: f is a letter of the query (the file list takes no Space), and
+	// Ctrl-P moves up.
+	if !prep(t, app, .Reader) {
+		return
+	}
+	handle_event(app, ' ')
+	handle_event(app, 'f')
 	handle_event(app, ' ')
 	handle_event(app, 'f')
 	testing.expect_value(t, app.mode, Mode.Picker)
 	testing.expect_value(t, string(app.picker.query[:]), "f")
+	sel := app.picker.sel
+	handle_event(app, Key.Down)
+	handle_event(app, Key.Ctrl_P)
+	testing.expect(t, app.mode == .Picker && app.picker.sel == sel)
 	handle_event(app, Key.Escape)
 	if !prep(t, app, .Tree) {
 		return
@@ -1184,7 +1205,7 @@ test_palette :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.mode, Mode.Tree)
 
 	// From the file list: its commands (Preview), and Esc goes back to the list as it was.
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	keys(app, 'l', 'i', 'b')
 	handle_event(app, Key.Palette)
 	testing.expect_value(t, app.keys.ctx, Key_Context.Files)
@@ -1219,7 +1240,7 @@ test_keys_screen :: proc(t: ^testing.T) {
 		return
 	}
 	app := &f.app
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	keys(app, 'l', 'i', 'b', ' ')
 	testing.expect_value(t, string(app.picker.query[:]), "lib") // Space is not a letter of a file name
 	testing.expect_value(t, key_pending(app), Key_Prefix.None)
@@ -1341,7 +1362,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 8, Git review 5, Files & tree 6, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 8, Edit & save 8, Git review 5, Files & tree 4, Tabs & windows 10, Terminal 7, Chat 19, Help 4")
 	// Aliases: g S next to Cmd-Shift-R, ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

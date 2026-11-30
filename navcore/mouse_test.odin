@@ -104,7 +104,7 @@ test_ignored_tree :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(app.snap.paths), listed)
 	_, has_env := app.snap.index_of[".env"]
 	testing.expect(t, !has_env)
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	for r in "env" {
 		handle_event(&app, r)
 	}

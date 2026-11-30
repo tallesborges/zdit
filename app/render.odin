@@ -302,7 +302,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		if app.snap != nil && len(app.snap.paths) == 0 {
 			push_str(r, "This folder has no files to show.", x, gc.line_h, C_DIM)
 		} else {
-			push_str(r, "Enter opens the selected file. Ctrl-P finds files by name.", x, gc.line_h, C_DIM)
+			push_str(r, "Enter opens the selected file. Space f finds files by name.", x, gc.line_h, C_DIM)
 			push_str(r, "Space e shows the current file in the tree. Cmd-B hides the tree.", x, 2 * gc.line_h, C_DIM)
 			push_str(r, "Cmd-0 shows the Git changes. Ctrl-Shift-F finds text in files.", x, 3 * gc.line_h, C_DIM)
 			push_str(r, "Cmd-J shows a terminal. Ctrl-` moves the keyboard to it and back.", x, 4 * gc.line_h, C_DIM)

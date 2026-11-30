@@ -253,7 +253,7 @@ files) refresh by themselves; the reading position stays on the same text.
 
 Tree:  j/k or arrows move, Enter opens a file or toggles a folder, l/h expand/collapse,
        gg/G first/last, Esc back to the code. I shows or hides Git-ignored paths
-       (dimmed; also the "ignored" box in the tree header). They stay out of Ctrl-P and
+       (dimmed; also the "ignored" box in the tree header). They stay out of Space f and
        project search; an ignored folder is read when it is expanded.
        / filters the tree: type a name and only the files and folders whose name
        contains it stay, with the folders above them open, also inside closed
@@ -287,7 +287,7 @@ Mouse: click a folder to open or close it, a file or a tab to show it; the wheel
        one page. In the Git sidebar this moves the list only: the selection and the
        keyboard stay, and History reads more only from its last row. A sideways
        swipe, sideways wheel, or Shift-wheel scrolls long lines; line numbers stay in place.
-       In the Ctrl-P, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
+       In the Space f, gs, Cmd-Shift-R, project search, and gd / gr lists, a click on
        a result opens it as Enter does (Ctrl-O comes back); the wheel scrolls the list.
 Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        f F t T and a character go to it on the line (t, T: next to it; 3fx: the
@@ -435,7 +435,7 @@ Names: gd goes to the declaration of the name under the cursor, gr lists its use
        the Cmd-Shift-R list with only them, with file and line (typing there lists
        by name again). None: it says so. It waits while the index is being built or
        updated and runs then, if the cursor did not move.
-Preview: every result list (Ctrl-P files, Cmd-Shift-F text, gs and Cmd-Shift-R
+Preview: every result list (Space f files, Cmd-Shift-F text, gs and Cmd-Shift-R
        symbols, gd / gr / gR) has a Preview switch: Cmd-Option-P or the "Preview ⌘⌥P"
        button over the list. On, the list is docked under the code (the sidebars stay
        visible) and moving the selection or typing shows the selected place in the
@@ -503,8 +503,8 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        shown, and the reader and the jump history stay. At the right, "7/14" counts
        the open files (hover for how many are hidden); when the tabs do not fit, "‹3"
        and "2›" show how many are hidden on each side, and a click shows the next one.
-Any:   Ctrl-P or Cmd-Shift-O (IntelliJ: Go to File; also Space f in the code and the
-       tree) find files by name, Ctrl-O back to
+Any:   Space f (in the code, the tree, and the Git sidebar; elsewhere the Cmd-P
+       palette's "find files by name") finds files by name, Ctrl-O back to
        the previous place, Space e show the current file in the tree, Cmd-B show/hide
        the tree, Cmd-Q quit.
 Window: Cmd-Shift-N opens a new window on the same folder with the file shown here, at
@@ -630,7 +630,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
        In the terminal, keys go to the shown shell of that group (Cmd-C copies its
        selection, Cmd-V pastes, Cmd-K clears) except Cmd-J, Ctrl-` + "`" + `, Cmd-N,
        Cmd-D, Cmd-W, Cmd-Q, Cmd-Shift-N, Cmd-B, and Cmd-Shift-] /
-       Cmd-Shift-[; Cmd-P (the command palette), Cmd-Shift-O, Cmd-T, Cmd-O,
+       Cmd-Shift-[; Cmd-P (the command palette), Cmd-T, Cmd-O,
        Cmd-Option-O, Cmd-Shift-F, Cmd-0, Ctrl-Shift-G, Cmd-Shift-E, Cmd-Option-N, and
        Cmd-/ give the keyboard to the code and open their view there. When a shell
        exits its tab closes (its group too when it was the last one there); with the
@@ -650,7 +650,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
   --check-colors  file only: render the file and check that each highlighted token on
               screen is drawn in its kind's color; exit 0 when all pass
   --selftest  drive the folder UI with posted key events, check the state, exit 0 on pass
-              (with a file: walk the tree to it, open it, use Ctrl-P, Ctrl-O, Space e, Cmd-B)
+              (with a file: walk the tree to it, open it, use Space f, Ctrl-O, Space e, Cmd-B)
   --selftest-refresh  write test files into an empty folder, open them, then change them
               from a shell (in-place write, rename over, delete, recreate, add) and check
               that zdit shows each change
@@ -663,7 +663,7 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
               shell while selecting, search with / and hide the matches with Esc, and
               check text, pixels, and the system clipboard
   --selftest-keys  write sample files into an empty folder and drive Ctrl-O / Ctrl-I /
-              Tab, * and #, Ctrl-P, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and Cmd-W on each
+              Tab, * and #, Space f, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and Cmd-W on each
               panel through the key handler; the last Cmd-W must quit
   --selftest-memory  write sample files into an empty folder and repeat a round of
               redraws (scrolling, picker, project search, changes, symbols, tabs, tree,

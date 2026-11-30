@@ -1428,8 +1428,6 @@ history_event :: proc(app: ^App, ev: Event) {
 			history_move(app, -1)
 		case .Down:
 			history_move(app, 1)
-		case .Ctrl_P:
-			open_picker(app)
 		case .Page_Up, .Ctrl_U:
 			history_move(app, -page)
 		case .Page_Down, .Ctrl_D:

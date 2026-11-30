@@ -38,7 +38,7 @@ V_Check :: enum {
 	Search_Hidden, // Esc: no match drawn; cursor, scroll, and search kept
 	Search_Resumed, // n: the next match, all drawn again
 	Search_Visual_Esc, // v l Esc: Esc ends the selection first, the matches stay
-	Switch_Cancel, // v, Ctrl-P notes Enter: another file ends the selection
+	Switch_Cancel, // v, Space f notes Enter: another file ends the selection
 }
 
 V_Step :: struct {
@@ -140,7 +140,8 @@ vtest_start :: proc(st: ^State) {
 	esc := Key_Post{"\x1b", "\x1b", 53, {}}
 	enter := Key_Post{"\r", "\r", 36, {}}
 	cmd_c := Key_Post{"c", "c", 8, {.Command}}
-	ctrl_p := Key_Post{"\x10", "p", 35, {.Control}}
+	space := Key_Post{" ", " ", 49, {}}
+	f_key := Key_Post{"f", "f", 3, {}}
 
 	add(t, .Opened, "")
 	add(t, .Char_Shown, "20-visual-char.png", v, w, w)
@@ -161,7 +162,7 @@ vtest_start :: proc(st: ^State) {
 	add(t, .Search_Hidden, "24-search-hidden.png", esc)
 	add(t, .Search_Resumed, "", vkey("n", 45))
 	add(t, .Search_Visual_Esc, "", v, l, esc)
-	s = add(t, .Switch_Cancel, "", v, ctrl_p)
+	s = add(t, .Switch_Cancel, "", v, space, f_key)
 	add_chars(s, "notes")
 	append(&s.keys, enter)
 	t.worker = thread.create_and_start_with_poly_data(t, vtest_worker)
@@ -389,7 +390,7 @@ vtest_check :: proc(st: ^State, i: int) {
 		what = fmt.tprintf("v l Esc: Esc ends the selection, the matches stay drawn (%s)", why)
 	case .Switch_Cancel:
 		ok = app.doc != nil && app.doc.path == VISUAL_OTHER && vk == .None && !any_selection_pixels(&capture)
-		what = "v, then Ctrl-P to another file: the selection ends"
+		what = "v, then Space f to another file: the selection ends"
 	}
 	if !ok && s.retry {
 		if s.deadline == 0 {

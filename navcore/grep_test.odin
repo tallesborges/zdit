@@ -167,7 +167,7 @@ test_grep_search_and_jump :: proc(t: ^testing.T) {
 
 	// Ctrl-P and / are still their own features.
 	app.mode = .Normal
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)
 	handle_event(app, Key.Escape)
 	handle_event(app, '/')

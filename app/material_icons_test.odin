@@ -249,7 +249,7 @@ test_material_render :: proc(t: ^testing.T) {
 		save_capture(&capture, fmt.tprintf("%s/icons-tree.png", out))
 	}
 	// The picker: the same icons, the file name first.
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	for ch in "toml" {
 		nav.handle_event(app, ch)
 	}

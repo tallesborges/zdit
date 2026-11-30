@@ -459,9 +459,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 	n := max(count, 1)
 	switch e in ev {
 	case Key:
-		switch e {
-		case .Ctrl_P:
-			open_picker(app)
+		#partial switch e {
 		case .Ctrl_O:
 			jump_back(app)
 		case .Ctrl_I, .Tab:
@@ -1327,8 +1325,6 @@ tree_event :: proc(app: ^App, ev: Event) {
 			tree_move(t, -page, app.tree_rows)
 		case .Page_Down, .Ctrl_D:
 			tree_move(t, page, app.tree_rows)
-		case .Ctrl_P:
-			open_picker(app)
 		case .Ctrl_O:
 			jump_back(app)
 			if app.doc != nil {

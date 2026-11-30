@@ -202,7 +202,7 @@ printf 'two\n' >> a.txt
 	nav.handle_event(app, nav.Key.Escape)
 	app.mode = .Normal
 	app.preview_on = {}
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	relayout(st)
 	testing.expect_value(t, app.mode, nav.Mode.Picker)
 	mouse_down(st, st.layout.pane[0] + 1, mid, 1, false)

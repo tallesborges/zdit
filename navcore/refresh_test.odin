@@ -218,7 +218,7 @@ test_refresh_open_file :: proc(t: ^testing.T) {
 	// 5. A new file shows up in the tree and the picker.
 	put(&f, "src/extra.go", "package main\n")
 	testing.expect(t, until(&f, proc(f: ^Fixture) -> bool {return listed(f, "src/extra.go")}))
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	for r in "extra" {
 		handle_event(app, r)
 	}
@@ -316,7 +316,7 @@ test_refresh_picker_open :: proc(t: ^testing.T) {
 	setup(t, &f, {"lib/alpha.rs", "a\n", "lib/beta.rs", "b\n", "lib/gamma.rs", "c\n"})
 	defer teardown(&f)
 	app := &f.app
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	for r in "lib" {
 		handle_event(app, r)
 	}

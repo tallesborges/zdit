@@ -110,7 +110,7 @@ test_esc_hides_search_matches :: proc(t: ^testing.T) {
 	testing.expect_value(t, shown(&app), "alpha w")
 
 	// So does a panel: Esc closes the file picker; the next one hides.
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)
 	handle_event(&app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Normal)

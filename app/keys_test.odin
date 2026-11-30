@@ -261,9 +261,9 @@ test_sheet_place :: proc(t: ^testing.T) {
 }
 
 // The IntelliJ keys, by their modifiers, through handle_key: Cmd-O Go to type,
-// Cmd-Shift-O the file list, Cmd-Option-O all symbols; Ctrl-O and Cmd-Ctrl-O are not
-// them. Cmd-R is not a zdit key (gs is this file's symbols). Cmd-P is the palette and
-// Ctrl-P the file list.
+// Cmd-Option-O all symbols; Ctrl-O and Cmd-Ctrl-O are not them. Cmd-Shift-O and Ctrl-P
+// open nothing (Space f is the file list). Cmd-R is not a zdit key (gs is this file's
+// symbols). Cmd-P is the palette.
 @(test)
 test_intellij_keys :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -273,7 +273,7 @@ test_intellij_keys :: proc(t: ^testing.T) {
 		return nav.global_action(global_spec(cmd, ctrl, opt, shift, code, chars, buf))
 	}
 	testing.expect_value(t, spec(true, false, false, false, o, "o", buf[:]), nav.Key_Action.Project_Types)
-	testing.expect_value(t, spec(true, false, false, true, o, "O", buf[:]), nav.Key_Action.Files_Open)
+	testing.expect_value(t, spec(true, false, false, true, o, "O", buf[:]), nav.Key_Action.None)
 	testing.expect_value(t, spec(true, false, true, false, o, "ø", buf[:]), nav.Key_Action.Project_Symbols)
 	testing.expect_value(t, spec(true, false, true, true, o, "Ø", buf[:]), nav.Key_Action.None) // Cmd-Option-Shift-O
 	testing.expect_value(t, spec(true, true, false, false, o, "o", buf[:]), nav.Key_Action.None) // Cmd-Ctrl-O
@@ -309,8 +309,7 @@ test_intellij_keys :: proc(t: ^testing.T) {
 	testing.expect(t, app.mode == .Project_Symbols && !app.psym.types)
 	esc(st)
 	handle_key(st, key_event("O", "O", o, {.Command, .Shift}))
-	testing.expect_value(t, app.mode, nav.Mode.Picker)
-	esc(st)
+	testing.expect_value(t, app.mode, nav.Mode.Normal)
 	handle_key(st, key_event("r", "r", 15, {.Command})) // Cmd-R: nothing
 	testing.expect(t, app.mode == .Normal && !app.keys.open)
 	testing.expect_value(t, spec(true, false, false, false, 15, "r", buf[:]), nav.Key_Action.None)
@@ -319,6 +318,9 @@ test_intellij_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.mode, nav.Mode.Symbols)
 	esc(st)
 	handle_key(st, key_event("\x10", "p", 35, {.Control}))
+	testing.expect_value(t, app.mode, nav.Mode.Normal)
+	handle_key(st, key_event(" ", " ", 49, {}))
+	handle_key(st, key_event("f", "f", 3, {}))
 	testing.expect_value(t, app.mode, nav.Mode.Picker)
 	esc(st)
 	handle_key(st, key_event("p", "p", 35, {.Command}))

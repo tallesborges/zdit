@@ -48,7 +48,7 @@ test_panel_click_geometry :: proc(t: ^testing.T) {
 	relayout(st)
 	before := app.view
 
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	relayout(st)
 	p := &app.picker
 	lh := gc.line_h
@@ -92,7 +92,7 @@ test_panel_click_geometry :: proc(t: ^testing.T) {
 	nav.visual_cancel(app)
 
 	// Filtered to one file: the second row is empty.
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	for r in "f39" {
 		nav.handle_event(app, r)
 	}

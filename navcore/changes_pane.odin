@@ -590,8 +590,6 @@ changes_event :: proc(app: ^App, ev: Event) {
 			changes_move_peek(app, -1)
 		case .Down:
 			changes_move_peek(app, 1)
-		case .Ctrl_P:
-			open_picker(app) // as from the tree
 		case .Page_Up, .Ctrl_U:
 			changes_move_peek(app, -page)
 		case .Page_Down, .Ctrl_D:

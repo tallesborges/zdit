@@ -157,7 +157,7 @@ test_new_window_from_preview :: proc(t: ^testing.T) {
 	nav.handle_event(app, 'G')
 	view, jumps, mru := app.view, len(app.jumps), len(app.mru)
 	app.preview_on[.Files] = true
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	nav.handle_event(app, 'b')
 	testing.expect_value(t, app.doc.path, "b.txt")
 	testing.expect(t, app.preview.shown)

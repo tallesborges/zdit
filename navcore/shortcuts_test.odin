@@ -300,7 +300,7 @@ test_zed_panel_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.mode, Mode.Search)
 	testing.expect(t, close_panel(app))
 	testing.expect_value(t, app.mode, Mode.Normal)
-	handle_event(app, Key.Ctrl_P)
+	press(app, " f")
 	testing.expect(t, close_panel(app))
 	testing.expect_value(t, app.mode, Mode.Normal)
 	// No panel: the caller closes the window.

@@ -14,7 +14,7 @@ import "../perf"
 // --selftest-keys: writes sample files into an empty folder (a Git repository with
 // staged files, for the changes view), opens one, and drives the audit shortcuts with
 // key events posted to the app's own queue, so they go through handle_key: Ctrl-O,
-// Ctrl-I, Tab, * and # on a UTF-8 word, Ctrl-P, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and
+// Ctrl-I, Tab, * and # on a UTF-8 word, Space f, Cmd-P, Cmd-Shift-F, Cmd-Shift-E, g /, and
 // Cmd-W on each panel, then file tabs: Cmd-Shift-] / [, Cmd-W closing tabs (the last
 // one keeps the window), and finally Cmd-Q, which must quit.
 
@@ -26,7 +26,7 @@ K_Check :: enum {
 	Opened,
 	Moved, // j j j
 	Jumped_End, // G
-	Picked, // Ctrl-P util Enter
+	Picked, // Space f util Enter
 	Back_End, // Ctrl-O
 	Back_Start, // Ctrl-O
 	Forward_End, // Ctrl-I
@@ -168,7 +168,8 @@ ktest_start :: proc(st: ^State) {
 	hash := k("#", 20, {.Shift}, "3")
 	slash := k("/", 44)
 	cmd_p := Key_Post{"p", "p", 35, {.Command}}
-	ctrl_p := Key_Post{"\x10", "p", 35, {.Control}}
+	space := Key_Post{" ", " ", 49, {}}
+	f_key := Key_Post{"f", "f", 3, {}}
 	cmd_w := Key_Post{"w", "w", 13, {.Command}}
 	cmd_sf := Key_Post{"f", "F", 3, {.Command, .Shift}}
 	cmd_se := Key_Post{"e", "E", 14, {.Command, .Shift}}
@@ -177,7 +178,7 @@ ktest_start :: proc(st: ^State) {
 	add(t, .Opened)
 	add(t, .Moved, j, j, j)
 	add(t, .Jumped_End, G)
-	s := add(t, .Picked, ctrl_p)
+	s := add(t, .Picked, space, f_key)
 	add_chars(s, "util")
 	append(&s.keys, enter)
 	add(t, .Back_End, ctrl_o)
@@ -270,7 +271,7 @@ ktest_check :: proc(st: ^State, i: int) {
 		what = "G: last line (a jump)"
 	case .Picked:
 		ok = path == KEYS_UTIL && app.mode == .Normal
-		what = "Ctrl-P, util, Enter: util.rs open (Ctrl-P = file picker)"
+		what = "Space f, util, Enter: util.rs open (Space f = file picker)"
 	case .Back_End:
 		ok = path == KEYS_MAIN && line == t.last
 		what = "Ctrl-O: back to the last line of main.rs"

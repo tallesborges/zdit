@@ -111,8 +111,8 @@ test_preview_dock_layout :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.picker_rows, 3)
 	nav.handle_event(app, nav.Key.Escape)
 
-	// Ctrl-P: off by default, floating; after closing, the code has all its rows.
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	// The file list (Space f): off by default, floating; after closing, the code has all its rows.
+	nav.handle_event(app, nav.Key.Files)
 	relayout(st)
 	l = st.layout
 	testing.expect_value(t, l.panel[1], 2 * lh)
@@ -170,7 +170,8 @@ test_preview_shortcut_route :: proc(t: ^testing.T) {
 	handle_key(st, cmd_p) // the command palette
 	testing.expect(t, app.keys.open && app.keys.run && app.mode == .Normal)
 	nav.handle_event(app, nav.Key.Escape)
-	handle_key(st, key_event("\x10", "p", 35, {.Control})) // Ctrl-P: the file picker
+	handle_key(st, key_event(" ", " ", 49, {})) // Space f: the file picker
+	handle_key(st, key_event("f", "f", 3, {}))
 	testing.expect_value(t, app.mode, nav.Mode.Picker)
 	nav.handle_event(app, 'm')
 	handle_key(st, cmd_opt_p)

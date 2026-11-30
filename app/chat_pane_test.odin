@@ -433,7 +433,7 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 		key(st, "\x1b", 53)
 	}
 	open_file :: proc(st: ^State, name: string) {
-		handle_key(st, key_event("\x10", "p", 35, {.Control})) // Ctrl-P
+		type(st, " f") // Space f: the file picker
 		type(st, name)
 		key(st, "\r", 36)
 	}

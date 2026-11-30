@@ -123,7 +123,9 @@ ENTER :: Key_Post{"\r", "\r", 36, {}}
 @(private = "file")
 ESC :: Key_Post{"\x1b", "\x1b", 53, {}}
 @(private = "file")
-CTRL_P :: Key_Post{"\x10", "p", 35, {.Control}}
+SPACE :: Key_Post{" ", " ", 49, {}}
+@(private = "file")
+F_KEY :: Key_Post{"f", "f", 3, {}}
 @(private = "file")
 CTRL_O :: Key_Post{"\x0f", "o", 31, {.Control}}
 @(private = "file")
@@ -221,7 +223,7 @@ selftest_start :: proc(st: ^State) {
 			}
 		}
 		if len(t.other) > 0 {
-			ps := add_step(t, .Picker, "03-picker.png", CTRL_P)
+			ps := add_step(t, .Picker, "03-picker.png", SPACE, F_KEY)
 			add_text(ps, t.other)
 			add_step(t, .Other, "", ENTER)
 			add_step(t, .Back, "", CTRL_O)
@@ -283,7 +285,7 @@ plan_refresh :: proc(t: ^Self_Test) {
 	s = add_step(t, .Added, "")
 	s.shell = "printf 'package main\\n\\nfunc Extra() {}\\n' > src/extra.go"
 	s.retry = true
-	s = add_step(t, .Picker_New, "09-picker-new.png", CTRL_P)
+	s = add_step(t, .Picker_New, "09-picker-new.png", SPACE, F_KEY)
 	add_text(s, "extra")
 	add_step(t, .Open_New, "", ENTER)
 	add_step(t, .Back_Edited, "", CTRL_O)
@@ -719,7 +721,7 @@ selftest_check :: proc(st: ^State, i: int) {
 		what = "j moves the cursor in the code"
 	case .Picker:
 		ok = app.mode == .Picker && len(app.picker.matches) > 0 && app.snap.paths[app.picker.matches[0].index] == t.other
-		what = fmt.tprintf("Ctrl-P ranks %s first", t.other)
+		what = fmt.tprintf("Space f ranks %s first", t.other)
 	case .Other:
 		ok = app.mode == .Normal && doc_path == t.other
 		what = "Enter in the picker opens it"
@@ -842,7 +844,7 @@ refresh_check :: proc(st: ^State, s: ^Step, capture: ^Capture, l: Layout) -> (ok
 		return listed(app, "src/extra.go"), "new file appears in the file list"
 	case .Picker_New:
 		ok = app.mode == .Picker && len(app.picker.matches) > 0 && app.snap.paths[app.picker.matches[0].index] == "src/extra.go"
-		return ok, "Ctrl-P finds the new file"
+		return ok, "Space f finds the new file"
 	case .Open_New:
 		return d.path == "src/extra.go", "Enter opens it"
 	case .Back_Edited:

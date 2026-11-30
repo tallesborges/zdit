@@ -209,7 +209,7 @@ test_workflow :: proc(t: ^testing.T) {
 	testing.expect(t, !has_log)
 
 	set_viewport(&app, 30, 80, 10)
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	send(&app, "engn")
 	testing.expect(t, len(app.picker.matches) == 1)
 	handle_event(&app, Key.Enter)
@@ -234,7 +234,7 @@ test_workflow :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.view.cursor, 0)
 
 	// Open another file through the picker, then walk back.
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	send(&app, "readme")
 	handle_event(&app, Key.Enter)
 	testing.expect_value(t, app.doc.path, "README.md")
@@ -252,7 +252,7 @@ test_workflow :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.message, "at the oldest jump")
 
 	// Empty picker query lists the most recent other file first.
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	testing.expect_value(t, app.snap.paths[app.picker.matches[0].index], "README.md")
 	handle_event(&app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Normal)
@@ -327,7 +327,7 @@ test_folder_without_git :: proc(t: ^testing.T) {
 	before := app.view
 
 	// Picker from code, open notes.txt.
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	send(&app, "notes")
 	handle_event(&app, Key.Enter)
 	testing.expect_value(t, app.doc.path, "notes.txt")
@@ -358,7 +358,7 @@ test_folder_without_git :: proc(t: ^testing.T) {
 
 	// The picker returns to the tree when opened from it.
 	send(&app, " e")
-	handle_event(&app, Key.Ctrl_P)
+	handle_event(&app, Key.Files)
 	handle_event(&app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Tree)
 }
@@ -377,7 +377,7 @@ test_empty_folder :: proc(t: ^testing.T) {
 	testing.expect(t, app.snap != nil)
 	testing.expect_value(t, len(app.snap.paths), 0)
 	testing.expect_value(t, len(app.tree.rows), 0)
-	for ev in ([]Event{Key.Enter, 'j', 'k', 'h', 'l', 'G', ' ', 'e', Key.Escape, Key.Ctrl_O, Key.Toggle_Tree, Key.Toggle_Tree, Key.Ctrl_P, 'x', Key.Enter, Key.Escape}) {
+	for ev in ([]Event{Key.Enter, 'j', 'k', 'h', 'l', 'G', ' ', 'e', Key.Escape, Key.Ctrl_O, Key.Toggle_Tree, Key.Toggle_Tree, Key.Files, 'x', Key.Enter, Key.Escape}) {
 		handle_event(&app, ev)
 	}
 	testing.expect(t, app.doc == nil)

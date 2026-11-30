@@ -118,7 +118,7 @@ test_tabs_open_and_cycle :: proc(t: ^testing.T) {
 	handle_event(app, Key.Next_Tab)
 	testing.expect_value(t, app.mode, Mode.Tree)
 	testing.expect_value(t, app.doc.path, "c.txt")
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)
 	handle_event(app, Key.Prev_Tab)
 	testing.expect_value(t, app.doc.path, "d.txt")

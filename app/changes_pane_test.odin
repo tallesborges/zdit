@@ -355,7 +355,7 @@ test_changes_pane_mouse :: proc(t: ^testing.T) {
 	testing.expect(t, !pane_mouse.on_button)
 
 	// With a panel open, a press on the sidebar is the panel's (it closes it).
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	testing.expect_value(t, app.mode, nav.Mode.Picker)
 	testing.expect(t, !changes_pane_mouse_down(st, name_x, row_y(app, 2), 1))
 	testing.expect_value(t, app.mode, nav.Mode.Picker)

@@ -399,7 +399,7 @@ test_gs_and_gS :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.view.cursor, 0)
 
 	// The file picker takes g and s as text.
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	type(app, "gs")
 	testing.expect_value(t, app.mode, Mode.Picker)
 	testing.expect_value(t, string(app.picker.query[:]), "gs")

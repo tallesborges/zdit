@@ -92,7 +92,7 @@ test_terminal_button :: proc(t: ^testing.T) {
 	// From the tree and from an open list, too (as Cmd-J from there).
 	app.mode = .Tree
 	mouse_down(st, bx + bw / 2, mid_y, 1, false)
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	relayout(st)
 	mouse_down(st, bx + bw / 2, mid_y, 1, false)
 	testing.expect_value(t, toggles, 4)

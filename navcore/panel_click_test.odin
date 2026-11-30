@@ -106,7 +106,7 @@ test_panel_click :: proc(t: ^testing.T) {
 	testing.expect(t, !panel_click(app, 0))
 
 	// Ctrl-P: 32 files, 10 rows. Past the rows, and the row count, nothing happens.
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	p := &app.picker
 	testing.expect_value(t, len(p.matches), 32)
 	testing.expect(t, !panel_click(app, -1))
@@ -129,7 +129,7 @@ test_panel_click :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.doc.path, "notes.md")
 	testing.expect_value(t, app.view, start)
 	// A filtered list with fewer rows than the panel: the empty rows do nothing.
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	type(app, "librs")
 	testing.expect_value(t, len(p.matches), 1)
 	testing.expect(t, !panel_click(app, 1))

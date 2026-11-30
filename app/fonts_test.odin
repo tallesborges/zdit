@@ -143,7 +143,7 @@ fonts_render_scene :: proc(t: ^testing.T, device: ^MTL.Device, dir: string, font
 		}
 	case .Files_Docked, .Files_Floating:
 		app.preview_on[.Files] = scene == .Files_Docked
-		nav.handle_event(app, nav.Key.Ctrl_P)
+		nav.handle_event(app, nav.Key.Files)
 		for ch in ("msg" if scene == .Files_Docked else "rs") {
 			nav.handle_event(app, ch)
 		}

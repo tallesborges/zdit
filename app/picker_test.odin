@@ -127,7 +127,7 @@ test_picker_render :: proc(t: ^testing.T) {
 		glyph_cache_init(&st.r.gc, device, 15, 2)
 		st.scale = 2
 		st.px_w, st.px_h = width, 1400
-		nav.handle_event(app, nav.Key.Ctrl_P)
+		nav.handle_event(app, nav.Key.Files)
 		for ch in "skill" {
 			nav.handle_event(app, ch)
 		}

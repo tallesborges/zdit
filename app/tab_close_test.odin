@@ -84,7 +84,7 @@ test_middle_click_tab :: proc(t: ^testing.T) {
 	middle(st, 10, gc.line_h / 2, 10, gc.line_h / 2)
 	testing.expect_value(t, len(app.tabs), 3)
 	// A panel open: nothing, and the panel stays.
-	nav.handle_event(app, nav.Key.Ctrl_P)
+	nav.handle_event(app, nav.Key.Files)
 	relayout(st)
 	middle(st, x0, y0, x0, y0)
 	testing.expect_value(t, len(app.tabs), 3)

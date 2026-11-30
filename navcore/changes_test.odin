@@ -354,7 +354,7 @@ F untracked Untracked fresh.txt
 	testing.expect(t, !app.changes.shown)
 
 	// Other panels keep their keys.
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)
 	handle_event(app, Key.Escape)
 	handle_event(app, Key.Grep)
@@ -614,7 +614,7 @@ i=1; while [ $i -le 9 ]; do printf 'a\nB\nc\nd\ne\n' > src/f$i.txt; i=$((i+1)); 
 
 	// The picker opened from the sidebar: Esc gives the keyboard back to the sidebar.
 	testing.expect_value(t, app.mode, Mode.Changes)
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)
 	handle_event(app, Key.Escape)
 	testing.expect_value(t, app.mode, Mode.Changes)
@@ -1011,7 +1011,7 @@ printf 'b1\nb2\nB3\nb4\n' > src/b.txt
 	handle_event(app, Key.Changes)
 	key(app, "[c")
 	peeking(t, app, "notes.md:STAGED", len(app.tabs), len(app.jumps))
-	handle_event(app, Key.Ctrl_P)
+	handle_event(app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)
 	handle_event(app, Key.Escape)
 	testing.expect_value(t, shown(app), "notes.md:STAGED")

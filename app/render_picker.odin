@@ -6,7 +6,7 @@ import "core:unicode/utf8"
 
 import nav "../navcore"
 
-// File picker (Ctrl-P / Space f): one row per file, the file name first in full contrast,
+// File picker (Space f): one row per file, the file name first in full contrast,
 // then its folder muted ("main.odin  app/"), as in Zed. The page icon of the tree, in
 // the color of the file's language, leads the row. Matching and ranking use the whole
 // path (fuzzy.odin); letters that matched are marked in the name and the folder alike.
