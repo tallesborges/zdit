@@ -922,6 +922,12 @@ build_tree :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			push_str(r, letter, gutter.x, y, lcolor)
 			name_w = gutter.x - gutter.gap - name_x
 		}
+		// A file with unsaved edits (navcore/edit.odin): the tab's dot, left of the Git
+		// letter's cell, in the accent color; the name ends before it.
+		if dot_x := gutter.x - cw - cw / 4; !n.is_dir && nav.path_dirty(app, n.path) && dot_x >= name_x {
+			push_rune(r, '●', dot_x, y, C_ACCENT)
+			name_w = dot_x - gutter.gap - name_x
+		}
 		// A closed folder that holds the open document gets an accent dot in the same
 		// gutter; else one with changes below it a smaller dot in their color.
 		if n.is_dir && !expanded && gutter.x >= name_x {

@@ -66,6 +66,12 @@ doc_dirty :: proc(app: ^App, d: ^Document) -> bool {
 	return ef != nil && ef.dirty && app.docs[d.path] == d
 }
 
+// Whether the file at `path` has edits not saved (the tree, without its document).
+path_dirty :: proc(app: ^App, path: string) -> bool {
+	d, ok := app.docs[path]
+	return ok && doc_dirty(app, d)
+}
+
 // Whether the file of `d` changed on disk while it had unsaved edits.
 doc_conflict :: proc(app: ^App, d: ^Document) -> bool {
 	ef := app.edit.files[d.path] if d != nil else nil

@@ -310,7 +310,8 @@ Edit:  small edits of the open file, as in Vim. i a I A o O start Insert mode
        (lines: below / above), u undoes, Ctrl-R redoes; Cmd-V puts the clipboard at
        the cursor. Nothing is written until Cmd-S: the whole file is written at once,
        with its permissions and line breaks. A file with unsaved edits shows ● in its
-       tab and "modified" in the status bar; its edits stay while other files are
+       tab and on its tree row (left of its Git letter), and "modified" in the status
+       bar; its edits stay while other files are
        shown. When another program changes it meanwhile, the edits stay and Cmd-S
        asks before overwriting; closing its tab, its project, the window, or Cmd-Q
        asks before dropping edits. Read-only: binary and non-UTF-8 files, links, a
