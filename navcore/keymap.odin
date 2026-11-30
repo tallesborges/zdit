@@ -7,9 +7,9 @@ import "core:time"
 import "core:unicode/utf8"
 
 // Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
-// and in which views. The which-key hint (a pause after g, z, d, [, ], Space, or Space h), the
-// Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show it. Prefix
-// chords (g d, z z, ] c, Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through
+// and in which views. The which-key hint (a pause after g, z, d, [, ], Space, Space h, or
+// Space b), the Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show
+// it. Prefix chords (g d, z z, ] c, Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through
 // it: chord_action and global_action read the table, so what is shown is what runs (the
 // palette runs a row's action the same way). Single keys (j, n,
 // Enter, ...) are handled by each view's event procedure; keymap_test.odin checks that
@@ -157,6 +157,7 @@ Key_Action :: enum u8 {
 	Changed_File_Next,
 	Changed_File_Prev,
 	Inline_Diff,
+	Close_Other_Tabs, // Space b o: the app asks about unsaved edits, then closes them
 	Fold_Toggle, // za (fold.odin)
 	Fold_Open, // zo
 	Fold_Close, // zc
@@ -526,6 +527,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
 	{keys = {"Cmd-Shift-["}, does = "previous tab", ctx = EVERYWHERE, act = .Tab_Prev_Global, group = .Tabs},
 	{keys = {"Cmd-W"}, does = "close the panel, else the tab (in the terminal: its shell's tab)", ctx = EVERYWHERE, act = .Close, also = "shell terminal tab", group = .Tabs},
+	{keys = {"Space b o"}, does = "close the other tabs of this project (this file's stays; asks before dropping unsaved edits)", ctx = READ + {.Tree}, act = .Close_Other_Tabs, also = "only buffers buffer BufOnly close others Neovim LazyVim Zed", group = .Tabs},
 	{keys = {"Cmd-Shift-N"}, does = "new window on this folder", ctx = EVERYWHERE, act = .New_Window, group = .Tabs},
 	{keys = {"Cmd-Option-N"}, does = "projects: switch, add a recent one, or open one in a new window", ctx = EVERYWHERE, act = .Projects_Open, also = "open recent project folder switch launcher workspace window JetBrains Zed", group = .Tabs},
 	{keys = {"Cmd-/"}, does = "search all keys (again: close)", ctx = EVERYWHERE, act = .Keys_Toggle, also = "help keybindings shortcuts", group = .Help},
@@ -568,6 +570,7 @@ Key_Prefix :: enum u8 {
 	Close_Bracket,
 	Space,
 	Space_H, // Space h: Git hunks
+	Space_B, // Space b: tabs (buffers, as Neovim's leader b)
 }
 
 KEY_PREFIX_NAMES := [Key_Prefix]string {
@@ -579,6 +582,7 @@ KEY_PREFIX_NAMES := [Key_Prefix]string {
 	.Close_Bracket = "]",
 	.Space         = "Space",
 	.Space_H       = "Space h",
+	.Space_B       = "Space b",
 }
 
 // The prefix waiting for its next key, or .None.
@@ -596,6 +600,8 @@ key_pending :: proc(app: ^App) -> Key_Prefix {
 		return .Close_Bracket
 	case app.pending_space_h:
 		return .Space_H
+	case app.pending_space_b:
+		return .Space_B
 	case app.pending_space:
 		return .Space
 	}
@@ -888,18 +894,20 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		review_request(app, .File_Prev)
 	case .Inline_Diff:
 		inline_toggle(app)
+	case .Close_Other_Tabs:
+		app.close_others = true // the app runs it: unsaved edits need its question
 	}
 }
 
-// The key after a prefix (g, z, d, [, ], Space, Space h) in a view without text entry.
-// Returns true when the key was used: a chord of the table, a group prefix (Space h
-// waits for its next key), Esc (it only cancels the prefix), or any key after [, ], z,
-// d, or Space h (they take the next key). Otherwise the key goes on as if no prefix had
+// The key after a prefix (g, z, d, [, ], Space, Space h, Space b) in a view without
+// text entry. Returns true when the key was used: a chord of the table, a group prefix
+// (Space h, Space b: it waits for its next key), Esc (it only cancels the prefix), or
+// any key after [, ], z, d, Space h, or Space b (they take the next key). Otherwise the key goes on as if no prefix had
 // been typed: g j moves down, Space j too.
 @(private)
 key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	p := key_pending(app)
-	app.pending_g, app.pending_z, app.pending_d, app.pending_space, app.pending_space_h, app.pending_bracket = false, false, false, false, false, 0
+	app.pending_g, app.pending_z, app.pending_d, app.pending_space, app.pending_space_h, app.pending_space_b, app.pending_bracket = false, false, false, false, false, false, 0
 	if p == .None {
 		return false
 	}
@@ -913,8 +921,12 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 			key_run(app, act, count)
 			return true
 		}
-		if key_group_prefix(ctx, p, r) == .Space_H {
+		#partial switch key_group_prefix(ctx, p, r) {
+		case .Space_H:
 			app.pending_space_h = true
+			return true
+		case .Space_B:
+			app.pending_space_b = true
 			return true
 		}
 	}
@@ -924,7 +936,7 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 			set_message(app, "%s%c: not a command", KEY_PREFIX_NAMES[p], r)
 		}
 		return true
-	case .Space_H:
+	case .Space_H, .Space_B:
 		if is_rune {
 			set_message(app, "%s %c: not a command", KEY_PREFIX_NAMES[p], r)
 		}

@@ -49,6 +49,46 @@ confirm_drop_doc :: proc(st: ^State, app: ^nav.App, d: ^nav.Document) -> bool {
 	return true
 }
 
+// Space b o (navcore sets app.close_others): the other tabs of the shown project close.
+// When some have unsaved edits, one question first: Cancel keeps every tab and every
+// edit; the answer drops those edits, then the tabs close. Nothing is saved.
+tabs_after :: proc(st: ^State) {
+	app := &st.app
+	if !app.close_others {
+		return
+	}
+	app.close_others = false
+	st.dirty = true
+	dirty := make([dynamic]^nav.Document, context.temp_allocator)
+	for d in nav.tab_others(app) {
+		if nav.doc_dirty(app, d) {
+			append(&dirty, d)
+		}
+	}
+	if len(dirty) > 0 {
+		names := make([dynamic]string, context.temp_allocator)
+		for d in dirty[:min(len(dirty), 5)] {
+			append(&names, d.path)
+		}
+		list := strings.join(names[:], ", ", context.temp_allocator)
+		if len(dirty) > 5 {
+			list = fmt.tprintf("%s, and %d more", list, len(dirty) - 5)
+		}
+		n := len(nav.tab_others(app))
+		ask := st.ask if st.ask != nil else ask_alert
+		title := fmt.tprintf("Close %d other %s without saving %d %s?", n, "tab" if n == 1 else "tabs", len(dirty), "file" if len(dirty) == 1 else "files")
+		info := fmt.tprintf("Unsaved edits: %s. They are dropped. Cancel keeps every tab open (Cmd-S saves).", list)
+		if !ask(title, info, "Close Without Saving") {
+			nav.set_message(app, "no tab closed: %d with unsaved edits", len(dirty))
+			return
+		}
+		for d in dirty {
+			nav.edit_discard(app, d)
+		}
+	}
+	nav.tab_close_others(app)
+}
+
 // Before the projects in `sessions` end (`what`: "Quit zdit", "Close the window", ...):
 // true when none has unsaved edits, or the user chose to drop them.
 confirm_drop_all :: proc(st: ^State, what: string, sessions: []^Session) -> bool {

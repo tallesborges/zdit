@@ -125,6 +125,55 @@ tab_close_at :: proc(app: ^App, i: int) -> bool {
 	return true
 }
 
+// The tabs Space b o closes: every tab but the shown file's (temp allocator). Empty when
+// no tab is shown: then there is no tab to keep.
+tab_others :: proc(app: ^App) -> []^Document {
+	out := make([dynamic]^Document, context.temp_allocator)
+	if tab_index(app, app.doc) < 0 {
+		return out[:]
+	}
+	for t in app.tabs {
+		if t != app.doc {
+			append(&out, t)
+		}
+	}
+	return out[:]
+}
+
+// Space b o, after the app asked about unsaved edits: closes every tab but the shown
+// file's, as a middle click closes a tab. The shown file, its place, the focus, and the
+// Ctrl-O history stay. A tab that still has unsaved edits stays open: the caller drops
+// them first (edit_discard) or keeps them. Returns how many tabs closed.
+tab_close_others :: proc(app: ^App) -> int {
+	if tab_index(app, app.doc) < 0 {
+		set_message(app, "no file is shown: no tab to keep")
+		return 0
+	}
+	closed, kept := 0, 0
+	for i := 0; i < len(app.tabs); {
+		d := app.tabs[i]
+		switch {
+		case d == app.doc:
+			i += 1
+		case doc_dirty(app, d):
+			kept += 1
+			i += 1
+		case:
+			ordered_remove(&app.tabs, i)
+			closed += 1
+		}
+	}
+	switch {
+	case closed == 0 && kept == 0:
+		set_message(app, "no other tabs")
+	case kept > 0:
+		set_message(app, "closed %d other %s; %d with unsaved edits stay", closed, "tab" if closed == 1 else "tabs", kept)
+	case:
+		set_message(app, "closed %d other %s", closed, "tab" if closed == 1 else "tabs")
+	}
+	return closed
+}
+
 // Called by reload_doc when `old` is replaced by `new`.
 @(private)
 tab_remap :: proc(app: ^App, old, new: ^Document) {

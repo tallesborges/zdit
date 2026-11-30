@@ -109,6 +109,8 @@ App :: struct {
 	tree_cols:    int, // sidebar width in cells set by dragging its edge; 0: automatic
 	pending_space: bool,
 	pending_space_h: bool, // Space h typed: a Git hunk key follows (Space h p)
+	pending_space_b: bool, // Space b typed: a tab key follows (Space b o)
+	close_others: bool, // Space b o asked to close the other tabs (the app: tabs_after)
 	picker_return: Mode,
 	hl:           Highlighter,
 	hl_seen:      int, // highlight jobs already reflected on screen
@@ -414,6 +416,7 @@ prefix_clear :: proc(app: ^App) {
 	app.pending_g = false
 	app.pending_space = false
 	app.pending_space_h = false
+	app.pending_space_b = false
 	app.pending_bracket = 0
 	app.pending_z = false
 	app.pending_d = false

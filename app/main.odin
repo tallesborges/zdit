@@ -449,7 +449,7 @@ Preview: every result list (Space f files, Cmd-Shift-F text, gs and Cmd-Shift-R
        move it. Esc goes back to the exact place; Enter or a click keeps the place as
        one jump (Ctrl-O returns). On by default except for files. Each list's choice is
        saved in ~/Library/Application Support/zdit/preferences (or $ZDIT_PREFS).
-Keys: after g, z, d, [, ], Space, or Space h, a pause of half a second shows the keys that can
+Keys: after g, z, d, [, ], Space, Space h, or Space b, a pause of half a second shows the keys that can
        follow (a chord typed faster runs at once, with no hint). Space then a pause
        shows the view's own keys in groups, in the code, the tree, the Git sidebar,
        and the gd / gr / gR lists: one line per thing they do, in short (aliases and
@@ -508,6 +508,11 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        shown, and the reader and the jump history stay. At the right, "7/14" counts
        the open files (hover for how many are hidden); when the tabs do not fit, "‹3"
        and "2›" show how many are hidden on each side, and a click shows the next one.
+       Space b o (in the code and the tree; Neovim's buffer-only) closes the other tabs
+       of this project: the shown file, its place, and the Ctrl-O history stay; the
+       terminal, the chat, and other projects are not touched. When other tabs have
+       unsaved edits it asks first: Cancel keeps every tab and edit; the answer drops
+       those edits. Nothing is saved.
 Any:   Space f (in the code, the tree, and the Git sidebar; elsewhere the Cmd-P
        palette's "find files by name") finds files by name, Ctrl-O back to
        the previous place, Space e show the current file in the tree, Cmd-B show/hide
@@ -990,6 +995,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		}
 		palette_after(st)
 		projects_after(st)
+		tabs_after(st)
 		chrome_tick(st)
 		terminal_loop(st)
 		sessions_background(st)
