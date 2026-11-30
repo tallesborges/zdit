@@ -1885,6 +1885,14 @@ chat_models_take :: proc(c: ^Chat, body: json.Value) {
 	m.pending = ""
 	chat_models_clear(m)
 	m.pending = pending
+	models_take(m, body)
+}
+
+// The engine's model picker body (catalog picker) into `m` (cleared first by the caller):
+// what runs, the default, the modes, and the models with their thinking levels. The
+// chat's thread and the inline assistant (assist.odin) read it.
+@(private)
+models_take :: proc(m: ^Chat_Models, body: json.Value) {
 	m.loaded = true
 	if e := jstr(body, "config_error"); len(e) > 0 {
 		m.error = strings.clone(e)

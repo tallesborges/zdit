@@ -313,6 +313,8 @@ As_Fake :: struct {
 	fd:       posix.FD,
 	acceptor: ^thread.Thread,
 	served:   int, // atomic
+	mutex:    sync.Mutex,
+	ops:      [dynamic]string, // guarded by mutex (heap)
 }
 
 @(private = "file")
@@ -328,6 +330,7 @@ as_fake_start :: proc(dir: string) -> ^As_Fake {
 	copy(addr.sun_path[:], f.path)
 	posix.bind(f.fd, (^posix.sockaddr)(&addr), size_of(addr))
 	posix.listen(f.fd, 8)
+	f.ops = make([dynamic]string, runtime.heap_allocator())
 	f.acceptor = thread.create_and_start_with_poly_data(f, proc(f: ^As_Fake) {
 		context.allocator = runtime.heap_allocator()
 		for {
@@ -338,9 +341,17 @@ as_fake_start :: proc(dir: string) -> ^As_Fake {
 			r := Line_Reader{fd = c}
 			if line, ok := line_read(&r, context.temp_allocator); ok {
 				v, _ := json_line(line, context.temp_allocator)
-				switch jstr(v, "op") {
+				op := jstr(v, "op")
+				sync.mutex_lock(&f.mutex)
+				append(&f.ops, strings.clone(op, runtime.heap_allocator()))
+				sync.mutex_unlock(&f.mutex)
+				switch op {
 				case "catalog":
-					engine_write_line(c, fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"Cart rounding talk"}}]}}}}`, THREAD_ID))
+					if jstr(v, "kind") == "picker" {
+						engine_write_line(c, `{"reply":"catalog","body":{"label":"mode:smart → p:big@high","default_label":"mode:smart → p:big@high","model":"p:big@high","thinking":"high","modes":[{"name":"fast","ref":"mode:fast"},{"name":"smart","ref":"mode:smart"}],"models":[{"id":"p:big","specs":{"high":"p:big@high","low":"p:big@low"}},{"id":"p:tiny","specs":{"default":"p:tiny"}}]}}`)
+					} else {
+						engine_write_line(c, fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"Cart rounding talk"}}]}}}}`, THREAD_ID))
+					}
 				case "thread_view":
 					b := strings.builder_make(context.temp_allocator)
 					strings.write_string(&b, `{"reply":"view","body":{"id":"x","title":"Cart rounding talk","run":null,"activity":[`)
@@ -366,6 +377,10 @@ as_fake_stop :: proc(f: ^As_Fake) {
 	posix.close(f.fd)
 	thread.join(f.acceptor)
 	thread.destroy(f.acceptor)
+	for o in f.ops {
+		delete(o, runtime.heap_allocator())
+	}
+	delete(f.ops)
 	os.remove(f.path)
 	delete(f.path)
 	free(f)
@@ -515,4 +530,102 @@ test_assist_idle_ticks :: proc(t: ^testing.T) {
 	// Another file shown: that tick reports the change.
 	testing.expect(t, open_path(app, "b.py"))
 	testing.expect(t, app_tick(app) && app.assist.phase == .None)
+}
+
+// Ctrl-L in the prompt: the model list from the engine (read in the background; typing
+// waits for nothing), filtered by typing; Enter picks; the pick goes to zdx exec as
+// --model for the next calls; the prompt and its references stay; Esc closes the list
+// and keeps the prompt; Default sends no --model. The chat's thread model is not touched
+// (no update_thread). Without the engine the list says so and Default still works.
+@(test)
+test_assist_model :: proc(t: ^testing.T) {
+	e: As_Env
+	as_setup(t, &e)
+	defer as_teardown(&e)
+	app := &e.app
+	fake := as_fake_start(e.mock)
+	defer as_fake_stop(fake)
+	app.chat.socket = strings.clone(fake.path)
+	testing.expect(t, open_path(app, "a.py"))
+	app.mode = .Normal
+	ia := &app.assist
+
+	handle_event(app, Key.Assist)
+	as_keys(app, "@b.p")
+	handle_event(app, Key.Enter)
+	as_keys(app, "tidy")
+	testing.expect_value(t, len(ia.refs), 1)
+	handle_event(app, Key.Ctrl_L)
+	testing.expect(t, ia.mpick && ia.mreading)
+	start := time.tick_now()
+	for ia.mreading && time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	rows := assist_model_rows(ia)
+	testing.expect_value(t, len(rows), 5) // Default, two modes, two models
+	testing.expect(t, rows[0].kind == .Default && rows[0].current)
+	// Esc: the list closes, the prompt stays as it was.
+	handle_event(app, Key.Escape)
+	testing.expect(t, !ia.mpick && ia.phase == .Prompt && string(ia.prompt[:]) == "tidy" && len(ia.refs) == 1)
+	// Typing filters; Enter picks the mode.
+	handle_event(app, Key.Ctrl_L)
+	as_keys(app, "fast")
+	rows = assist_model_rows(ia)
+	testing.expect(t, len(rows) == 1 && rows[0].value == "mode:fast")
+	handle_event(app, Key.Enter)
+	testing.expect(t, !ia.mpick && ia.model == "mode:fast" && string(ia.prompt[:]) == "tidy" && len(ia.refs) == 1)
+	testing.expect(t, strings.contains(ia.message, "inline assistant only"), ia.message)
+	as_answer(&e, "<zdit-replacement>\nx\n</zdit-replacement>")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app) && ia.phase == .Preview)
+	argv := as_read(&e, "argv")
+	testing.expect(t, strings.contains(argv, "--no-thread\nexec\n--no-tools\n--no-system-prompt\n--model\nmode:fast\n--filter\nturn_finished\n--prompt-file\n"), argv)
+	handle_event(app, Key.Escape)
+	// A model with one spec: that spec; with levels: the model (its own default level).
+	handle_event(app, Key.Assist)
+	handle_event(app, Key.Ctrl_L)
+	testing.expect(t, assist_model_rows(ia)[1].current) // mode fast is current
+	as_keys(app, "tiny")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, ia.model, "p:tiny")
+	handle_event(app, Key.Ctrl_L)
+	as_keys(app, "big")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, ia.model, "p:big")
+	// Default: no --model.
+	handle_event(app, Key.Ctrl_L)
+	as_keys(app, "def")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, ia.model, "")
+	as_keys(app, "go")
+	handle_event(app, Key.Enter)
+	testing.expect(t, as_wait(app))
+	testing.expect(t, !strings.contains(as_read(&e, "argv"), "--model"))
+	handle_event(app, Key.Escape)
+	// The chat's thread was not changed, nor asked to.
+	sync.mutex_lock(&fake.mutex)
+	for o in fake.ops {
+		testing.expectf(t, o != "update_thread" && o != "set_chat_model", "the engine was asked %s", o)
+	}
+	sync.mutex_unlock(&fake.mutex)
+	testing.expect(t, len(app.chat.models.pending) == 0 && len(app.chat.models.override) == 0)
+
+	// Without the engine: the list says so, Default still picks, the prompt still types.
+	ia.models.loaded = false
+	delete(app.chat.socket)
+	app.chat.socket = strings.clone(fmt.tprintf("%s/none.sock", e.mock))
+	handle_event(app, Key.Assist)
+	handle_event(app, Key.Ctrl_L)
+	start = time.tick_now()
+	for ia.mreading && time.duration_seconds(time.tick_since(start)) < 10 {
+		app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expect(t, len(ia.models.error) > 0 && strings.contains(ia.models.error, "not running"), ia.models.error)
+	rows = assist_model_rows(ia)
+	testing.expect(t, len(rows) == 1 && rows[0].kind == .Default)
+	handle_event(app, Key.Escape)
+	as_keys(app, "ok")
+	testing.expect_value(t, string(ia.prompt[:]), "ok")
 }

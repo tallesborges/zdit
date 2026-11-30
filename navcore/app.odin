@@ -35,6 +35,7 @@ Key :: enum {
 	Ctrl_D,
 	Ctrl_U,
 	Ctrl_R, // redo (edit.odin)
+	Ctrl_L, // the inline assistant's model list (assist.odin)
 	Delete, // forward delete (Insert mode)
 	Toggle_Tree,
 	Grep, // open project-wide search

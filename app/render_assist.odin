@@ -41,21 +41,21 @@ build_assist :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	switch ia.phase {
 	case .None:
 	case .Prompt:
-		add(&lines, fmt.tprintf("%s%s", head, prompt), C_FG, {}, utf8.rune_count(prompt[:ia.cur]) + 2)
+		add(&lines, fmt.tprintf("%s%s", head, prompt), C_FG, {}, -1 if ia.mpick else utf8.rune_count(prompt[:ia.cur]) + 2)
 		for ref in ia.refs {
 			add(&lines, fmt.tprintf("  %s", nav.assist_ref_label(ref)), C_ERROR if len(ref.error) > 0 else C_DIM)
 		}
 		if len(ia.message) > 0 {
 			add(&lines, ia.message, C_ACCENT)
 		} else {
-			add(&lines, fmt.tprintf("%s · Enter sends · Esc closes · @ file or thread", where_), C_DIM)
+			add(&lines, fmt.tprintf("%s · Enter sends · Esc closes · @ file or thread · Ctrl-L model: %s", where_, nav.assist_model_label(ia)), C_DIM)
 		}
 	case .Running:
 		add(&lines, fmt.tprintf("%s%s", head, prompt), C_DIM)
 		for ref in ia.refs {
 			add(&lines, fmt.tprintf("  %s", nav.assist_ref_label(ref)), C_DIM)
 		}
-		add(&lines, "asking zdx (no tools, no saved thread) · Esc stops", C_ACCENT)
+		add(&lines, fmt.tprintf("asking zdx (model: %s; no tools, no saved thread) · Esc stops", nav.assist_model_label(ia)), C_ACCENT)
 	case .Preview:
 		removed, added := nav.assist_preview_lines(app)
 		add(&lines, fmt.tprintf("%s%s", head, prompt), C_DIM)
@@ -84,6 +84,22 @@ build_assist :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		add(&lines, fmt.tprintf("%s%s", head, prompt), C_DIM)
 		add(&lines, ia.message, C_ERROR)
 		add(&lines, "Enter changes the request · Esc closes", C_DIM)
+	}
+	if ia.phase == .Prompt && ia.mpick {
+		// Ctrl-L: the model list, under the prompt line.
+		m := &ia.models
+		add(&lines, fmt.tprintf("model: %s▏", string(ia.mquery[:])), C_ACCENT)
+		switch {
+		case ia.mreading && !m.loaded:
+			add(&lines, "  reading the models from the ZDX engine… (Esc goes back to the prompt)", C_DIM)
+		case len(m.error) > 0:
+			add(&lines, fmt.tprintf("  %s (Default still works)", m.error), C_ERROR)
+		}
+		for row, i in nav.assist_model_rows(ia) {
+			mark := "✓ " if row.current else "  "
+			text := fmt.tprintf("%s%s  %s", mark, row.label, row.detail) if len(row.detail) > 0 else fmt.tprintf("%s%s", mark, row.label)
+			add(&lines, text, on_select(C_FG) if i == ia.msel else C_FG, C_SELECT if i == ia.msel else {})
+		}
 	}
 	picker := &ia.picker
 	nrows := len(lines) + (len(picker.rows) if picker.open else 0)

@@ -99,6 +99,13 @@ test_assist_keys :: proc(t: ^testing.T) {
 	}
 	key(st, "\r", KEY_RETURN) // picks the file
 	testing.expect(t, !app.assist.picker.open && len(app.assist.refs) == 1)
+	// Ctrl-L: the model list over the prompt (no engine here: it says so); Esc gives the
+	// keys back to the prompt, as it was.
+	prompt := strings.clone(string(app.assist.prompt[:]), context.temp_allocator)
+	handle_key(st, key_event("\x0c", "l", 37, {.Control})) // as macOS sends it
+	testing.expect(t, app.assist.mpick)
+	key(st, "\x1b", 53)
+	testing.expect(t, !app.assist.mpick && app.assist.phase == .Prompt && string(app.assist.prompt[:]) == prompt && len(app.assist.refs) == 1)
 	// The box: drawn in the code, with the prompt's caret.
 	build_frame(&st.r, app, st.layout)
 	carets := 0

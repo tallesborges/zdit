@@ -30,6 +30,13 @@ import "core:unicode/utf8"
 // the same file with the same text as when it was sent: another edit, a change on disk,
 // or another file shown closes or refuses it.
 //
+// Ctrl-L in the prompt picks the model for the inline assistant: the default (no
+// --model: zdx exec's own default), a mode, or a model, from the engine's model picker
+// (catalog picker; read in the background, so typing never waits, and said so when the
+// engine is not running). The pick is passed as --model; it stays for this project's
+// later requests until zdit quits. The config, the chat's threads, and their models do
+// not change. Esc closes the list and keeps the prompt.
+//
 // References (@, refs.odin) go in as content: a file's text from the open buffer
 // (unsaved edits included, and said so) or from disk; a thread's messages from the
 // engine (thread_view). Each is bounded (ASSIST_FILE_MAX, ASSIST_THREAD_MAX, together
@@ -67,6 +74,7 @@ Assist_Ref :: struct {
 Assist_Job_Kind :: enum u8 {
 	Run,
 	Fetch,
+	Catalog, // the engine's model picker (Ctrl-L)
 }
 
 Assist_Job :: struct {
@@ -103,6 +111,12 @@ Assist :: struct {
 	gen:     int,
 	jobs:    [dynamic]^Assist_Job,
 	program: string, // owned: the zdx program ("" until resolved)
+	model:   string, // owned: the picked model or mode spec ("" the default: no --model)
+	models:  Chat_Models, // the engine's model picker, for Ctrl-L
+	mpick:   bool, // the model list is open over the prompt
+	mquery:  [dynamic]u8, // its filter
+	msel:    int,
+	mreading: bool, // the model list is being read
 	started: time.Tick, // when the run started (for the box)
 }
 
@@ -173,6 +187,8 @@ assist_clear :: proc(ia: ^Assist) {
 	clear(&ia.prompt)
 	ia.cur = 0
 	ref_picker_close(&ia.picker)
+	ia.mpick = false
+	clear(&ia.mquery)
 	for &r in ia.refs {
 		assist_ref_free(&r)
 	}
@@ -224,6 +240,11 @@ assist_destroy :: proc(app: ^App) {
 	delete(ia.refs)
 	delete(ia.message)
 	delete(ia.program)
+	delete(ia.model)
+	chat_models_clear(&ia.models)
+	delete(ia.models.modes)
+	delete(ia.models.list)
+	delete(ia.mquery)
 	ref_picker_destroy(&ia.picker)
 }
 
@@ -280,6 +301,15 @@ assist_event :: proc(app: ^App, ev: Event) -> bool {
 assist_prompt_event :: proc(app: ^App, ev: Event) {
 	ia := &app.assist
 	p := &ia.picker
+	if ia.mpick {
+		assist_model_event(app, ev)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Ctrl_L {
+		ref_picker_close(p)
+		assist_model_open(app)
+		return
+	}
 	switch e in ev {
 	case rune:
 		if e < ' ' {
@@ -494,7 +524,12 @@ assist_send :: proc(app: ^App) {
 	ia.hash, ia.size = hash.fnv64a(d.text), len(d.text)
 	prompt := assist_build_prompt(app)
 	program := assist_program(app)
-	argv := []string{program, "--no-thread", "exec", "--no-tools", "--no-system-prompt", "--filter", "turn_finished"}
+	argv := make([dynamic]string, context.temp_allocator)
+	append(&argv, program, "--no-thread", "exec", "--no-tools", "--no-system-prompt")
+	if len(ia.model) > 0 {
+		append(&argv, "--model", ia.model) // the Ctrl-L pick, for this call only
+	}
+	append(&argv, "--filter", "turn_finished")
 	j := assist_job_new(app, .Run)
 	j.argv = make([]string, len(argv), runtime.heap_allocator())
 	for a, i in argv {
@@ -815,13 +850,18 @@ assist_poll :: proc(app: ^App) -> bool {
 		}
 		thread.join(j.worker)
 		ordered_remove(&ia.jobs, i)
-		if j.gen == ia.gen {
+		if j.kind == .Catalog {
+			changed = true
+			assist_finish_catalog(ia, j) // the list is the project's, not the request's
+		} else if j.gen == ia.gen {
 			changed = true
 			switch j.kind {
 			case .Run:
 				assist_finish_run(app, j)
 			case .Fetch:
 				assist_finish_fetch(ia, j)
+			case .Catalog:
+				assist_finish_catalog(ia, j)
 			}
 		}
 		assist_job_free(j)
@@ -898,4 +938,144 @@ assist_preview_lines :: proc(app: ^App) -> (removed, added: []string) {
 		added = strings.split_lines(ia.result, context.temp_allocator)
 	}
 	return
+}
+
+// ---------------------------------------------------------------- the model (Ctrl-L)
+
+// Ctrl-L in the prompt: the model list over it. The engine's list is read once in the
+// background (again after an error); the prompt keeps its text and references.
+assist_model_open :: proc(app: ^App) {
+	ia := &app.assist
+	ia.mpick = true
+	clear(&ia.mquery)
+	ia.msel = 0
+	for row, i in assist_model_rows(ia) {
+		if row.current {
+			ia.msel = i
+			break
+		}
+	}
+	if (!ia.models.loaded || len(ia.models.error) > 0) && !ia.mreading {
+		ia.mreading = true
+		j := assist_job_new(app, .Catalog)
+		root := app.root
+		j.key = strings.clone(engine_request("catalog", {"kind", jq("picker")}, {"root", jq(root)}, {"scope", jq("topic")}), runtime.heap_allocator())
+		j.socket = strings.clone(app.chat.socket if len(app.chat.socket) > 0 else engine_socket_path(context.temp_allocator), runtime.heap_allocator())
+		j.worker = thread.create_and_start_with_poly_data(j, assist_catalog_worker)
+	}
+}
+
+// The list's rows: the default, the modes, the models (filtered by the typed text).
+assist_model_rows :: proc(ia: ^Assist) -> []Pick_Row {
+	m := &ia.models
+	rows := make([dynamic]Pick_Row, context.temp_allocator)
+	query := strings.to_lower(string(ia.mquery[:]), context.temp_allocator)
+	add :: proc(rows: ^[dynamic]Pick_Row, query: string, row: Pick_Row) {
+		if len(query) == 0 || strings.contains(strings.to_lower(row.label, context.temp_allocator), query) {
+			append(rows, row)
+		}
+	}
+	add(&rows, query, {kind = .Default, label = "Default", detail = "zdx exec's default model", current = len(ia.model) == 0})
+	for md in m.modes {
+		add(&rows, query, {kind = .Mode, label = fmt.tprintf("mode %s", md[0]), value = md[1], current = ia.model == md[1]})
+	}
+	for &md in m.list {
+		names := make([dynamic]string, context.temp_allocator)
+		cur := ia.model == md.id
+		for l in md.levels {
+			append(&names, l[0])
+			cur |= ia.model == l[1]
+		}
+		detail := strings.join(names[:], " ", context.temp_allocator) if len(md.levels) > 1 else ""
+		value := md.levels[0][1] if len(md.levels) == 1 else md.id
+		add(&rows, query, {kind = .Model, label = md.id, detail = detail, value = value, current = cur})
+	}
+	return rows[:]
+}
+
+// What the next request runs, for the box.
+assist_model_label :: proc(ia: ^Assist) -> string {
+	return ia.model if len(ia.model) > 0 else "default"
+}
+
+@(private = "file")
+assist_model_event :: proc(app: ^App, ev: Event) {
+	ia := &app.assist
+	switch e in ev {
+	case rune:
+		if e >= ' ' {
+			buf, n := utf8.encode_rune(e)
+			append(&ia.mquery, ..buf[:n])
+			ia.msel = 0
+		}
+	case Key:
+		#partial switch e {
+		case .Escape, .Ctrl_L:
+			ia.mpick = false // the prompt stays as it was
+		case .Up, .Ctrl_P:
+			ia.msel = max(ia.msel - 1, 0)
+		case .Down, .Ctrl_N:
+			ia.msel = min(ia.msel + 1, max(len(assist_model_rows(ia)) - 1, 0))
+		case .Backspace:
+			if len(ia.mquery) > 0 {
+				resize(&ia.mquery, prev_cp(ia.mquery[:], len(ia.mquery)))
+				ia.msel = 0
+			}
+		case .Enter, .Tab:
+			rows := assist_model_rows(ia)
+			if ia.msel < len(rows) {
+				delete(ia.model)
+				ia.model = strings.clone(rows[ia.msel].value)
+				ia.mpick = false
+				assist_set_message(ia, fmt.tprintf("model: %s (the inline assistant only)", assist_model_label(ia)))
+			}
+		}
+	}
+}
+
+@(private = "file")
+assist_catalog_worker :: proc(j: ^Assist_Job) {
+	context.allocator = runtime.heap_allocator()
+	defer {
+		sync.atomic_store(&j.done, true)
+		if j.notify != nil {
+			j.notify()
+		}
+	}
+	fd, why := engine_connect(j.socket, ASSIST_FETCH_TIMEOUT)
+	if fd < 0 {
+		j.err = strings.clone(why)
+		return
+	}
+	defer posix.close(fd)
+	if !engine_write_line(fd, j.key) {
+		j.err = strings.clone("cannot send to the ZDX engine")
+		return
+	}
+	r := Line_Reader{fd = fd}
+	defer line_reader_destroy(&r)
+	line, ok := line_read(&r, context.temp_allocator)
+	if !ok {
+		j.err = strings.clone("the ZDX engine did not answer")
+		return
+	}
+	j.out = strings.clone(line)
+}
+
+@(private = "file")
+assist_finish_catalog :: proc(ia: ^Assist, j: ^Assist_Job) {
+	ia.mreading = false
+	m := &ia.models
+	chat_models_clear(m)
+	if len(j.err) > 0 {
+		m.error = strings.clone(j.err)
+		return
+	}
+	v, ok := json_line(j.out, context.temp_allocator)
+	if !ok || jstr(v, "reply") != "catalog" {
+		msg := jstr(v, "message") if ok else ""
+		m.error = strings.clone(msg if len(msg) > 0 else "the model list could not be read")
+		return
+	}
+	models_take(m, jget(v, "body"))
 }

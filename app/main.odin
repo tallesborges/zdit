@@ -346,7 +346,12 @@ Assist: Ctrl-Enter in the code (an editable file) opens the inline assistant, as
        project: a file's text from its open buffer (its unsaved edits, said so) or from
        disk, a thread's messages from the engine; each is bounded, and a cut one shows
        on its label, so the first Enter after a cut only shows it. Backspace at the
-       prompt's start drops the last reference. The answer shows under the target as
+       prompt's start drops the last reference. Ctrl-L in the prompt lists the models:
+       Default (no --model: zdx exec's default), the modes, and the models, from the
+       ZDX engine's model picker (read in the background; without the engine only
+       Default); type to filter, Enter picks, Esc goes back to the prompt as it was.
+       The pick goes to zdx exec as --model and stays for this project until zdit
+       quits; the config and the chat's threads do not change. The answer shows under the target as
        removed and added lines; nothing changes until Enter or y accepts it as one edit
        (one u undoes it; Cmd-S saves). Esc or n rejects it, Ctrl-Enter edits the request,
        Esc while it runs stops it. An edit of the file meanwhile refuses the answer, and
@@ -1374,6 +1379,8 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 				run_global(st, act, ev->isARepeat()) // Ctrl-`
 			}
 			switch chars {
+			case "l":
+				nav.handle_event(app, nav.Key.Ctrl_L) // the inline assistant's model list
 			case "o":
 				nav.handle_event(app, nav.Key.Ctrl_O)
 			case "d":
