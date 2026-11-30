@@ -129,7 +129,7 @@ App :: struct {
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
 	count:        int, // Vim count typed in the reader (12 of 12j); 0 when none
 	pending_z:    bool, // z typed in the reader: zz, zt, or zb follows
-	pending_find: u8, // f, F, t, or T typed in the reader: the character follows
+	pending_find: u8, // f, F, t, T, or S (surround) typed in the reader: the character follows
 	last_find:    Char_Find, // the last f F t T, for ; and ,
 	pending_d:    bool, // d typed in the reader: d o follows
 	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
@@ -437,10 +437,13 @@ normal_event :: proc(app: ^App, ev: Event) {
 	count := app.count
 	app.count = 0
 	if app.pending_find != 0 {
-		// f, F, t, T: this key is the character (another key, Esc too, cancels).
+		// f, F, t, T, and S with a selection: this key is the character (another key,
+		// Esc too, cancels).
 		kind := app.pending_find
 		app.pending_find = 0
-		if r, ok := ev.(rune); ok && app.doc != nil && !app.doc.binary {
+		if r, ok := ev.(rune); ok && kind == 'S' {
+			edit_surround(app, r) // edit.odin
+		} else if ok && app.doc != nil && !app.doc.binary {
 			app.last_find = {kind, r}
 			char_find(app, kind, r, max(count, 1), false)
 		}
@@ -547,6 +550,11 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case 'f', 'F', 't', 'T':
 			app.pending_find = u8(e)
 			app.count = count // 3fx
+			return
+		case 'S':
+			if app.visual.kind != .None {
+				app.pending_find = 'S' // the surround's character follows
+			}
 			return
 		case ';', ',':
 			f := app.last_find

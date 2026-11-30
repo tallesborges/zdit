@@ -487,6 +487,74 @@ edit_delete_lines :: proc(app: ^App, n: int) {
 	set_message(app, "%d %s deleted", last - first + 1, "line" if last == first else "lines")
 }
 
+// S then a character, with a v / V selection: the selection between that character's
+// pair, as Zed's Vim mode does with its visual-mode surround binding (vim-surround).
+// An opening bracket adds a space inside, ( [ { <; the closing one or its alias (b ) B
+// } r ] a >) does not; a quote or any other character goes on both sides. With V the
+// two go on lines of their own around the selected lines. One undo step; the cursor
+// goes to the first one. Nothing is written until Cmd-S.
+@(private)
+edit_surround :: proc(app: ^App, ch: rune) {
+	if _, _, ok := visual_range(app); !ok || ch <= ' ' || ch == 0x7f {
+		return
+	}
+	kind := app.visual.kind
+	ef := edit_begin(app)
+	if ef == nil {
+		return
+	}
+	lo, hi, _ := visual_range(app) // after edit_begin: it may read the file again
+	ef.undo[len(ef.undo) - 1].cursor = lo // u puts the cursor where the change starts
+	d := app.doc
+	open, close := surround_pair(ch)
+	text := string(d.text[lo:hi])
+	ins: string
+	if kind == .Line {
+		nl := doc_newline(d)
+		if strings.has_suffix(text, "\n") {
+			ins = strings.concatenate({open, nl, text, close, nl}, context.temp_allocator)
+		} else {
+			ins = strings.concatenate({open, nl, text, nl, close}, context.temp_allocator) // the file's last line
+		}
+	} else {
+		// A selection that ends on a line break: the pair closes before it.
+		for hi > lo && (d.text[hi - 1] == '\n' || d.text[hi - 1] == '\r') {
+			hi -= 1
+		}
+		text = string(d.text[lo:hi])
+		ins = strings.concatenate({open, text, close}, context.temp_allocator)
+	}
+	edit_apply(app, lo, hi, ins, lo)
+	set_message(app, "surrounded with %s %s", strings.trim_space(open), strings.trim_space(close))
+}
+
+// The two sides `ch` adds around a selection (Zed: bracket_pair_for_str_vim).
+@(private = "file")
+surround_pair :: proc(ch: rune) -> (open, close: string) {
+	r := ch
+	switch r {
+	case 'b':
+		r = ')'
+	case 'B':
+		r = '}'
+	case 'r':
+		r = ']'
+	case 'a':
+		r = '>'
+	}
+	PAIRS :: [?][2]rune{{'(', ')'}, {'[', ']'}, {'{', '}'}, {'<', '>'}}
+	for p in PAIRS {
+		switch r {
+		case p[0]:
+			return fmt.tprintf("%c ", p[0]), fmt.tprintf(" %c", p[1])
+		case p[1]:
+			return fmt.tprintf("%c", p[0]), fmt.tprintf("%c", p[1])
+		}
+	}
+	s := fmt.tprintf("%c", r)
+	return s, s
+}
+
 // p / P (after, before), and Cmd-V in Normal mode (before: at the cursor).
 @(private)
 edit_put :: proc(app: ^App, after: bool, n: int) {

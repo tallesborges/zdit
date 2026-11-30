@@ -319,7 +319,10 @@ Edit:  small edits of the open file, as in Vim. i a I A o O start Insert mode
        file does, Esc goes back. In Normal mode x deletes a character, dd a line
        (3dd: three); with a v / V selection, x or d deletes it (V: whole lines); p / P
        put the clipboard after / before (lines: below / above), u undoes, Ctrl-R
-       redoes; Cmd-V puts the clipboard at the cursor. Nothing is written until Cmd-S, or Ctrl-S in the code: the whole
+       redoes; with a selection, S then a character surrounds it, as Zed's Vim mode
+       with its visual surround binding: ( [ { < add a space inside, ) ] } > (or b
+       r B a) do not, a quote or other character goes on both sides, and with V the
+       pair goes on lines of their own (one undo step); Cmd-V puts the clipboard at the cursor. Nothing is written until Cmd-S, or Ctrl-S in the code: the whole
        file is written at once, with its permissions and line breaks. A file with
        unsaved edits shows ● in its tab and on its tree row (left of its Git letter),
        and "modified" in the status bar; its edits stay while other files are shown.

@@ -227,3 +227,56 @@ test_ctrl_s_saves :: proc(t: ^testing.T) {
 	testing.expect_value(t, read(path), "theirs\n")
 	testing.expect(t, nav.doc_dirty(app, app.doc))
 }
+
+// S surrounds a selection through the window's key handler, with the key events a US
+// keyboard sends: v, e, Shift-S, then Shift-9 for ( (a space inside) or Shift-' for ";
+// Cmd-S writes it, and only then.
+@(test)
+test_edit_surround_keys :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zsur-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	path := fmt.tprintf("%s/cart.py", dir)
+	_ = os.write_entire_file(path, "total = price * qty\n")
+	st := state_new()
+	defer state_free(st)
+	app := &st.app
+	nav.app_init(app, dir)
+	defer nav.app_destroy(app)
+	start := time.tick_now()
+	for !app.files_done && time.duration_seconds(time.tick_since(start)) < 10 {
+		nav.app_tick(app)
+		time.sleep(2 * time.Millisecond)
+	}
+	testing.expect(t, nav.open_path(app, "cart.py"))
+	app.mode = .Normal
+	read :: proc(path: string) -> string {
+		data, _ := os.read_entire_file(path, context.temp_allocator)
+		return string(data)
+	}
+	// "price * qty": from price, v, then e e e.
+	handle_key(st, key_event("w", "w", 13, {}))
+	handle_key(st, key_event("w", "w", 13, {}))
+	handle_key(st, key_event("v", "v", 9, {}))
+	for _ in 0 ..< 3 {
+		handle_key(st, key_event("e", "e", 14, {}))
+	}
+	handle_key(st, key_event("S", "s", 1, {.Shift}))
+	handle_key(st, key_event("(", "9", 25, {.Shift}))
+	testing.expect_value(t, string(app.doc.text), "total = ( price * qty )\n")
+	testing.expect_value(t, read(path), "total = price * qty\n")
+	handle_key(st, key_event("u", "u", 32, {}))
+	testing.expect_value(t, string(app.doc.text), "total = price * qty\n")
+	handle_key(st, key_event("v", "v", 9, {}))
+	handle_key(st, key_event("e", "e", 14, {}))
+	handle_key(st, key_event("S", "s", 1, {.Shift}))
+	handle_key(st, key_event("\"", "'", 39, {.Shift}))
+	testing.expect_value(t, string(app.doc.text), "total = \"price\" * qty\n")
+	handle_key(st, key_event("s", "s", 1, {.Command}))
+	testing.expect_value(t, read(path), "total = \"price\" * qty\n")
+}

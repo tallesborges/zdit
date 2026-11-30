@@ -288,6 +288,7 @@ BINDINGS := [?]Binding {
 	{keys = {"i", "a", "I", "A", "o", "O"}, label = "i a I A o O", does = "Insert mode (before / after the cursor, at the line's start / end, on a new line below / above)", ctx = {.Reader}, also = "insert edit type change Vim", group = .Edit},
 	{keys = {"x"}, does = "delete the character (3x: three; a selection: the selection)", ctx = READ, also = "delete remove cut edit", group = .Edit},
 	{keys = {"d"}, does = "with a selection: delete it (V: whole lines)", ctx = {.Visual}, also = "delete remove cut selection edit Vim", group = .Edit},
+	{keys = {"S"}, does = "with a selection: surround it with the next character typed (( adds spaces, ) or b not; quotes, [ ] { } < >; V: on lines of their own)", ctx = {.Visual}, also = "surround wrap quote brackets parentheses vim-surround Zed edit", group = .Edit},
 	{keys = {"d d"}, does = "delete the line (3dd: three lines)", ctx = {.Reader}, act = .Delete_Line, also = "delete remove line comment edit Vim", group = .Edit},
 	{keys = {"p", "P"}, does = "put the clipboard after / before the cursor (lines: below / above)", ctx = {.Reader}, also = "paste put edit Vim", group = .Edit},
 	{keys = {"u", "Ctrl-R"}, does = "undo, redo an edit", ctx = {.Reader}, also = "undo redo edit", group = .Edit},
