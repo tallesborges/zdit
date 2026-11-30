@@ -268,7 +268,7 @@ build_keys_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 
 	n := push_str(r, "> " if ks.run else "? ", x, py, C_ACCENT)
 	n += push_str(r, string(ks.query[:]), x + n * cw, py, C_FG)
-	push_rect(r, x + n * cw, py, cw, lh, C_CURSOR)
+	push_caret(r, x + n * cw, py, cw, lh)
 	if len(ks.query) == 0 {
 		hint := "type a command: what it does, its keys, or a group; Enter runs it" if ks.run else "type to filter: a key, what it does, a group, or a view"
 		n += 1 + push_str(r, hint, x + (n + 1) * cw, py, SYM_MUTED)

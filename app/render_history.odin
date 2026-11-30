@@ -322,7 +322,7 @@ build_pane_query :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	lw := push_ui_clipped(r, label, x, y, C_ACCENT, room - (cw if q.typing else 0))
 	if q.typing && lw + cw <= room {
-		push_rect(r, x + lw, y, max(2, cw / 6), lh, C_CURSOR)
+		push_caret(r, x + lw, y, max(2, cw / 6), lh)
 	}
 }
 

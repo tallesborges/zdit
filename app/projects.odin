@@ -320,7 +320,7 @@ build_projects_screen :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	x := px + cw
 	n := push_str(r, "> ", x, py, C_ACCENT)
 	n += push_str(r, string(ps.query[:]), x + n * cw, py, C_FG)
-	push_rect(r, x + n * cw, py, cw, lh, C_CURSOR)
+	push_caret(r, x + n * cw, py, cw, lh)
 	if len(ps.query) == 0 {
 		push_ui_str(r, "search projects; Enter shows or adds one here, Cmd-Enter: new window", x + (n + 1) * cw, py, SYM_MUTED)
 	}

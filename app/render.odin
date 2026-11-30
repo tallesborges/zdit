@@ -151,6 +151,15 @@ Renderer :: struct {
 	frame_count:   int,
 	term_shown:    bool, // the terminal panel is open: its status bar button is active
 	leader_hint:   string, // the terminal leader waits for its key: what it takes ("" else)
+	caret_off:     bool, // the text caret is in the off phase of its blink (caret.odin)
+}
+
+// A text caret (an input that takes typing): left out in the off phase of its blink.
+// Block cursors (Normal mode) use push_rect: they do not blink.
+push_caret :: proc(r: ^Renderer, x, y, w, h: int) {
+	if !r.caret_off {
+		push_rect(r, x, y, w, h, C_CURSOR)
+	}
 }
 
 frames_global: []Frame_Record
@@ -362,7 +371,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		// The sidebar's / or f text, typed here.
 		n := push_str(r, "filter: " if q.kind == .Filter else "find: ", x, y, C_ACCENT)
 		n += push_str(r, string(q.text[:]), x + n * gc.cell_w, y, C_FG)
-		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		push_caret(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h)
 		if len(app.message) > 0 {
 			push_str(r, app.message, x + (n + 3) * gc.cell_w, y, C_DIM)
 		}
@@ -373,7 +382,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		// The tree's / or f text, typed here.
 		n := push_str(r, "filter: " if q.kind == .Filter else "find: ", x, y, C_ACCENT)
 		n += push_str(r, string(q.text[:]), x + n * gc.cell_w, y, C_FG)
-		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		push_caret(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h)
 		if len(app.message) > 0 {
 			push_str(r, app.message, x + (n + 3) * gc.cell_w, y, C_DIM)
 		}
@@ -383,7 +392,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if app.mode == .Search {
 		n := push_str(r, ":" if app.search_line else "/", x, y, C_ACCENT)
 		n += push_str(r, string(app.search_input[:]), x + n * gc.cell_w, y, C_FG)
-		push_rect(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+		push_caret(r, x + n * gc.cell_w, y, gc.cell_w, gc.line_h)
 		if len(nav.search_labels(app)) > 0 {
 			push_str(r, "type a match's label to go there", x + (n + 3) * gc.cell_w, y, C_DIM)
 		}
@@ -555,7 +564,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				}
 				is_cursor := p == v.cursor && app.mode == .Normal && !app.chat.keys
 				if is_cursor && inserting {
-					push_rect(r, x, y, insert_bar_w(gc), gc.line_h, C_CURSOR) // Insert mode: a bar before the character
+					push_caret(r, x, y, insert_bar_w(gc), gc.line_h) // Insert mode: a bar before the character
 					is_cursor = false
 				} else if is_cursor {
 					push_rect(r, x, y, gc.cell_w, gc.line_h, C_CURSOR)
@@ -592,7 +601,11 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_VISUAL)
 		}
 		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys && col >= v.left {
-			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, insert_bar_w(gc) if inserting else gc.cell_w, gc.line_h, C_CURSOR)
+			if inserting {
+				push_caret(r, l.gutter_w + (col - v.left) * gc.cell_w, y, insert_bar_w(gc), gc.line_h)
+			} else {
+				push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_CURSOR)
+			}
 		}
 		if folded > 0 {
 			// A closed fold: how many lines it hides, after the line's text.
@@ -992,7 +1005,7 @@ build_grep :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 
 	n := push_str(r, "Find in files: ", x, py, C_ACCENT)
 	n += push_str(r, string(g.query[:]), x + n * gc.cell_w, py, C_FG)
-	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	push_caret(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h)
 
 	info: string
 	color := C_DIM

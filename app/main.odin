@@ -68,6 +68,7 @@ State :: struct {
 	// Cmd-D (split: true) and Cmd-N. nil: terminal_new_tab. Tests record the call.
 	split_tab: proc(st: ^State, split: bool),
 	unfocused: bool, // the window was shown without taking focus (timings, self-tests)
+	caret:     Caret_Blink, // the text caret's blink (caret.odin)
 }
 
 Options :: struct {
@@ -252,6 +253,10 @@ The languages and file names are listed in syntax/languages.manifest.
 A file shows as plain text first and gets its colors when the background parse ends.
 Files that change on disk (an editor or agent writes, renames over, deletes, or adds
 files) refresh by themselves; the reading position stays on the same text.
+The text caret (Insert mode in the code and the chat message, and the typing lines of
+the lists, the search, and the tree) blinks while zdit's window has the keyboard, and
+shows at once after a key or a focus change; Normal mode's block does not blink. It
+follows the system's blink periods and its "Prefer non-blinking cursor" setting.
 
 Tree:  j/k or arrows move, Enter opens a file or toggles a folder, l/h expand/collapse,
        gg/G first/last, Esc back to the code. I shows or hides Git-ignored paths
@@ -912,6 +917,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	}
 	// After the first frame, so the icon decode stays out of the launch path.
 	app_icon_set(app)
+	if normal {
+		caret_init(&st.caret)
+	}
 
 	script: ^perf.Key_Script
 	if measure {
@@ -943,6 +951,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		if st.mstest != nil && !st.mstest.started && st.app.files_done {
 			mstest_start(st)
 		}
+		if caret_update(st, perf.now(), caret_window_key(st)) {
+			st.dirty = true // the caret's blink changed phase
+		}
 		wait := NS.Date.distantFuture()
 		if st.dirty {
 			wait = NS.Date.distantPast()
@@ -957,6 +968,11 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			}
 			if ld, lok := leader_wait(st); lok && (!ok || ld < d) {
 				d, ok = ld, true // the terminal leader's timeout: its hint goes
+			}
+			if st.caret.next >= 0 {
+				if cd := time.Duration(st.caret.next * f64(time.Second)); !ok || cd < d {
+					d, ok = cd, true // the caret's next blink
+				}
 			}
 			if ok {
 				wait = NS.Date_dateWithTimeIntervalSinceNow(NS.TimeInterval(time.duration_seconds(d)) + 0.002)
@@ -1009,6 +1025,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		if st.dirty {
 			l = layout(&st.app, &st.r.gc, st.px_w, st.px_h)
 			st.layout = l
+			caret_update(st, perf.now(), caret_window_key(st)) // a new focus shows it at once
 			st.r.term_shown = st.term.shown
 			st.r.leader_hint = LEADER_HINT if leader_waiting(st) else ""
 			render(&st.r, st.layer, &st.app, l, st.input_t, st.handled_t)
@@ -1249,6 +1266,7 @@ palette_after :: proc(st: ^State) {
 }
 
 handle_key :: proc(st: ^State, ev: ^NS.Event) {
+	caret_show(st) // a key: the caret shows at once
 	if !key_owner_take(&st.term, ev->keyCode(), ev->isARepeat()) {
 		return
 	}

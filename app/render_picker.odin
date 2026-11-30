@@ -174,7 +174,7 @@ build_picker :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 
 	n := push_str(r, "> ", x, py, C_ACCENT)
 	n += push_str(r, string(p.query[:]), x + n * cw, py, C_FG)
-	push_rect(r, x + n * cw, py, cw, gc.line_h, C_CURSOR)
+	push_caret(r, x + n * cw, py, cw, gc.line_h)
 
 	info: string
 	switch {

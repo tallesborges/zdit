@@ -631,6 +631,17 @@ key_group_prefix :: proc(ctx: Key_Context, p: Key_Prefix, r: rune) -> Key_Prefix
 	return .None
 }
 
+// Whether the view `ctx` takes typed text (the table has a "type" row for it): its input
+// shows a text caret.
+key_context_types :: proc(ctx: Key_Context) -> bool {
+	for &b in BINDINGS {
+		if b.text != .None && ctx in b.ctx && !b.chat {
+			return true
+		}
+	}
+	return false
+}
+
 // The view that has the keyboard.
 key_context :: proc(app: ^App) -> Key_Context {
 	if app.projects.open {

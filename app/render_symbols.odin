@@ -57,7 +57,7 @@ build_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 
 	n := push_str(r, "@ ", x, py, C_ACCENT)
 	n += push_str(r, string(s.query[:]), x + n * gc.cell_w, py, C_FG)
-	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	push_caret(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h)
 	end_x := x + n * gc.cell_w // after the query
 	if len(s.query) == 0 {
 		end_x += gc.cell_w + push_ui_str(r, "go to a symbol in this file: type its name", end_x + gc.cell_w, py, SYM_MUTED)
@@ -188,7 +188,7 @@ build_project_symbols :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 
 	n := push_str(r, "= " if ps.exact else "T " if ps.types else "# ", x, py, C_ACCENT)
 	n += push_str(r, string(ps.query[:]), x + n * gc.cell_w, py, C_FG)
-	push_rect(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h, C_CURSOR)
+	push_caret(r, x + n * gc.cell_w, py, gc.cell_w, gc.line_h)
 	end_x := x + n * gc.cell_w // after the query
 	if len(ps.query) == 0 {
 		hint := "go to a type in any file: type its name (Cmd-Option-O: all symbols)" if ps.types else "go to a symbol in any file: type its name"

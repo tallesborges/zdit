@@ -272,7 +272,7 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	push_clipped(r, status, sx, g.status_y, color, cols)
 	if c.pick != .None && c.keys {
 		// The filter is typed here: its cursor.
-		push_rect(r, g.text_x + min(utf8.rune_count(status), cols - 1) * cw, g.status_y, cw, lh, C_CURSOR)
+		push_caret(r, g.text_x + min(utf8.rune_count(status), cols - 1) * cw, g.status_y, cw, lh)
 	}
 	// The message's cursor: a bar in Insert mode, a block on its character in Normal
 	// mode; none while the transcript has the cursor.
@@ -309,13 +309,15 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 				push_rect(r, x + cw / 4, y + lh / 10, cells * cw - cw / 2, lh - lh / 5, C_SELECT if on else (C_TREE_HOVER if hover else C_SELECT_DIM))
 				push_clipped(r, label, x + cw, y, KIND_COLOR[.Link], max(chat_input_cols(g) - col - 1, 1))
 				if at_cur && !block {
-					push_rect(r, x, y, caret, lh, C_CURSOR) // before the chip
+					push_caret(r, x, y, caret, lh) // before the chip
 				}
 				col += cells
 				k += 1
 			} else {
-				if at_cur {
-					push_rect(r, x, y, cw if block else caret, lh, C_CURSOR)
+				if at_cur && block {
+					push_rect(r, x, y, cw, lh, C_CURSOR)
+				} else if at_cur {
+					push_caret(r, x, y, caret, lh)
 				}
 				if ch != ' ' {
 					push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, C_BG if at_cur && block else C_FG)
@@ -325,7 +327,11 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			p += max(n, 1)
 		}
 		if typing && i == cur_row && c.cur == row[1] && (c.cur == len(c.input) || c.input[c.cur] == '\n') {
-			push_rect(r, ix + col * cw, y, cw if block else caret, lh, C_CURSOR)
+			if block {
+				push_rect(r, ix + col * cw, y, cw, lh, C_CURSOR)
+			} else {
+				push_caret(r, ix + col * cw, y, caret, lh)
+			}
 		}
 	}
 }
