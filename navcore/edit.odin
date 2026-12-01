@@ -643,7 +643,11 @@ edit_undo :: proc(app: ^App, redo: bool) {
 	s := pop(from)
 	to := &ef.undo if redo else &ef.redo
 	append(to, Edit_Snap{bytes.clone(d.text, runtime.heap_allocator()), app.view.cursor})
-	edit_set_text(app, s.text, s.cursor)
+	// Snapshots live on the heap; a document's text is context.allocator memory
+	// (doc_destroy frees it so).
+	text := bytes.clone(s.text)
+	delete(s.text, runtime.heap_allocator())
+	edit_set_text(app, text, s.cursor)
 	app.view.cursor = valid_cursor(app.doc, s.cursor)
 	app.view.want_col = visual_col(app.doc, app.view.cursor)
 	set_message(app, "%s%s", "redone" if redo else "undone", ": no unsaved edits" if !ef.dirty else "")
