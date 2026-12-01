@@ -153,7 +153,7 @@ review_request :: proc(app: ^App, m: Review_Motion) {
 	r := &app.review
 	r.pending = .None
 	if motion_needs_git(m) {
-		if !app.has_files {
+		if !project_activate(app) {
 			set_message(app, "%s: open a folder to see its Git changes", motion_name(m))
 			return
 		}

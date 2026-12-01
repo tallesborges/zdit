@@ -51,7 +51,7 @@ pdecl_request :: proc(app: ^App) {
 	d := app.doc
 	p := &app.pdecl
 	p.pending = false
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "gD: open a folder to find declarations in all files")
 		return
 	}

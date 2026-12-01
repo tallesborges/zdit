@@ -260,7 +260,7 @@ CHAT_TITLE_TIMEOUT :: 120
 // the project's threads and starts a new conversation.
 chat_toggle :: proc(app: ^App) {
 	c := &app.chat
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "open a folder to chat about it")
 		return
 	}
@@ -2165,6 +2165,9 @@ chat_selection_ready :: proc(app: ^App) -> bool {
 // attached to the message being typed (nothing is sent); the selection in the code
 // ends. Returns false when there is no selection to attach.
 chat_attach_selection :: proc(app: ^App) -> bool {
+	if _, _, sel := visual_range(app); sel && app.lone && app.mode == .Normal && !app.chat.keys {
+		project_activate(app) // the chat is the project's
+	}
 	if !chat_selection_ready(app) {
 		return false
 	}

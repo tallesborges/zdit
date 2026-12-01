@@ -38,6 +38,7 @@ The first build gets the pinned Tree-sitter grammars and builds the pinned libgh
 ```sh
 zdit                              # the current folder
 zdit ~/code/my-project            # a folder
+zdit ~/Downloads/notes.md         # a file alone (its project when a command needs it)
 zdit ~/code/my-project src/app.c  # a folder and a file in it
 zdit . src/app.c --line 42        # a file at line 42
 ```
@@ -46,7 +47,7 @@ When you do not give a file, zdit shows the `README.md` of the folder (else `rea
 
 The macOS app opens the last project that you used. If that folder is gone, it opens your home folder.
 
-A file that you open with zdit from Finder opens in a new window, on its Git project (else its folder). Each file gets its own window, also when it is already open in another one. The app can open text and source files, but it is not their default app until you choose it in Finder (Get Info, Open with, Change All).
+A file that you open with zdit from Finder (or with `zdit <file>`) opens in a new window, with only that file and no tree. zdit reads its project (the Git project of the file, else its folder) only when you use a command that needs it, such as Cmd-B or Space f; the file, its cursor, and its unsaved edits stay. Each file gets its own window, also when it is already open in another one. The app can open text and source files, but it is not their default app until you choose it in Finder (Get Info, Open with, Change All).
 
 ## First keys
 

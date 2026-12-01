@@ -128,7 +128,7 @@ Project_Uses :: struct {
 // Starts gR for the name `name` (namespace `ns`) of `app.doc`, in `lang` files.
 @(private)
 puses_start :: proc(app: ^App, name: string, lang: syntax.Language, ns: u8, member_side: bool) {
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "gR: open a folder to search all files (gr lists the uses in this file)")
 		return
 	}

@@ -55,7 +55,7 @@ changes_drag_cols :: proc(window_cols, tree_cols, cols: int) -> int {
 // Cmd-0, Ctrl-Shift-G: shows the Changes tab of the sidebar and gives it the keyboard;
 // from it, hides the sidebar (from the History tab: shows Changes).
 open_changes :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "open a folder to see its Git changes")
 		return
 	}
@@ -70,7 +70,7 @@ open_changes :: proc(app: ^App) {
 // The status bar button: shows or hides the sidebar; the keyboard stays where it is
 // (with no file open, the sidebar gets it).
 toggle_changes_pane :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		return
 	}
 	if app.changes.shown {

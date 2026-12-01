@@ -158,7 +158,7 @@ open_project_symbols :: proc(app: ^App, types := false, exact := false) {
 		psym_refilter(app)
 	}
 	preview_end(app, true)
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "open a folder to find symbols in all files")
 		return
 	}

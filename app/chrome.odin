@@ -113,7 +113,7 @@ chrome_title_update :: proc(st: ^State) {
 // The sidebar button at the left of the status bar (device pixels; w = 0 when the
 // window has no folder tree).
 sidebar_button :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (x, y, w, h: int) {
-	if !app.has_files {
+	if !app.has_files && !app.lone { // file-first: a press opens the project and its tree
 		return
 	}
 	// Clear of the window's rounded corner.
@@ -508,6 +508,12 @@ chrome_tick :: proc(st: ^State) {
 // Keeps the title, and the accessibility label and frame, in step with the frame just
 // drawn. Cheap when nothing changed.
 chrome_sync :: proc(st: ^State) {
+	if st.app.project_opened {
+		// A file-first window's project opened (nav.project_activate): its folder chrome.
+		st.app.project_opened = false
+		chrome_ax_init(st)
+		switcher_init(st)
+	}
 	chrome_title_update(st)
 	switcher_sync(st)
 	el := chrome.ax_button

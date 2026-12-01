@@ -107,6 +107,8 @@ App :: struct {
 	snap:         ^Snapshot, // file list shown in the picker and the tree
 	files_done:   bool, // the file list worker finished and its last snapshot is applied
 	has_files:    bool, // a file list was started (folder mode)
+	lone:         bool, // file-first: one file shown, its project not read yet (project_activate)
+	project_opened: bool, // project_activate ran; the app sets up its folder chrome and clears it
 	tree:         Tree,
 	tree_shown:   bool, // the folder sidebar is visible
 	tree_rows:    int, // visible sidebar rows, set by the UI
@@ -172,6 +174,39 @@ app_init :: proc(app: ^App, root: string) {
 	app.has_files = true
 	app.tree_shown = true
 	app.mode = .Tree
+}
+
+// File-first (a file from Finder, or `zdit file`): the file at once, its project
+// (`root`) read only when a command needs it (project_activate). Until then nothing
+// lists, watches, or runs Git in the folder: only the open file is watched.
+app_init_lone :: proc(app: ^App, root: string) {
+	app_init_viewer(app, root)
+	app.lone = true
+	app.mode = .Normal
+}
+
+// The project of a file-first window, read now: its file list, folder tree (hidden
+// until asked for), Git, and the folder's watcher start, in this window, with the open
+// file, its cursor, unsaved edits, and undo kept. Called by the commands that need the
+// project (Cmd-B, Space f, Cmd-Shift-F, Cmd-0, gD, ...), never by a tick or a frame.
+// Returns whether the window has a project (always, unless it is a plain viewer).
+project_activate :: proc(app: ^App) -> bool {
+	if !app.lone {
+		return app.has_files
+	}
+	app.lone = false
+	file_list_start(&app.files, app.root)
+	app.has_files = true
+	app.files_done = false
+	if app.watch_started && !watcher_start(&app.watcher, app.root, app.hl.notify) {
+		set_message(app, "cannot watch %s: files will not refresh", app.root)
+	}
+	recent_add(app.projects.path, app.root) // a project now, as a folder opened is
+	if app.doc != nil {
+		tab_add(app, app.doc)
+	}
+	app.project_opened = true
+	return true
 }
 
 // State for a single-file viewer: no file list, no tree, no picker.
@@ -1070,7 +1105,7 @@ find_literal :: proc(text: []u8, pat: string, from: int, forward: bool) -> (pos:
 // ---------------------------------------------------------------- picker
 
 open_picker :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "no file list: open a folder to use Ctrl-P")
 		return
 	}
@@ -1280,7 +1315,7 @@ app_destroy :: proc(app: ^App) {
 // ---------------------------------------------------------------- tree
 
 toggle_tree :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		return
 	}
 	app.tree_shown = !app.tree_shown
@@ -1293,7 +1328,7 @@ toggle_tree :: proc(app: ^App) {
 
 // Shows the current file in the tree and focuses the tree.
 reveal_in_tree :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		return
 	}
 	if app.doc == nil {

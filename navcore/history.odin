@@ -186,7 +186,7 @@ History :: struct {
 
 // Cmd-9: shows the History tab and gives it the keyboard; from it, hides the sidebar.
 open_history :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "open a folder to see its Git history")
 		return
 	}

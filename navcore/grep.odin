@@ -104,7 +104,7 @@ is_file :: proc(p: string) -> bool {
 }
 
 open_grep :: proc(app: ^App) {
-	if !app.has_files {
+	if !project_activate(app) {
 		set_message(app, "open a folder to search in files")
 		return
 	}

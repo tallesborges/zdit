@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
 
 import nav "../navcore"
 
@@ -110,24 +111,46 @@ test_finder_open_documents :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(runs), 0) // nothing before the launch decides
 	opt = Options{dir = "/recent"}
 	finder_launch_apply(&opt)
-	testing.expectf(t, opt.dir == proj && opt.file == "src/módulo/çà 🙂.rs", "%q %q", opt.dir, opt.file)
-	testing.expectf(t, len(runs) == 1 && len(runs[0]) == 4 && runs[0][0] == exe && runs[0][1] == "--" && runs[0][2] == fmt.tprintf("%s/loose", real) && runs[0][3] == "notes.txt", "%q", runs[:])
-	// This window opens that file, not the README.
+	testing.expectf(t, opt.lone && opt.dir == proj && opt.file == "src/módulo/çà 🙂.rs", "%q %q", opt.dir, opt.file)
+	testing.expectf(t, len(runs) == 1 && len(runs[0]) == 3 && runs[0][0] == exe && runs[0][1] == "--" && runs[0][2] == b, "%q", runs[:])
+	// This window opens that file file-first: no README, no tree, no file list; frames
+	// and ticks do not open the project.
 	st := state_new()
 	defer state_free(st)
 	app := &st.app
-	nav.app_init(app, opt.dir)
+	nav.app_init_lone(app, opt.dir)
 	defer nav.app_destroy(app)
-	start := time.tick_now()
-	for !app.files_done && time.duration_seconds(time.tick_since(start)) < 10 {
-		nav.app_tick(app)
-		time.sleep(time.Millisecond)
-	}
 	testing.expect(t, launch_open(app, opt, true))
-	testing.expect(t, app.doc != nil && app.doc.path == "src/módulo/çà 🙂.rs")
-	// The new window's argv opens its file the same way.
+	testing.expect(t, app.doc != nil && app.doc.path == "src/módulo/çà 🙂.rs" && app.mode == .Normal)
+	if device := MTL.CreateSystemDefaultDevice(); device != nil && renderer_init(&st.r, device) {
+		defer delete(st.r.insts)
+		glyph_cache_init(&st.r.gc, device, DEFAULT_FONT_SIZE, 2)
+		for _ in 0 ..< 5 {
+			nav.app_tick(app)
+			st.layout = layout(app, &st.r.gc, 1600, 900)
+			build_frame(&st.r, app, st.layout)
+			time.sleep(5 * time.Millisecond)
+		}
+		_, _, bw, _ := sidebar_button(app, &st.r.gc, st.layout)
+		testing.expect(t, bw > 0) // the tree button is there: a press opens the project
+	}
+	testing.expect(t, app.lone && !app.has_files && app.files.worker == nil && !app.tree_shown)
+	// The other window's argv: `zdit -- <file>`, file-first on its folder (no Git there).
 	o2, res, _ := parse_args(runs[0][1:])
-	testing.expect(t, res == .Run && o2.dir == fmt.tprintf("%s/loose", real) && o2.file == "notes.txt")
+	lone_resolve(&o2)
+	testing.expectf(t, res == .Run && o2.lone && o2.dir == fmt.tprintf("%s/loose", real) && o2.file == "notes.txt", "%v", o2)
+	// A folder, or a folder and a file, as before: not file-first; a folder shows its
+	// README.
+	o3 := Options{dir = proj}
+	lone_resolve(&o3)
+	testing.expect(t, !o3.lone && o3.file == "")
+	o4 := Options{dir = proj, file = "src/módulo/çà 🙂.rs"}
+	lone_resolve(&o4)
+	testing.expect(t, !o4.lone)
+	folder: nav.App
+	nav.app_init(&folder, proj)
+	defer nav.app_destroy(&folder)
+	testing.expect(t, launch_open(&folder, o3, true) && folder.doc != nil && folder.doc.path == "README.md" && folder.has_files)
 
 	// After the launch: each file a new window, also one shown here; this window's
 	// unsaved edit and its file stay.
@@ -138,9 +161,9 @@ test_finder_open_documents :: proc(t: ^testing.T) {
 	testing.expect_value(t, dispatch(apple_event(AE_OPEN_DOCUMENTS, {a, b})), 0)
 	testing.expect_value(t, len(runs), 2)
 	if len(runs) == 2 {
-		testing.expect(t, runs[0][2] == proj && runs[0][3] == "src/módulo/çà 🙂.rs" && runs[1][3] == "notes.txt")
+		testing.expectf(t, runs[0][2] == a && runs[1][2] == b, "%q", runs[:])
 	}
-	testing.expect(t, app.doc.path == "src/módulo/çà 🙂.rs" && nav.doc_dirty(app, app.doc))
+	testing.expect(t, app.doc.path == "src/módulo/çà 🙂.rs" && nav.doc_dirty(app, app.doc) && app.lone)
 }
 
 // zdit.app declares every file type now handled by the zmux app (36: 27 content types,

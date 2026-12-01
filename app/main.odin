@@ -97,6 +97,7 @@ Options :: struct {
 	col:      int, // --line N:COL, screen column from 1; 0: not given
 	top:      int, // --top, from 1; 0: not given
 	from_app: bool, // --from-app: zdit.app's start script; wait for the launch event (finder.odin)
+	lone:     bool, // file-first: `file` (relative to `dir`, its project) opens alone (nav.app_init_lone)
 }
 
 Parse_Result :: enum {
@@ -234,6 +235,7 @@ parse_args :: proc(args: []string) -> (opt: Options, res: Parse_Result, err: str
 
 usage :: proc() {
 	fmt.println(`usage: zdit [--line N[:COL] [--top N]] [--from-app] [--] [folder] [file]
+       zdit [--] <file>
        zdit <folder> <file> --measure | --shot out.png
        zdit [folder] [file] --selftest [--shots <dir>]
        zdit <empty-folder> --selftest-refresh [--shots <dir>]
@@ -246,7 +248,12 @@ usage :: proc() {
        zdit [folder] --bench
 
 Opens a folder (default: the current one) with a file tree on the left.
-The file is relative to the folder. With no file named, the folder's own README.md
+The file is relative to the folder. A file alone (zdit <file>, and the files Finder
+opens with zdit) opens file-first: only that file, no tree; its project (the Git work
+tree it is in, else its folder) is read when a command needs it (Cmd-B or Cmd-1, Space
+f, Cmd-Shift-F, Cmd-0, Cmd-9, Cmd-L, g S, gD, gR, ]c), in the same window with the
+file, its cursor, unsaved edits, and undo kept. Until then nothing in the folder is
+listed or watched and no Git runs; the file itself refreshes when it changes on disk. With no file named, the folder's own README.md
 (else readme.md) is shown when it has one; folders below are not searched.
 Files come from Git (tracked, then untracked and not ignored); outside Git, from a
 walk of the folder.
@@ -803,6 +810,16 @@ Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file),
 // The file a launch shows: the one named, else in a normal session the folder's README
 // (navcore/readme.odin). False when the named file cannot be read (the reason is in
 // app.message).
+// `zdit <file>` (also the windows of Finder's files): file-first, on the file's project
+// (its Git work tree, else its folder). A folder, or a folder and a file, as before.
+lone_resolve :: proc(opt: ^Options) {
+	if len(opt.file) == 0 && !opt.lone && os.exists(opt.dir) && !os.is_dir(opt.dir) {
+		if r, rel, ok := finder_project(opt.dir); ok {
+			opt.dir, opt.file, opt.lone = r, rel, true
+		}
+	}
+}
+
 launch_open :: proc(app: ^nav.App, opt: Options, normal: bool) -> bool {
 	if len(opt.file) > 0 && !opt.selftest {
 		if !nav.open_path(app, opt.file) {
@@ -864,6 +881,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 			return finder_probe_write(probe, opt)
 		}
 	}
+	lone_resolve(&opt)
 	root, err := os.get_absolute_path(opt.dir, context.allocator)
 	if err != nil || !os.is_dir(root) {
 		fmt.eprintfln("zdit: not a directory: %s", opt.dir)
@@ -875,6 +893,8 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	// --measure and --shot keep the earlier single-file view, so timings stay comparable.
 	if measure || still {
 		nav.app_init_viewer(&st.app, root)
+	} else if opt.lone {
+		nav.app_init_lone(&st.app, root) // its project when a command needs it
 	} else {
 		nav.app_init(&st.app, root)
 	}
@@ -888,7 +908,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		nav.prefs_load(&st.app, prefs_path())
 		// The recent projects: this folder first (not a temporary folder).
 		nav.projects_init(&st.app, recent_projects_path())
-		nav.recent_add(st.app.projects.path, root)
+		if !opt.lone {
+			nav.recent_add(st.app.projects.path, root) // file-first: once its project opens
+		}
 	}
 	if !launch_open(&st.app, opt, normal) {
 		fmt.eprintfln("zdit: %s", st.app.message)

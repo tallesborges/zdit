@@ -382,11 +382,14 @@ finish_rescan :: proc(app: ^App) -> bool {
 // Starts the watcher once the UI loop runs (so `notify` is set by then).
 @(private)
 watch_tick :: proc(app: ^App) -> bool {
-	if !app.has_files || app.watch_started {
+	if !(app.has_files || app.lone) || app.watch_started {
 		return false
 	}
 	app.watch_started = true
 	file_watch_start(&app.file_watch, app.hl.notify)
+	if app.lone {
+		return false // the open file only; the folder once its project opens (project_activate)
+	}
 	if !watcher_start(&app.watcher, app.root, app.hl.notify) {
 		set_message(app, "cannot watch %s: files will not refresh", app.root)
 		return true

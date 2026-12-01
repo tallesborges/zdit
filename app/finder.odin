@@ -9,9 +9,10 @@ import "core:time"
 import NS "core:sys/darwin/Foundation"
 
 // Files from Finder (and `open -a zdit file`): the Open Documents Apple Event. Each file
-// opens in a window of its own, a new zdit process (as Cmd-Shift-N starts), on the file's
-// project: the Git work tree it is in, else its folder. A file already open elsewhere
-// opens again; no window, tab, or unsaved edit here changes.
+// opens in a window of its own, a new zdit process (as Cmd-Shift-N starts), file-first
+// (`zdit <file>`, nav.app_init_lone): the file at once, its project (the Git work tree
+// it is in, else its folder) read only when a command needs it. A file already open
+// elsewhere opens again; no window, tab, or unsaved edit here changes.
 //
 // At launch from the app (the start script passes --from-app), zdit waits for the
 // launch event before it opens anything: Open Application (the Dock, Spotlight, open
@@ -173,14 +174,12 @@ disk_path :: proc(path: string) -> string {
 	return strings.clone(string(cstring(raw_data(buf[:]))), context.temp_allocator)
 }
 
-// The argv of a new window on `path` (as Cmd-Shift-N's: the paths after --).
+// The argv of a new window on `path`: file-first (`zdit -- <file>`), or a folder's
+// project.
 finder_window_args :: proc(exe, path: string, allocator := context.allocator) -> (argv: []string, ok: bool) {
-	root, rel := finder_project(path, allocator) or_return
-	args := make([dynamic]string, 0, 4, allocator)
-	append(&args, exe, "--", root)
-	if len(rel) > 0 {
-		append(&args, rel)
-	}
+	root, rel := finder_project(path, context.temp_allocator) or_return
+	args := make([dynamic]string, 0, 3, allocator)
+	append(&args, exe, "--", strings.clone(root if len(rel) == 0 else strings.concatenate({root, "/", rel}, context.temp_allocator), allocator))
 	return args[:], true
 }
 
@@ -228,6 +227,7 @@ finder_launch_apply :: proc(opt: ^Options) {
 	for p, i in finder_paths {
 		if root, rel, ok := finder_project(p); ok {
 			opt.dir, opt.file = root, rel
+			opt.lone = len(rel) > 0 // a file: file-first; a folder: its project
 			first = i
 			break
 		}
