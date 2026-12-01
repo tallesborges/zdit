@@ -10,6 +10,7 @@ Keyboard-first code navigator for macOS, with small Vim-style edits, in Odin (Ap
 - When zdit is not sure, it asks. For example, Cmd-W asks before closing a shell when zdit cannot tell what runs there.
 - `navcore/` holds the logic and no AppKit; `app/` holds the window, drawing, and input.
 - The chat is a client of the ZDX engine socket (`navcore/engine.odin`). zdit features use ordinary engine operations; for example, code chips travel in the message text (`navcore/selection_text.odin`).
+- The chat transcript is a read-only Markdown document, like a `.md` file in the code. Text behavior that fits both (motions, selection, search, Markdown tables and links) is one shared procedure that both views call, for example `navcore/md_table.odin` and `literal_hits` in `navcore/search_labels.odin`. Each view keeps its own cursor and query, and its own host work (editing and saving in the code; streaming and tool lines in the chat). A test runs the same fixture through both (`navcore/md_table_hosts_test.odin`).
 
 ## Verify
 

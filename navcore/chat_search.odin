@@ -31,10 +31,8 @@ Chat_Search :: struct {
 	follow:    bool,
 	rows_doc:  ^Document, // compared, never read: the wrap `scroll` belongs to
 	rows_cols: int,
-	// The match the cursor went to (n, N go on from it), and where the cursor was put
-	// for it (a match in hidden bytes shows elsewhere). Used while the cursor stays
-	// at match_cur.
-	match, match_cur: int,
+	// The match the cursor went to: n and N go on from it (search_from).
+	spot: Search_Spot,
 	// The matches of `hits_q` in `hits_doc`, byte ranges in order.
 	hits:     [dynamic][2]int,
 	hits_doc: ^Document,
@@ -77,15 +75,7 @@ chat_search_find :: proc(c: ^Chat, q: string) -> [][2]int {
 	clear(&s.hits)
 	delete(s.hits_q)
 	s.hits_doc, s.hits_q = c.doc, strings.clone(q)
-	text := string(c.doc.text)
-	for off := 0; off + len(q) <= len(text); {
-		i := strings.index(text[off:], q)
-		if i < 0 {
-			break
-		}
-		append(&s.hits, [2]int{off + i, off + i + len(q)})
-		off += i + len(q)
-	}
+	literal_hits(c.doc.text, 0, len(c.doc.text), q, false, &s.hits)
 	return s.hits[:]
 }
 
@@ -108,13 +98,7 @@ chat_row_of :: proc(c: ^Chat, pos: int) -> int {
 @(private)
 chat_search_cursor :: proc(c: ^Chat, pos: int) -> int {
 	if t, _, ok := chat_table_at(c, pos); ok {
-		// In a link's hidden part: the start of its label, where the link begins.
-		if k := md_table_link_at(t, pos); k >= 0 && md_table_glyph(t, pos) < 0 {
-			if q := md_table_show(t, t.links[k].label[0], 1); md_table_link_at(t, q) == k {
-				return q
-			}
-		}
-		return md_table_cursor(t, pos)
+		return md_table_match_cursor(t, pos)
 	}
 	return valid_cursor(c.doc, pos)
 }
@@ -126,14 +110,6 @@ chat_search_next_from :: proc(c: ^Chat, q: string, from: int, forward: bool) -> 
 		return
 	}
 	return find_literal(c.doc.text, q, from, forward)
-}
-
-// Where a search starts: the cursor, or the match it was put on for (n from a link's
-// label goes on after its target).
-@(private)
-chat_search_origin :: proc(c: ^Chat, cursor: int) -> int {
-	s := &c.search
-	return s.match if cursor == s.match_cur else cursor
 }
 
 // /: starts typing a query. The cursor and the view are kept for Esc.
@@ -206,7 +182,7 @@ chat_search_key :: proc(app: ^App, ev: Event) {
 chat_search_preview :: proc(c: ^Chat) {
 	s := &c.search
 	q := string(s.input[:])
-	pos, _, ok := chat_search_next_from(c, q, chat_search_origin(c, s.from), true)
+	pos, _, ok := chat_search_next_from(c, q, search_from(s.spot, s.from), true)
 	if !ok || len(c.rows) == 0 {
 		c.scroll, c.follow = s.scroll, s.follow
 		return
@@ -228,7 +204,7 @@ chat_search_next :: proc(c: ^Chat, forward: bool) {
 		return
 	}
 	s.hidden = false
-	pos, wrapped, ok := chat_search_next_from(c, s.query, chat_search_origin(c, c.tpos), forward)
+	pos, wrapped, ok := chat_search_next_from(c, s.query, search_from(s.spot, c.tpos), forward)
 	if !ok {
 		chat_set_status(c, fmt.tprintf("pattern not found: %s", s.query), true)
 		return
@@ -254,7 +230,7 @@ chat_search_go :: proc(c: ^Chat, pos: int) {
 	s := &c.search
 	c.tvis = .None
 	c.tpos = chat_search_cursor(c, pos)
-	s.match, s.match_cur = pos, c.tpos
+	s.spot = {pos, c.tpos}
 	if len(c.rows) > 0 {
 		c.twant = chat_row_col(c, chat_row_of(c, c.tpos), c.tpos)
 	}
@@ -273,8 +249,7 @@ chat_search_remap :: proc(c: ^Chat, old, new: ^Document, df: Text_Diff) {
 	if s.typing {
 		s.from = map_offset(old, new, df, s.from)
 	}
-	s.match = map_offset(old, new, df, s.match)
-	s.match_cur = map_offset(old, new, df, s.match_cur)
+	s.spot = {map_offset(old, new, df, s.spot.at), map_offset(old, new, df, s.spot.cur)}
 }
 
 // Esc in VIEW with the marks shown: hides them (n or N shows them again). False when
@@ -307,26 +282,8 @@ chat_search_labels :: proc(c: ^Chat) -> []Search_Label {
 	delete(s.labels_q)
 	s.labels_doc, s.labels_key, s.labels_q = c.doc, key, strings.clone(q)
 	clear(&s.labels)
-	text := string(c.doc.text)
 	hits := chat_search_find(c, q)
-	taken := make(map[rune]bool, 16, context.temp_allocator)
-	for off := 0; off + len(q) <= len(text); {
-		i := strings.index(text[off:], q)
-		if i < 0 {
-			break
-		}
-		if end := off + i + len(q); end < len(text) {
-			r, _ := utf8.decode_rune(text[end:])
-			taken[r] = true
-		}
-		off += i + 1
-	}
-	free_chars := make([dynamic]rune, context.temp_allocator)
-	for r in SEARCH_LABEL_CHARS {
-		if r not_in taken {
-			append(&free_chars, r)
-		}
-	}
+	free_chars := search_label_free(string(c.doc.text), q)
 	Target :: struct {
 		pos, dist: int,
 	}
