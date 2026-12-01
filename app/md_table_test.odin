@@ -105,6 +105,8 @@ mt_rects :: proc(r: ^Renderer, x0, y, h: int, color: Color) -> (n, min_x: int) {
 @(test)
 test_md_table_chat_screen :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
+	mouse = {} // a click here starts a drag: the runner reuses this thread for other tests
+	defer mouse = {}
 	context.allocator = runtime.heap_allocator() // the renderer lives for the process in the app
 	dir := mt_dir(t)
 	defer {

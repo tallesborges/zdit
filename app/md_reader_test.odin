@@ -32,6 +32,8 @@ MRS_TEXT :: "# Mirrors\n\n" +
 @(test)
 test_md_reader_screen :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
+	mouse = {} // a click here starts a drag: the runner reuses this thread for other tests
+	defer mouse = {}
 	context.allocator = runtime.heap_allocator()
 	tmp, _ := os.temp_directory(context.temp_allocator)
 	dir, err := os.make_directory_temp(tmp, "zmr-*", context.allocator)
