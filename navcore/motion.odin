@@ -1,5 +1,6 @@
 package navcore
 
+import "core:fmt"
 import "core:unicode"
 import "core:unicode/utf8"
 
@@ -369,4 +370,133 @@ word_range :: proc(text: []u8, pos: int, inner: bool) -> (r: syntax.Syntax_Range
 		}
 	}
 	return r, .Found
+}
+
+// ---------------------------------------------------------------- shared motion keys
+
+// The motion keys the code reader, the chat transcript (VIEW), and the chat message
+// (Normal mode, with or without a v / V selection) share, with one meaning: w b e, f F t
+// T and the character typed after them, ; and , (the last f F t T of any of them:
+// app.last_find), each with a count. Each view reads its key here, then puts its own
+// cursor where shared_motion or shared_find says and does its own follow-up (the
+// reader's column and scroll, the transcript's hidden table bytes, the message's chips
+// and column). Operators (the message's dw, ce, ...) keep their own ranges.
+
+Shared_Motion :: enum u8 {
+	None,
+	Word_Start, // w
+	Word_Back, // b
+	Word_End, // e
+	Find, // f F t T: the character follows (shared_find)
+	Repeat, // ;
+	Repeat_Back, // ,
+}
+
+shared_motion_of :: proc(r: rune) -> Shared_Motion {
+	switch r {
+	case 'w':
+		return .Word_Start
+	case 'b':
+		return .Word_Back
+	case 'e':
+		return .Word_End
+	case 'f', 'F', 't', 'T':
+		return .Find
+	case ';':
+		return .Repeat
+	case ',':
+		return .Repeat_Back
+	}
+	return .None
+}
+
+// The text a view moves in: a document (the reader, the transcript: w ends on its last
+// character, a binary file does not move), else bytes (the message, where `chips` makes
+// a chip one character and one word).
+Motion_Text :: struct {
+	doc:   ^Document,
+	text:  []u8,
+	chips: bool,
+}
+
+Motion_Result :: enum u8 {
+	Moved, // `to` is where the cursor goes (it may be where it was)
+	Wait_Char, // f F t T: the view keeps the kind until the next key
+	Not_Found, // f F t T, ; , : not that many on the line; the cursor stays
+	No_Repeat, // ; , before any f F t T
+}
+
+// Where a shared motion goes: the cursor's new place, and for a find the one tried.
+Motion_Step :: struct {
+	to:   int,
+	res:  Motion_Result,
+	find: Char_Find,
+}
+
+// Key `r` (a shared motion) with count `n` from `pos`.
+shared_motion :: proc(mt: Motion_Text, last: Char_Find, r: rune, pos, n: int) -> Motion_Step {
+	d := mt.doc
+	switch shared_motion_of(r) {
+	case .Word_Start, .Word_Back:
+		if d != nil {
+			return {to = word_starts(d, pos, n, back = r == 'b')}
+		}
+		return {to = text_word_starts(mt.text, pos, n, back = r == 'b', chips = mt.chips)}
+	case .Word_End:
+		if d != nil {
+			return {to = word_ends(d, pos, n)}
+		}
+		return {to = text_word_ends(mt.text, pos, n, chips = mt.chips)}
+	case .Find:
+		return {to = pos, res = .Wait_Char, find = {u8(r), 0}}
+	case .Repeat, .Repeat_Back:
+		if last.kind == 0 {
+			return {to = pos, res = .No_Repeat}
+		}
+		kind := last.kind if r == ';' else char_find_reverse(last.kind)
+		return motion_find(mt, {kind, last.ch}, pos, n, true)
+	case .None:
+	}
+	return {to = pos}
+}
+
+// The character typed after f F t T (`kind`): it becomes the last find (for ; and , in
+// every view), then the cursor goes to it. A binary file neither moves nor records it.
+shared_find :: proc(mt: Motion_Text, last: ^Char_Find, kind: u8, ch: rune, pos, n: int) -> Motion_Step {
+	if mt.doc != nil && mt.doc.binary {
+		return {to = pos}
+	}
+	last^ = {kind, ch}
+	return motion_find(mt, last^, pos, n, false)
+}
+
+@(private = "file")
+motion_find :: proc(mt: Motion_Text, f: Char_Find, pos, n: int, repeat: bool) -> Motion_Step {
+	text := mt.text
+	ls, le: int
+	if d := mt.doc; d != nil {
+		if d.binary {
+			return {to = pos}
+		}
+		text = d.text
+		line := line_of(d, pos)
+		ls, le = line_start(d, line), line_end(d, line)
+	} else {
+		ls, le = text_line_start(text, pos), text_line_end(text, pos)
+	}
+	to, ok := char_find_target(text, ls, le, pos, f.kind, f.ch, n, repeat)
+	return {to = to, res = .Moved if ok else .Not_Found, find = f}
+}
+
+// What a view says after key `r` when the motion did not move ("" when it did), as the
+// reader says it: "fx: not found on this line", ";: no f, F, t, or T to repeat yet"
+// (temp).
+shared_motion_message :: proc(s: Motion_Step, r: rune) -> string {
+	#partial switch s.res {
+	case .Not_Found:
+		return fmt.tprintf("%c%c: not found on this line", s.find.kind, s.find.ch)
+	case .No_Repeat:
+		return fmt.tprintf("%c: no f, F, t, or T to repeat yet", r)
+	}
+	return ""
 }

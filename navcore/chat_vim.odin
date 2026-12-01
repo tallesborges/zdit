@@ -573,8 +573,7 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 		kind := c.vim_find
 		n := max(c.vim_count, 1)
 		c.vim_find, c.vim_count = 0, 0
-		app.last_find = {kind, r}
-		chat_dfind(c, kind, r, n, false)
+		chat_dmotion_done(c, shared_find({text = c.input[:], chips = true}, &app.last_find, kind, r, c.cur, n), r)
 		return
 	}
 	if (r >= '1' && r <= '9') || (r == '0' && c.vim_count > 0) {
@@ -618,19 +617,18 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 		return
 	}
 	switch r {
-	case 'h', 'l', 'w', 'b', 'e', '0', '^', '$':
-		// The code reader's motions (motion.odin), on the message: a chip is one
+	case 'w', 'b', 'e', ';', ',':
+		// The motions every view shares (motion.odin), on the message: a chip is one
 		// character and one word.
+		chat_dmotion_done(c, shared_motion({text = c.input[:], chips = true}, app.last_find, r, c.cur, n), r)
+	case 'h', 'l', '0', '^', '$':
+		// The code reader's motions, on the message.
 		text := c.input[:]
 		switch r {
 		case 'h':
 			c.cur = text_chars_left(text, c.cur, n)
 		case 'l':
 			c.cur = text_chars_right(text, c.cur, n)
-		case 'w', 'b':
-			c.cur = text_word_starts(text, c.cur, n, back = r == 'b', chips = true)
-		case 'e':
-			c.cur = text_word_ends(text, c.cur, n, chips = true)
 		case '0':
 			c.cur = text_line_start(text, c.cur)
 		case '^':
@@ -640,14 +638,7 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 		}
 		c.want = max(int) if r == '$' else chat_col(c, c.cur)
 	case 'f', 'F', 't', 'T':
-		c.vim_find, c.vim_count = u8(r), count
-	case ';', ',':
-		f := app.last_find
-		if f.kind == 0 {
-			chat_set_status(c, "no f, F, t, or T to repeat yet", false)
-			return
-		}
-		chat_dfind(c, f.kind if r == ';' else char_find_reverse(f.kind), f.ch, n, true)
+		c.vim_find, c.vim_count = u8(r), count // the character follows: shared_find
 	case 'v', 'V':
 		c.dvis, c.danchor = .Char if r == 'v' else .Line, c.cur
 	case 'j', 'k':
@@ -708,16 +699,15 @@ chat_vim_rune :: proc(app: ^App, r: rune) {
 	}
 }
 
-// f, F, t, T in the message: on the cursor's line, as in the code (motion.odin).
+// The message's part of a shared motion (motion.odin): the cursor and the column j and
+// k keep, or the status when it did not move.
 @(private = "file")
-chat_dfind :: proc(c: ^Chat, kind: u8, ch: rune, n: int, repeat: bool) {
-	text := c.input[:]
-	to, ok := char_find_target(text, text_line_start(text, c.cur), text_line_end(text, c.cur), c.cur, kind, ch, n, repeat)
-	if !ok {
-		chat_set_status(c, "not found on this line", false)
+chat_dmotion_done :: proc(c: ^Chat, s: Motion_Step, r: rune) {
+	if s.res != .Moved {
+		chat_set_status(c, shared_motion_message(s, r), false)
 		return
 	}
-	c.cur = to
+	c.cur = s.to
 	c.want = chat_col(c, c.cur)
 }
 
@@ -1075,8 +1065,7 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 		n := max(c.vim_count, 1)
 		c.vim_count = 0
 		if r, ok := ev.(rune); ok {
-			app.last_find = {kind, r}
-			chat_tfind(c, kind, r, n, false)
+			chat_tmotion_done(c, shared_find({doc = d}, &app.last_find, kind, r, c.tpos, n), r)
 		}
 		return
 	}
@@ -1137,10 +1126,8 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 			chat_tset(c, chars_left(d, c.tpos, n))
 		case 'l':
 			chat_tset(c, chars_right(d, c.tpos, n))
-		case 'w', 'b':
-			chat_tset(c, word_starts(d, c.tpos, n, back = r == 'b'))
-		case 'e':
-			chat_tset(c, word_ends(d, c.tpos, n))
+		case 'w', 'b', 'e', ';', ',':
+			chat_tmotion_done(c, shared_motion({doc = d}, app.last_find, r, c.tpos, n), r) // motion.odin
 		case '0':
 			chat_tset(c, line_start(d, line_of(d, c.tpos)))
 		case '^':
@@ -1150,15 +1137,8 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 			chat_tset(c, last_char(d, line))
 			c.twant = max(int)
 		case 'f', 'F', 't', 'T':
-			c.vim_find = u8(r)
+			c.vim_find = u8(r) // the character follows: shared_find
 			c.vim_count = count
-		case ';', ',':
-			f := app.last_find
-			if f.kind == 0 {
-				chat_set_status(c, "no f, F, t, or T to repeat yet", false)
-				return
-			}
-			chat_tfind(c, f.kind if r == ';' else char_find_reverse(f.kind), f.ch, n, true)
 		case 'j':
 			chat_trow_move(app, n)
 		case 'k':
@@ -1203,17 +1183,15 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 	}
 }
 
-// f, F, t, T in the transcript: on the cursor's line, as in the reader.
+// The transcript's part of a shared motion (motion.odin): the cursor (on a byte the
+// view shows: chat_tset), or the status when it did not move.
 @(private = "file")
-chat_tfind :: proc(c: ^Chat, kind: u8, ch: rune, n: int, repeat: bool) {
-	d := c.doc
-	line := line_of(d, c.tpos)
-	to, ok := char_find_target(d.text, line_start(d, line), line_end(d, line), c.tpos, kind, ch, n, repeat)
-	if !ok {
-		chat_set_status(c, "not found on this line", false)
+chat_tmotion_done :: proc(c: ^Chat, s: Motion_Step, r: rune) {
+	if s.res != .Moved {
+		chat_set_status(c, shared_motion_message(s, r), false)
 		return
 	}
-	chat_tset(c, to)
+	chat_tset(c, s.to)
 }
 
 // Of the ranges `starts`/`ends` on the cursor's row [lo, hi): the one under the cursor,

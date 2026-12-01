@@ -514,9 +514,8 @@ normal_event :: proc(app: ^App, ev: Event) {
 		app.pending_find = 0
 		if r, ok := ev.(rune); ok && kind == 'S' {
 			edit_surround(app, r) // edit.odin
-		} else if ok && app.doc != nil && !app.doc.binary {
-			app.last_find = {kind, r}
-			char_find(app, kind, r, max(count, 1), false)
+		} else if ok && app.doc != nil {
+			reader_motion_done(app, shared_find({doc = app.doc}, &app.last_find, kind, r, app.view.cursor, max(count, 1)), r)
 		}
 		return
 	}
@@ -608,9 +607,8 @@ normal_event :: proc(app: ^App, ev: Event) {
 			move_lines(app, n)
 		case 'k':
 			move_lines(app, -n)
-		case 'w', 'b':
-			v.cursor = word_starts(d, v.cursor, n, back = e == 'b')
-			v.want_col = visual_col(d, v.cursor)
+		case 'w', 'b', 'e', ';', ',':
+			reader_motion_done(app, shared_motion({doc = d}, app.last_find, e, v.cursor, n), e) // motion.odin
 		case '0':
 			v.cursor = line_start(d, line_of(d, v.cursor))
 			v.want_col = 0
@@ -627,7 +625,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.count = count // 12gg
 			return
 		case 'f', 'F', 't', 'T':
-			app.pending_find = u8(e)
+			app.pending_find = u8(e) // the character follows: shared_find
 			app.count = count // 3fx
 			return
 		case 'S':
@@ -637,20 +635,6 @@ normal_event :: proc(app: ^App, ev: Event) {
 				select_request(app, SELECT_PICK) // the syntax nodes around the cursor
 			}
 			return
-		case ';', ',':
-			f := app.last_find
-			if f.kind == 0 {
-				set_message(app, "%c: no f, F, t, or T to repeat yet", e)
-				return
-			}
-			kind := f.kind
-			if e == ',' {
-				kind = char_find_reverse(kind)
-			}
-			char_find(app, kind, f.ch, n, true)
-		case 'e':
-			v.cursor = word_ends(d, v.cursor, n)
-			v.want_col = visual_col(d, v.cursor)
 		case 'z':
 			app.pending_z = true
 			app.count = count // 10zl; zz, zt, zb and the folds do not use it
@@ -1478,19 +1462,17 @@ tree_collapse_or_parent :: proc(app: ^App) {
 	tree_scroll_to_sel(t, app.tree_rows)
 }
 
-// f, F, t, T (and ; ,) at the cursor: moves on its line, or says the character is not
-// there. A selection (v, V) extends, as with the other motions.
+// The reader's part of a shared motion (motion.odin): the cursor and the column j and k
+// keep, or the message when it did not move.
 @(private)
-char_find :: proc(app: ^App, kind: u8, ch: rune, n: int, repeat: bool) {
-	d := app.doc
-	v := &app.view
-	line := line_of(d, v.cursor)
-	to, ok := char_find_target(d.text, line_start(d, line), line_end(d, line), v.cursor, kind, ch, n, repeat)
-	if !ok {
-		set_message(app, "%c%c: not found on this line", kind, ch)
+reader_motion_done :: proc(app: ^App, s: Motion_Step, r: rune) {
+	if s.res != .Moved {
+		if msg := shared_motion_message(s, r); len(msg) > 0 {
+			set_message(app, "%s", msg)
+		}
 		return
 	}
-	v.cursor = to
-	v.want_col = visual_col(d, v.cursor)
+	app.view.cursor = s.to
+	app.view.want_col = visual_col(app.doc, s.to)
 	ensure_visible(app, false)
 }
