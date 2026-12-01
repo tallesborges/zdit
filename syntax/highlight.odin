@@ -62,6 +62,7 @@ Lang_Info :: struct {
 	precedence: Precedence,
 	symbols:    string, // optional symbol query for gs (symbols.odin)
 	navigation: string, // optional query for gd / gr (navigation.odin)
+	textobjects: string, // optional query for vif / vaf (select.odin)
 }
 
 @(private)
@@ -270,6 +271,7 @@ Query_Kind :: enum u8 {
 	Highlights,
 	Symbols,
 	Navigation,
+	Textobjects,
 }
 
 @(private)

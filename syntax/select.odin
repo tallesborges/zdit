@@ -1,15 +1,18 @@
 // Syntax ranges for selecting code: the nodes around a place (the S picker) and the
-// function around a selection (vif, vaf). One parse, kept by the caller; the queries
-// below only walk its tree, so they are cheap enough for the UI thread.
+// function around a selection (vif, vaf). One parse, kept by the caller; the code below
+// only walks its tree, so it is cheap enough for the UI thread.
 //
-// Functions are named per language (function_rules): the node types that are a function
-// or a method with a body, closures and lambdas too, and the path to the body. A body's
-// inside is the text between its braces (or after `=` in Kotlin `fun f() = x`), without
-// the blanks at its ends; a body without braces (Python, a closure's expression) is the
-// body node. Signatures without a body (a trait's `fn f();`) are not functions here.
+// The S picker needs only the grammar. Functions come from the language's optional
+// `textobjects` query (syntax/languages.manifest, syntax/queries/<lang>-textobjects.scm),
+// with the capture names of nvim-treesitter-textobjects: @function.outer is a function
+// or a method with its signature, closures and lambdas too, and @function.inner its
+// body. The rest is here, for every language: the walk out from the selection, one
+// query run per node on the way with its start depth held at that node (never the
+// whole tree), the body's inside (the text between its braces, or after `=` in Kotlin
+// `fun f() = x`, without the blanks at its ends; a body without braces is the whole
+// node), and a wrapper with the same body (decorators, `export`) standing for both.
+// Other captures are left for other text objects.
 package syntax
-
-import "core:strings"
 
 Syntax_Range :: struct {
 	start, end: int, // bytes [start, end), without blanks at either end
@@ -21,9 +24,9 @@ select_supported :: proc(lang: Language) -> bool {
 	return lang != .None && lang != .Markdown_Inline && LANGS[lang].language != nil
 }
 
-// Whether vif and vaf know the functions of `lang`.
+// Whether vif and vaf know the functions of `lang` (it has a textobjects query).
 functions_supported :: proc(lang: Language) -> bool {
-	return len(function_rules(lang)) > 0
+	return select_supported(lang) && len(LANGS[lang].textobjects) > 0
 }
 
 // Parses `text` with a parser of its own (any thread). nil for unsupported languages,
@@ -78,7 +81,7 @@ Function_Result :: enum u8 {
 	Found,
 	Empty_Body, // the function's body has nothing in it (`fn f() {}`)
 	None, // no function around the selection
-	Unsupported, // no function rules for this language
+	Unsupported, // no textobjects query for this language, or it does not compile
 }
 
 // vif (`inner`) and vaf: the body's inside, or the whole function, of the innermost
@@ -87,8 +90,8 @@ Function_Result :: enum u8 {
 // count as functions; a function wrapped by its decorators or `export` (Python, C++
 // templates, JavaScript) is the wrapper.
 function_range :: proc(tree: ^TS_Tree, lang: Language, text: []u8, lo, hi: int, inner: bool) -> (r: Syntax_Range, res: Function_Result) {
-	rules := function_rules(lang)
-	if len(rules) == 0 {
+	q, outer_id, inner_id, ok := textobjects_query(lang)
+	if !ok {
 		return {}, .Unsupported
 	}
 	if tree == nil || len(text) == 0 {
@@ -101,26 +104,44 @@ function_range :: proc(tree: ^TS_Tree, lang: Language, text: []u8, lo, hi: int, 
 		has_body:    bool,
 	}
 	found := make([dynamic]Candidate, context.temp_allocator)
+	cursor := ts_query_cursor_new()
+	defer ts_query_cursor_delete(cursor)
+	ts_query_cursor_set_max_start_depth(cursor, 0) // patterns that start at the node only
 	root := ts_tree_root_node(tree)
 	for n := ts_node_named_descendant_for_byte_range(root, a, b); !ts_node_is_null(n); n = ts_node_parent(n) {
-		kind := string(ts_node_type(n))
-		rule, is_fn := rule_for(rules, n, kind)
-		if !is_fn {
-			continue
+		ts_query_cursor_exec(cursor, q, n)
+		m: TS_Query_Match
+		for ts_query_cursor_next_match(cursor, &m) {
+			outer_node, has_outer := capture_node(&m, outer_id)
+			if !has_outer {
+				continue
+			}
+			start, end := ts_node_start_byte(outer_node), ts_node_end_byte(outer_node)
+			if start > a || end < b {
+				continue // not around the selection
+			}
+			c := Candidate{outer = {int(start), int(end), string(ts_node_type(outer_node))}}
+			if body, has := capture_node(&m, inner_id); has {
+				s, e := body_inside(text, body)
+				c.body = {s, e, c.outer.kind}
+				c.has_body = s < e
+			}
+			k := len(found)
+			if k > 0 && found[k - 1].outer.start == c.outer.start && found[k - 1].outer.end == c.outer.end {
+				// Two patterns for one function: the one with a body.
+				if c.has_body && !found[k - 1].has_body {
+					found[k - 1] = c
+				}
+				continue
+			}
+			// The same body as the function inside it: the wrapper (decorators, export, an
+			// Odin procedure's declaration) stands for both.
+			if k > 0 && c.has_body && found[k - 1].has_body && found[k - 1].body.start == c.body.start && found[k - 1].body.end == c.body.end {
+				found[k - 1] = c
+				continue
+			}
+			append(&found, c)
 		}
-		c := Candidate{outer = {int(ts_node_start_byte(n)), int(ts_node_end_byte(n)), kind}}
-		if body, ok := body_node(n, rule.body); ok {
-			s, e := body_inside(text, body)
-			c.body = {s, e, kind}
-			c.has_body = s < e
-		}
-		// The same body as the function inside it: the wrapper (decorators, export, an
-		// Odin procedure's declaration) stands for both.
-		if k := len(found); k > 0 && c.has_body && found[k - 1].has_body && found[k - 1].body.start == c.body.start && found[k - 1].body.end == c.body.end {
-			found[k - 1] = c
-			continue
-		}
-		append(&found, c)
 	}
 	for c in found {
 		t := c.body if inner else c.outer
@@ -135,152 +156,28 @@ function_range :: proc(tree: ^TS_Tree, lang: Language, text: []u8, lo, hi: int, 
 	return {}, .None
 }
 
-// A function node type, and the path from it to its body: "@name" is a field, another
-// name the first named child of that type; an empty path is the node itself (its braces
-// are its own children). `need`: a child of that type must be there (a decorated
-// definition is a function's only when it wraps one).
-@(private)
-Function_Rule :: struct {
-	node: string,
-	need: string,
-	body: []string,
-}
-
+// The compiled textobjects query of `lang` and its @function.outer and @function.inner
+// capture ids (inner: max(u32) when the query has none). ok is false without a query,
+// or when it does not compile or has no @function.outer.
 @(private = "file")
-BODY := []string{"@body"}
-@(private = "file")
-SELF := []string{}
-
-@(private = "file")
-ODIN_RULES := []Function_Rule {
-	{node = "procedure_declaration", body = {"procedure", "block"}},
-	{node = "procedure", body = {"block"}},
-}
-@(private = "file")
-RUST_RULES := []Function_Rule{{node = "function_item", body = BODY}, {node = "closure_expression", body = BODY}}
-@(private = "file")
-GO_RULES := []Function_Rule{{node = "function_declaration", body = BODY}, {node = "method_declaration", body = BODY}, {node = "func_literal", body = BODY}}
-@(private = "file")
-BASH_RULES := []Function_Rule{{node = "function_definition", body = BODY}}
-@(private = "file")
-PYTHON_RULES := []Function_Rule {
-	{node = "function_definition", body = BODY},
-	{node = "lambda", body = BODY},
-	{node = "decorated_definition", need = "function_definition", body = {"function_definition", "@body"}},
-}
-@(private = "file")
-JS_RULES := []Function_Rule {
-	{node = "function_declaration", body = BODY},
-	{node = "generator_function_declaration", body = BODY},
-	{node = "function_expression", body = BODY},
-	{node = "generator_function", body = BODY},
-	{node = "arrow_function", body = BODY},
-	{node = "method_definition", body = BODY},
-	{node = "export_statement", need = "function_declaration", body = {"function_declaration", "@body"}},
-	{node = "export_statement", need = "generator_function_declaration", body = {"generator_function_declaration", "@body"}},
-}
-@(private = "file")
-CPP_RULES := []Function_Rule {
-	{node = "function_definition", body = BODY},
-	{node = "lambda_expression", body = BODY},
-	{node = "template_declaration", need = "function_definition", body = {"function_definition", "@body"}},
-}
-@(private = "file")
-OBJC_RULES := []Function_Rule {
-	{node = "function_definition", body = BODY},
-	{node = "method_definition", body = {"compound_statement"}},
-	{node = "block_literal", body = {"compound_statement"}},
-}
-@(private = "file")
-SWIFT_RULES := []Function_Rule {
-	{node = "function_declaration", body = BODY},
-	{node = "init_declaration", body = BODY},
-	{node = "deinit_declaration", body = BODY},
-	{node = "lambda_literal", body = {"statements"}},
-}
-@(private = "file")
-KOTLIN_RULES := []Function_Rule {
-	{node = "function_declaration", body = {"function_body"}},
-	{node = "anonymous_function", body = {"function_body"}},
-	{node = "secondary_constructor", body = SELF},
-	{node = "lambda_literal", body = {"statements"}},
-}
-@(private = "file")
-JAVA_RULES := []Function_Rule {
-	{node = "method_declaration", body = BODY},
-	{node = "constructor_declaration", body = BODY},
-	{node = "compact_constructor_declaration", body = BODY},
-	{node = "lambda_expression", body = BODY},
-}
-
-@(private)
-function_rules :: proc(lang: Language) -> []Function_Rule {
-	#partial switch lang {
-	case .Odin:
-		return ODIN_RULES
-	case .Rust:
-		return RUST_RULES
-	case .Go:
-		return GO_RULES
-	case .Bash:
-		return BASH_RULES
-	case .Python:
-		return PYTHON_RULES
-	case .Javascript, .Typescript, .Tsx:
-		return JS_RULES
-	case .Cpp:
-		return CPP_RULES
-	case .Objc:
-		return OBJC_RULES
-	case .Swift:
-		return SWIFT_RULES
-	case .Kotlin:
-		return KOTLIN_RULES
-	case .Java:
-		return JAVA_RULES
+textobjects_query :: proc(lang: Language) -> (q: ^TS_Query, outer, inner: u32, ok: bool) {
+	if !functions_supported(lang) {
+		return
 	}
-	return nil
-}
-
-// The first rule for node `n` (of type `kind`) whose `need` is there: two rules may name
-// one node type (JavaScript export).
-@(private = "file")
-rule_for :: proc(rules: []Function_Rule, n: TS_Node, kind: string) -> (Function_Rule, bool) {
-	for r in rules {
-		if r.node == kind && (len(r.need) == 0 || !ts_node_is_null(child_of_type(n, r.need))) {
-			return r, true
+	q = shared_query(.Textobjects, lang, LANGS[lang].textobjects)
+	if q == nil {
+		return
+	}
+	outer, inner = max(u32), max(u32)
+	for id in 0 ..< ts_query_capture_count(q) {
+		switch capture_name(q, id) {
+		case "function.outer":
+			outer = id
+		case "function.inner":
+			inner = id
 		}
 	}
-	return {}, false
-}
-
-@(private = "file")
-child_of_type :: proc(n: TS_Node, kind: string) -> TS_Node {
-	count := ts_node_named_child_count(n)
-	for i in 0 ..< count {
-		c := ts_node_named_child(n, i)
-		if string(ts_node_type(c)) == kind {
-			return c
-		}
-	}
-	return {}
-}
-
-@(private = "file")
-body_node :: proc(n: TS_Node, path: []string) -> (TS_Node, bool) {
-	cur := n
-	for step in path {
-		if strings.has_prefix(step, "@") {
-			name := step[1:]
-			cur = ts_node_child_by_field_name(cur, raw_data(name), u32(len(name)))
-		} else {
-			cur = child_of_type(cur, step)
-		}
-		if ts_node_is_null(cur) {
-			return {}, false
-		}
-	}
-	return cur, true
+	return q, outer, inner, outer != max(u32)
 }
 
 // The inside of a body node: between its `{` and its last `}`, or after a leading `=`;

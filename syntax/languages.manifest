@@ -12,7 +12,9 @@
 #      when the query puts specific patterns before general ones (tree-sitter-highlight
 #      style), `last` when general patterns come first (Neovim style).
 #   3. Optional: `symbols` (a local query for Cmd-R, see syntax/queries/), `navigation`
-#      (a local query for gd / gr; needs `symbols`, see syntax/navigation.odin), `fences`
+#      (a local query for gd / gr; needs `symbols`, see syntax/navigation.odin),
+#      `textobjects` (a local query for vif / vaf: @function.outer and @function.inner,
+#      as nvim-treesitter-textobjects names them; see syntax/select.odin), `fences`
 #      (Markdown code fence names), `files` (exact file names), `shebangs` (interpreter
 #      names, used only for files without an extension), `extra_highlights` (local
 #      patterns appended to the upstream query, when it misses something; with
@@ -34,6 +36,7 @@
 #   extensions, files, fences, shebangs: lowercase names, optional
 #   symbols     <path from the project root>                optional
 #   navigation  <path from the project root>                optional, needs symbols
+#   textobjects <path from the project root>                optional
 #   internal                                not selected by file name (Markdown inline)
 #
 # A top-level `queries <name> <git url> <commit> [tag]` line pins a repo that is fetched
@@ -49,6 +52,7 @@ language odin
 	fences      odin
 	symbols     syntax/queries/odin-symbols.scm
 	navigation  syntax/queries/odin-navigation.scm
+	textobjects syntax/queries/odin-textobjects.scm
 
 language rust
 	repo        https://github.com/tree-sitter/tree-sitter-rust.git 77a3747266f4d621d0757825e6b11edcbf991ca5
@@ -58,6 +62,7 @@ language rust
 	fences      rust rs
 	symbols     syntax/queries/rust-symbols.scm
 	navigation  syntax/queries/rust-navigation.scm
+	textobjects syntax/queries/rust-textobjects.scm
 
 language go
 	repo        https://github.com/tree-sitter/tree-sitter-go.git 2346a3ab1bb3857b48b29d779a1ef9799a248cd7
@@ -67,6 +72,7 @@ language go
 	fences      go golang
 	symbols     syntax/queries/go-symbols.scm
 	navigation  syntax/queries/go-navigation.scm
+	textobjects syntax/queries/go-textobjects.scm
 
 # Markdown is two grammars from one repo: blocks, and the inline text inside them.
 # highlight.odin runs the inline grammar (on inline text and pipe table cells) and
@@ -103,6 +109,7 @@ language bash
 	fences      bash sh shell shell-script
 	symbols     syntax/queries/bash-symbols.scm
 	navigation  syntax/queries/bash-navigation.scm
+	textobjects syntax/queries/bash-textobjects.scm
 
 # Python (.py, and .pyi stubs). Extensionless scripts are detected by a #! python or
 # python3 line (not python2 or python3.12). The upstream query puts its general patterns
@@ -118,6 +125,7 @@ language python
 	shebangs    python python3
 	fences      python py python3
 	symbols     syntax/queries/python-symbols.scm
+	textobjects syntax/queries/python-textobjects.scm
 
 # JSON, and the lock files that are JSON. bun.lock and .jsonc files are JSONC (comments
 # and trailing commas): the grammar accepts the comments and recovers from the commas
@@ -180,6 +188,7 @@ language javascript
 	precedence  last
 	extensions  js mjs cjs jsx
 	fences      javascript js jsx mjs cjs
+	textobjects syntax/queries/javascript-textobjects.scm
 
 # TypeScript and TSX are two grammars in one repo. Their own queries only add the
 # TypeScript parts, so the JavaScript queries are joined after them, as upstream
@@ -193,6 +202,7 @@ language typescript
 	precedence  last
 	extensions  ts mts cts
 	fences      typescript ts mts cts
+	textobjects syntax/queries/javascript-textobjects.scm
 
 language tsx
 	repo        https://github.com/tree-sitter/tree-sitter-typescript.git f975a621f4e7f532fe322e13c4f79495e0a7b2e7 v0.23.2
@@ -201,6 +211,7 @@ language tsx
 	precedence  last
 	extensions  tsx
 	fences      tsx
+	textobjects syntax/queries/javascript-textobjects.scm
 
 # HTML. The text of <script> and <style> elements is highlighted as JavaScript and CSS
 # (highlight.odin, as upstream queries/injections.scm does); attributes such as
@@ -236,6 +247,7 @@ language cpp
 	precedence  last
 	extensions  cpp cc cxx hpp hh hxx
 	fences      cpp c++
+	textobjects syntax/queries/cpp-textobjects.scm
 
 # Objective-C (.m). Its query starts with `; inherits: c` (Neovim), so the C query is
 # joined in front. Objective-C++ (.mm) is not mapped.
@@ -247,6 +259,7 @@ language objc
 	extensions  m
 	fences      objc objective-c objectivec
 	symbols     syntax/queries/objc-symbols.scm
+	textobjects syntax/queries/objc-textobjects.scm
 
 # Swift. The main branch has no generated parser; the pin is the tag that has it.
 language swift
@@ -258,6 +271,7 @@ language swift
 	fences      swift
 	symbols     syntax/queries/swift-symbols.scm
 	navigation  syntax/queries/swift-navigation.scm
+	textobjects syntax/queries/swift-textobjects.scm
 
 # Kotlin, and Kotlin scripts (.kts, so build.gradle.kts too).
 language kotlin
@@ -269,6 +283,7 @@ language kotlin
 	fences      kotlin kt kts
 	symbols     syntax/queries/kotlin-symbols.scm
 	navigation  syntax/queries/kotlin-navigation.scm
+	textobjects syntax/queries/kotlin-textobjects.scm
 
 language java
 	repo        https://github.com/tree-sitter/tree-sitter-java.git 94703d5a6bed02b98e438d7cad1136c01a60ba2c v0.23.5
@@ -278,3 +293,4 @@ language java
 	extensions  java
 	fences      java
 	symbols     syntax/queries/java-symbols.scm
+	textobjects syntax/queries/java-textobjects.scm

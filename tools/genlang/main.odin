@@ -31,6 +31,7 @@ Lang :: struct {
 	precedence: string,
 	symbols:    string,
 	navigation: string,
+	textobjects: string,
 	extensions: [dynamic]string,
 	files:      [dynamic]string,
 	fences:     [dynamic]string,
@@ -146,6 +147,8 @@ main :: proc() {
 			cur.symbols = one(n, key, vals)
 		case "navigation":
 			cur.navigation = one(n, key, vals)
+		case "textobjects":
+			cur.textobjects = one(n, key, vals)
 		case "extensions":
 			append(&cur.extensions, ..vals)
 		case "files":
@@ -254,6 +257,9 @@ check_langs :: proc(langs, queries: []Lang) {
 		}
 		if len(l.navigation) > 0 && len(l.symbols) == 0 {
 			fail(l.line, "language %s: `navigation` needs `symbols` (gd uses the gs declarations)", l.name)
+		}
+		if len(l.textobjects) > 0 && !os.exists(l.textobjects) {
+			fail(l.line, "textobjects query %s does not exist", l.textobjects)
 		}
 		for h in l.highlights {
 			if i := strings.index_byte(h, ':'); i >= 0 {
@@ -380,6 +386,9 @@ write_odin :: proc(langs, queries: []Lang) {
 		}
 		if len(l.navigation) > 0 {
 			w(&b, "\t\tnavigation = #load(%q, string),\n", fmt.aprintf("../%s", l.navigation))
+		}
+		if len(l.textobjects) > 0 {
+			w(&b, "\t\ttextobjects = #load(%q, string),\n", fmt.aprintf("../%s", l.textobjects))
 		}
 		w(&b, "\t}},\n")
 	}

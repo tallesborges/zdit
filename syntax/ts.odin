@@ -96,7 +96,6 @@ foreign ts {
 	ts_node_named_child_count :: proc(self: TS_Node) -> u32 ---
 	ts_node_child :: proc(self: TS_Node, child_index: u32) -> TS_Node ---
 	ts_node_child_count :: proc(self: TS_Node) -> u32 ---
-	ts_node_child_by_field_name :: proc(self: TS_Node, name: [^]u8, name_length: u32) -> TS_Node ---
 	ts_node_named_descendant_for_byte_range :: proc(self: TS_Node, start, end: u32) -> TS_Node ---
 	ts_node_is_named :: proc(self: TS_Node) -> bool ---
 	ts_node_is_error :: proc(self: TS_Node) -> bool ---
@@ -114,5 +113,6 @@ foreign ts {
 	ts_query_cursor_exec :: proc(self: ^TS_Query_Cursor, query: ^TS_Query, node: TS_Node) ---
 	ts_query_cursor_exec_with_options :: proc(self: ^TS_Query_Cursor, query: ^TS_Query, node: TS_Node, options: ^TS_Query_Cursor_Options) ---
 	ts_query_cursor_set_byte_range :: proc(self: ^TS_Query_Cursor, start_byte, end_byte: u32) -> bool ---
+	ts_query_cursor_set_max_start_depth :: proc(self: ^TS_Query_Cursor, max_start_depth: u32) ---
 	ts_query_cursor_next_match :: proc(self: ^TS_Query_Cursor, match: ^TS_Query_Match) -> bool ---
 }

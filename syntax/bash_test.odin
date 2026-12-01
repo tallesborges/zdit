@@ -162,7 +162,8 @@ test_bash_symbols :: proc(t: ^testing.T) {
 }
 
 // Every language in the manifest: its grammar loads with a supported ABI, its
-// highlights query compiles, and so does its symbol query when it has one.
+// highlights query compiles, and so do its symbol and textobjects queries when it has
+// them.
 @(test)
 test_registry :: proc(t: ^testing.T) {
 	ctx: Context
@@ -176,6 +177,9 @@ test_registry :: proc(t: ^testing.T) {
 		testing.expectf(t, lang_state(&ctx, lang) != nil || len(LANGS[lang].query) == 0, "%v: highlights do not load (%s)", lang, ctx.error)
 		if symbols_supported(lang) {
 			testing.expectf(t, symbol_lang(&sctx, lang) != nil, "%v: symbol query does not compile", lang)
+		}
+		if functions_supported(lang) {
+			testing.expectf(t, shared_query(.Textobjects, lang, LANGS[lang].textobjects) != nil, "%v: textobjects query does not compile", lang)
 		}
 	}
 	for e in EXTENSIONS {
