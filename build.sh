@@ -8,7 +8,10 @@
 #   app       make the macOS app /Applications/zdit.app (ZDIT_APP_DIR to change the
 #             folder) from the installed ~/.local/bin/zdit, so app launchers and
 #             Spotlight find zdit. Opened with no folder, it opens the newest recent
-#             project that still exists, else the home folder. No rebuild. Signed
+#             project that still exists, else the home folder; files from Finder open
+#             one window each (app/finder.odin). It declares the file types it opens
+#             (app/Info.plist) as an alternate handler: it becomes a default only by a
+#             user's choice (Finder's Get Info). No rebuild. Signed
 #             with a stable identity (see app_sign_identity), so macOS keeps the
 #             app's privacy grants (for example Documents access) across updates.
 #   observer  ScreenCaptureKit frame observer for tools/measure.py
@@ -144,7 +147,8 @@ app_bundle() {
 	cp -R "$share" "$tmp/Contents/share/zdit"
 	cat > "$tmp/Contents/MacOS/zdit" <<'SCRIPT'
 #!/bin/sh
-# With no arguments: the newest recent project that still exists, else the home folder.
+# With no arguments (Launch Services starts it so): the newest recent project that still
+# exists, else the home folder, unless the launch is to open files from Finder.
 bin=$(dirname "$0")/zdit-bin
 [ $# -gt 0 ] && exec "$bin" "$@"
 dir=$HOME
@@ -154,7 +158,7 @@ if [ -f "$list" ]; then
 		case $line in /*) [ -d "$line" ] && { dir=$line; break; } ;; esac
 	done < "$list"
 fi
-cd "$dir" && exec "$bin" -- "$dir"
+cd "$dir" && exec "$bin" --from-app -- "$dir" # Finder's files may replace $dir (finder.odin)
 SCRIPT
 	chmod +x "$tmp/Contents/MacOS/zdit"
 	icons=$stage/zdit.iconset
@@ -166,25 +170,7 @@ SCRIPT
 		fi
 	done
 	iconutil -c icns "$icons" -o "$tmp/Contents/Resources/zdit.icns"
-	cat > "$tmp/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleIdentifier</key><string>dev.talles.zdit</string>
-	<key>CFBundleName</key><string>zdit</string>
-	<key>CFBundleDisplayName</key><string>zdit</string>
-	<key>CFBundleExecutable</key><string>zdit</string>
-	<key>CFBundleIconFile</key><string>zdit</string>
-	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.1</string>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>LSMinimumSystemVersion</key><string>13.0</string>
-	<key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
-	<key>NSHighResolutionCapable</key><true/>
-</dict>
-</plist>
-PLIST
+	cp app/Info.plist "$tmp/Contents/Info.plist" # with the file types Finder may open with zdit
 	plutil -lint -s "$tmp/Contents/Info.plist"
 	# The start script runs zdit-bin with exec, so macOS identifies the running app by
 	# zdit-bin's own signature, not the bundle's: both carry the bundle ID.

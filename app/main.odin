@@ -96,6 +96,7 @@ Options :: struct {
 	line:     int, // --line, from 1; 0: not given
 	col:      int, // --line N:COL, screen column from 1; 0: not given
 	top:      int, // --top, from 1; 0: not given
+	from_app: bool, // --from-app: zdit.app's start script; wait for the launch event (finder.odin)
 }
 
 Parse_Result :: enum {
@@ -168,6 +169,8 @@ parse_args :: proc(args: []string) -> (opt: Options, res: Parse_Result, err: str
 			if !ok {
 				return opt, .Error, fmt.tprintf("%s needs a number from 1: %s", a, v)
 			}
+		case "--from-app":
+			opt.from_app = true
 		case "--measure":
 			opt.measure = true
 		case "--selftest":
@@ -230,7 +233,7 @@ parse_args :: proc(args: []string) -> (opt: Options, res: Parse_Result, err: str
 }
 
 usage :: proc() {
-	fmt.println(`usage: zdit [--line N[:COL] [--top N]] [--] [folder] [file]
+	fmt.println(`usage: zdit [--line N[:COL] [--top N]] [--from-app] [--] [folder] [file]
        zdit <folder> <file> --measure | --shot out.png
        zdit [folder] [file] --selftest [--shots <dir>]
        zdit <empty-folder> --selftest-refresh [--shots <dir>]
@@ -750,6 +753,11 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
   --top N     with --line: line N is the first line shown
   --          the arguments after it are the folder and the file, also when they start
               with -
+  --from-app  zdit.app's start script: wait for the launch event; files from Finder (or
+              open -a zdit) open one window each, on the file's Git project (else its
+              folder), this window the first one's. With ZDIT_LAUNCH_PROBE=<file> (open
+              --env), it writes what it would open there and quits, with no window
+              (a check of the install: open -g -n --env ZDIT_LAUNCH_PROBE=... -a zdit f)
   --measure   file only, no tree: scripted keys, print launch and key-to-present timings
   --shot      file only, no tree: save the first frame (device pixels) as PNG, with
               syntax colors (waits up to 5 s for highlighting)
@@ -840,6 +848,21 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		}
 		opt.selftest = true
 		opt.file = CHANGES_TARGET
+	}
+	// From zdit.app: Finder's files decide what this window opens (finder.odin).
+	launched := false
+	if opt.from_app {
+		app := NS.Application_sharedApplication()
+		probe, probing := os.lookup_env("ZDIT_LAUNCH_PROBE", context.allocator)
+		if probing {
+			finder_spawn = finder_probe_spawn // record, start nothing
+		} else {
+			app->setActivationPolicy(.Regular)
+		}
+		launched = finder_launch_wait(app, &opt)
+		if probing {
+			return finder_probe_write(probe, opt)
+		}
 	}
 	root, err := os.get_absolute_path(opt.dir, context.allocator)
 	if err != nil || !os.is_dir(root) {
@@ -960,7 +983,11 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	glyph_cache_init(&st.r.gc, device, size_pt, st.scale, fonts)
 	launch.font = perf.now()
 
-	app->finishLaunching()
+	if !launched {
+		finder_install(app) // Finder's files open new windows
+		app->finishLaunching()
+	}
+	finder_started = true
 	if measure || len(shot) > 0 || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse {
 		perf.show_without_focus(st.window)
 		st.unfocused = true

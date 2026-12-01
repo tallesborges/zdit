@@ -46,6 +46,8 @@ When you do not give a file, zdit shows the `README.md` of the folder (else `rea
 
 The macOS app opens the last project that you used. If that folder is gone, it opens your home folder.
 
+A file that you open with zdit from Finder opens in a new window, on its Git project (else its folder). Each file gets its own window, also when it is already open in another one. The app can open text and source files, but it is not their default app until you choose it in Finder (Get Info, Open with, Change All).
+
 ## First keys
 
 | Key | Action |
