@@ -11,7 +11,9 @@ import "../syntax"
 
 // Selecting code by its syntax (syntax/select.odin):
 //   vif, vaf  with a selection: the body of the function around it, or the whole function
-//             (the same keys again: the next function out)
+//   vic, vac  the body of the class (struct, enum, interface, ...) around it, or all of it
+//   via, vaa  the argument or list item, or it with its comma
+//             (the same keys again: the next one out)
 //   S         in the reader, no selection: a label on the ends of each syntax node around
 //             the cursor (innermost first, as flash.nvim's Tree-sitter mode); the label's
 //             letter selects that node, Esc (or any other letter) selects nothing
@@ -22,11 +24,14 @@ import "../syntax"
 // the same, so later requests are immediate. A request made before the tree is ready
 // runs when it is, if the document, the cursor, and the selection did not change.
 
-Select_Kind :: enum u8 {
-	Inner_Function, // vif
-	Outer_Function, // vaf
-	Pick, // S
+// A request: the S picker, or a text object (i: `inner`, a: not).
+Select_Kind :: struct {
+	pick:  bool,
+	obj:   syntax.Text_Object,
+	inner: bool,
 }
+
+SELECT_PICK :: Select_Kind{pick = true}
 
 @(private)
 Select_Parse :: struct {
@@ -77,15 +82,19 @@ Syntax_Select :: struct {
 
 @(private)
 select_cmd :: proc(kind: Select_Kind) -> string {
-	switch kind {
-	case .Inner_Function:
-		return "if"
-	case .Outer_Function:
-		return "af"
-	case .Pick:
+	if kind.pick {
 		return "S"
 	}
-	return ""
+	letter := [syntax.Text_Object]string{.Function = "f", .Class = "c", .Argument = "a"}
+	return fmt.tprintf("%s%s", "i" if kind.inner else "a", letter[kind.obj])
+}
+
+// What a text object is called in messages.
+@(private)
+OBJECT_NAMES := [syntax.Text_Object]string {
+	.Function = "function",
+	.Class    = "class",
+	.Argument = "list item",
 }
 
 // Why `kind` cannot run on `d`, or "".
@@ -101,15 +110,17 @@ select_unavailable :: proc(d: ^Document, kind: Select_Kind) -> string {
 		return "empty file"
 	case !syntax.select_supported(lang):
 		return "no syntax for this file type"
-	case kind != .Pick && !syntax.functions_supported(lang):
+	case !kind.pick && kind.obj == .Function && !syntax.object_supported(lang, .Function):
 		return "no functions known for this file type (Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, and Java have them)"
+	case !kind.pick && kind.obj == .Class && !syntax.object_supported(lang, .Class):
+		return "no classes known for this file type (Odin, Rust, Go, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, Java, and Markdown sections have them)"
 	case len(d.text) > syntax.MAX_BYTES:
 		return "file too large"
 	}
 	return ""
 }
 
-// vif, vaf, or S at the cursor.
+// A text object (vif, vac, via, ...) or S at the cursor.
 select_request :: proc(app: ^App, kind: Select_Kind) {
 	d := app.doc
 	if why := select_unavailable(d, kind); len(why) > 0 {
@@ -228,7 +239,7 @@ select_run :: proc(app: ^App, kind: Select_Kind) {
 	d := app.doc
 	p := s.parse
 	cmd := select_cmd(kind)
-	if kind == .Pick {
+	if kind.pick {
 		pick_open(app)
 		return
 	}
@@ -236,21 +247,29 @@ select_run :: proc(app: ^App, kind: Select_Kind) {
 	if !has {
 		lo, hi = app.view.cursor, next_cp(d.text, app.view.cursor)
 	}
-	r, res := syntax.function_range(p.tree, p.lang, p.text, lo, hi, kind == .Inner_Function)
+	r, res := syntax.object_range(p.tree, p.lang, p.text, lo, hi, kind.obj, kind.inner)
 	switch res {
 	case .Found:
 		visual_select(app, r.start, r.end)
 		first, last := line_of(d, r.start) + 1, line_of(d, r.end - 1) + 1
-		what := "the body of " if kind == .Inner_Function else ""
+		what: string
+		switch {
+		case kind.obj == .Argument:
+			what = fmt.tprintf("an item of %s%s", node_words(r.kind), "" if kind.inner else " with its comma")
+		case kind.inner:
+			what = fmt.tprintf("the body of %s", node_words(r.kind))
+		case:
+			what = node_words(r.kind)
+		}
 		if first == last {
-			set_message(app, "%s: %s%s, line %d", cmd, what, node_words(r.kind), first)
+			set_message(app, "%s: %s, line %d", cmd, what, first)
 		} else {
-			set_message(app, "%s: %s%s, lines %d-%d", cmd, what, node_words(r.kind), first, last)
+			set_message(app, "%s: %s, lines %d-%d", cmd, what, first, last)
 		}
 	case .Empty_Body:
 		set_message(app, "%s: the body of this %s is empty", cmd, node_words(r.kind))
 	case .None:
-		set_message(app, "%s: no function around the %s", cmd, "selection" if has else "cursor")
+		set_message(app, "%s: no %s around the %s", cmd, OBJECT_NAMES[kind.obj], "selection" if has else "cursor")
 	case .Unsupported:
 		set_message(app, "%s: %s", cmd, select_unavailable(d, kind))
 	}

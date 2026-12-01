@@ -6,6 +6,8 @@ import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 
+import "../syntax"
+
 // Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
 // and in which views. The which-key hint (a pause after g, z, d, [, ], Space, Space h,
 // Space b, or i and a with a selection), the Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show
@@ -195,6 +197,10 @@ Key_Action :: enum u8 {
 	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
 	Select_Function_Inner, // i f with a selection: the function's body (syntax_select.odin)
 	Select_Function_Outer, // a f: the whole function
+	Select_Class_Inner, // i c: the class's body
+	Select_Class_Outer, // a c: the whole class
+	Select_Argument_Inner, // i a: the argument or list item
+	Select_Argument_Outer, // a a: with its comma
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -350,6 +356,10 @@ BINDINGS := [?]Binding {
 	{keys = {"Esc"}, does = "stop selecting", ctx = {.Visual}, also = "visual", group = .Select},
 	{keys = {"i f"}, does = "select the body of the function around the selection (again: the next function out)", ctx = {.Visual}, act = .Select_Function_Inner, also = "vif inner function method closure lambda text object treesitter tree-sitter textobjects Vim", group = .Select},
 	{keys = {"a f"}, does = "select the whole function around the selection, with its signature (again: the next one out)", ctx = {.Visual}, act = .Select_Function_Outer, also = "vaf around function method closure lambda definition text object treesitter tree-sitter textobjects Vim", group = .Select},
+	{keys = {"i c"}, does = "select the body of the class around the selection: struct, enum, interface, trait, impl, Markdown section (again: the next one out)", ctx = {.Visual}, act = .Select_Class_Inner, also = "vic inner class struct enum interface trait impl type section text object treesitter tree-sitter textobjects Zed", group = .Select},
+	{keys = {"a c"}, does = "select the whole class around the selection, with its header (again: the next one out)", ctx = {.Visual}, act = .Select_Class_Outer, also = "vac around class struct enum interface trait impl type declaration section text object treesitter tree-sitter textobjects Zed", group = .Select},
+	{keys = {"i a"}, does = "select the argument or list item at the selection (again: the item of the list around)", ctx = {.Visual}, act = .Select_Argument_Inner, also = "via inner argument parameter list item element field comma text object treesitter tree-sitter Zed targets.vim", group = .Select},
+	{keys = {"a a"}, does = "select the argument or list item with its comma (the last item: the comma before it)", ctx = {.Visual}, act = .Select_Argument_Outer, also = "vaa around argument parameter list item element field comma separator text object treesitter tree-sitter Zed targets.vim", group = .Select},
 	{keys = {"S"}, does = "select a syntax node around the cursor; labels mark each node's ends, and a label's letter selects that node", ctx = {.Reader}, also = "tree-sitter treesitter flash node scope block expression statement expand select", group = .Select},
 	{label = "label", does = "select the node with that label (another letter: nothing)", ctx = {.Pick}, text = .Letters, also = "tree-sitter treesitter flash node", group = .Select},
 	{keys = {"Esc"}, does = "close the labels; nothing is selected", ctx = {.Pick}, also = "cancel", group = .Select},
@@ -935,9 +945,17 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		inline_toggle(app)
 	case .Close_Other_Tabs:
 		app.close_others = true // the app runs it: unsaved edits need its question
-	case .Select_Function_Inner, .Select_Function_Outer:
+	case .Select_Function_Inner, .Select_Function_Outer, .Select_Class_Inner, .Select_Class_Outer, .Select_Argument_Inner, .Select_Argument_Outer:
 		if app.doc != nil {
-			select_request(app, .Inner_Function if act == .Select_Function_Inner else .Outer_Function)
+			obj := syntax.Text_Object.Function
+			#partial switch act {
+			case .Select_Class_Inner, .Select_Class_Outer:
+				obj = .Class
+			case .Select_Argument_Inner, .Select_Argument_Outer:
+				obj = .Argument
+			}
+			inner := act == .Select_Function_Inner || act == .Select_Class_Inner || act == .Select_Argument_Inner
+			select_request(app, {obj = obj, inner = inner})
 		}
 	}
 }
@@ -982,7 +1000,7 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 		return true
 	case .Inner, .Around:
 		if is_rune {
-			set_message(app, "%s%c: not a text object (f: a function)", KEY_PREFIX_NAMES[p], r)
+			set_message(app, "%s%c: not a text object (f: a function, c: a class, a: an argument)", KEY_PREFIX_NAMES[p], r)
 		}
 		return true
 	case .Space_H, .Space_B:

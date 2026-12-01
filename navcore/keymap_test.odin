@@ -377,7 +377,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 	case .Pick:
 		// S on `let` of line 40: labels on the let, the block, and the function.
 		prep_reader(app)
-		select_request(app, .Pick)
+		select_request(app, SELECT_PICK)
 		if !tick_until(app, proc(app: ^App) -> bool {return app.select.open}) {
 			return false
 		}

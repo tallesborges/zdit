@@ -321,13 +321,18 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        copies it to the clipboard; Esc cancels.
        With a selection, if selects the body of the function around it and af the
        whole function with its signature (vif, vaf: the innermost function, method,
-       closure, or lambda; the same keys again: the next one out). S without a
+       closure, or lambda); ic and ac the same for a class, struct, enum, interface,
+       trait, impl, or Markdown section (vic, vac); ia an argument or list item and aa
+       the item with its comma and the blanks after it (the last item: the comma
+       before it). The same keys again select the next one out. S without a
        selection puts a label on the ends of each syntax node around the cursor
        (innermost first, as flash.nvim's Tree-sitter mode); its letter selects that
-       node, Esc or another letter selects nothing. Both select whole lines as V when
-       the code fills its lines, else characters as v. From Tree-sitter parses; if and
-       af know Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++,
-       Objective-C, Swift, Kotlin, and Java; S works in every highlighted language.
+       node, Esc or another letter selects nothing. All of them select whole lines as
+       V when the code fills its lines, else characters as v, and leave the selection
+       as it was when there is nothing to select. From Tree-sitter parses: if and af
+       know Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C,
+       Swift, Kotlin, and Java; ic and ac the same without Bash, with Markdown; ia, aa,
+       and S work in every highlighted language.
        A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
        selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
        back; past the end: the last line). A bare 0 is the line start. Esc cancels a

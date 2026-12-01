@@ -582,7 +582,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			if app.visual.kind != .None {
 				app.pending_find = 'S' // the surround's character follows
 			} else {
-				select_request(app, .Pick) // the syntax nodes around the cursor
+				select_request(app, SELECT_PICK) // the syntax nodes around the cursor
 			}
 			return
 		case ';', ',':

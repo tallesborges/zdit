@@ -29,6 +29,11 @@ impl Cart {
 fn naïve() -> &'static str { "ça va 🙂" }`
 
 @(private = "file")
+PY_SRC :: `def total(items, tax=0.1, *, rounding=None):
+    return round(sum(items) * (1 + tax), ndigits=2)
+`
+
+@(private = "file")
 Select_Fixture :: struct {
 	dir:    string,
 	app:    App,
@@ -49,6 +54,7 @@ select_fixture :: proc(t: ^testing.T, f: ^Select_Fixture) -> bool {
 	_ = os.write_entire_file(fmt.tprintf("%s/cart.rs", dir), RUST_SRC)
 	_ = os.write_entire_file(fmt.tprintf("%s/notes.txt", dir), "plain text\n")
 	_ = os.write_entire_file(fmt.tprintf("%s/data.json", dir), "{\"a\": [1, 2]}\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/calc.py", dir), PY_SRC)
 	app := &f.app
 	app_init(app, dir)
 	set_viewport(app, 30, 100, 10)
@@ -170,7 +176,7 @@ test_select_function_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.visual.kind, Visual_Kind.Char)
 	// i then another key: not a text object; Esc after i keeps the selection.
 	type_keys(app, "ix")
-	testing.expectf(t, app.message == "ix: not a text object (f: a function)", "%q", app.message)
+	testing.expectf(t, app.message == "ix: not a text object (f: a function, c: a class, a: an argument)", "%q", app.message)
 	type_keys(app, "a")
 	handle_event(app, Key.Escape)
 	testing.expect(t, app.visual.kind == .Char && key_pending(app) == .None)
@@ -352,4 +358,88 @@ test_select_pick :: proc(t: ^testing.T) {
 	testing.expect(t, len(pick_marks(app)) == 0)
 	app_tick(app)
 	testing.expect(t, !app.select.open)
+}
+
+// vic / vac and via / vaa through the key handler: a struct's fields by lines, an impl's
+// body, the next one out, an argument with and without its comma (the last one: the
+// comma before it), nested calls, and a selection left as it was when there is nothing
+// to select or the language does not have it.
+@(test)
+test_select_class_and_argument_keys :: proc(t: ^testing.T) {
+	f: Select_Fixture
+	defer select_fixture_destroy(&f)
+	if !select_fixture(t, &f) {
+		return
+	}
+	app := &f.app
+	cursor_on(app, "items: Vec")
+	type_keys(app, "vic")
+	testing.expect(t, settle(app))
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Line)
+	testing.expect_value(t, selected(app), "    items: Vec<u32>,\n")
+	testing.expectf(t, strings.has_prefix(app.message, "ic: the body of struct item, line 2"), "%q", app.message)
+	type_keys(app, "ac")
+	testing.expect_value(t, selected(app), "struct Cart {\n    items: Vec<u32>,\n}\n")
+	// Nothing out of it: the selection stays as it was.
+	view, vis := app.view, app.visual
+	type_keys(app, "ac")
+	testing.expectf(t, app.message == "ac: no class around the selection", "%q", app.message)
+	testing.expect(t, app.view == view && app.visual == vis)
+	handle_event(app, Key.Escape)
+	// In a method: the impl's body.
+	cursor_on(app, "sum + 1")
+	type_keys(app, "vic")
+	testing.expect(t, strings.has_prefix(selected(app), "    fn total(&self)"))
+	handle_event(app, Key.Escape)
+
+	testing.expect(t, open_path(app, "calc.py"))
+	app.mode = .Normal
+	cursor_on(app, "tax=0.1")
+	type_keys(app, "via")
+	testing.expect(t, settle(app))
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Char)
+	testing.expect_value(t, selected(app), "tax=0.1")
+	testing.expectf(t, strings.has_prefix(app.message, "ia: an item of parameters, line 1"), "%q", app.message)
+	type_keys(app, "aa")
+	testing.expect_value(t, selected(app), "tax=0.1, ")
+	handle_event(app, Key.Escape)
+	cursor_on(app, "ndigits")
+	type_keys(app, "vaa")
+	testing.expect_value(t, selected(app), ", ndigits=2")
+	testing.expectf(t, strings.has_prefix(app.message, "aa: an item of argument list with its comma"), "%q", app.message)
+	handle_event(app, Key.Escape)
+	// Nested: sum's argument, then round's.
+	cursor_on(app, "items)")
+	type_keys(app, "via")
+	testing.expect_value(t, selected(app), "items")
+	type_keys(app, "ia")
+	testing.expect_value(t, selected(app), "sum(items) * (1 + tax)")
+	// y copies it, as any selection.
+	type_keys(app, "y")
+	testing.expect_value(t, f.copied, "sum(items) * (1 + tax)")
+	// Not in a list: the selection stays.
+	cursor_on(app, "def total")
+	type_keys(app, "v")
+	view, vis = app.view, app.visual
+	type_keys(app, "ia")
+	testing.expectf(t, app.message == "ia: no list item around the selection", "%q", app.message)
+	testing.expect(t, app.view == view && app.visual == vis)
+	handle_event(app, Key.Escape)
+
+	// JSON: arguments work in any grammar; classes need a textobjects query.
+	testing.expect(t, open_path(app, "data.json"))
+	app.mode = .Normal
+	cursor_on(app, "2]")
+	type_keys(app, "vaa")
+	testing.expect(t, settle(app))
+	testing.expect_value(t, selected(app), ", 2")
+	handle_event(app, Key.Escape)
+	type_keys(app, "vic")
+	testing.expect(t, strings.has_prefix(app.message, "ic: no classes known for this file type"))
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Char)
+	handle_event(app, Key.Escape)
+	testing.expect(t, open_path(app, "notes.txt"))
+	app.mode = .Normal
+	type_keys(app, "via")
+	testing.expectf(t, app.message == "ia: no syntax for this file type", "%q", app.message)
 }

@@ -178,7 +178,7 @@ test_registry :: proc(t: ^testing.T) {
 		if symbols_supported(lang) {
 			testing.expectf(t, symbol_lang(&sctx, lang) != nil, "%v: symbol query does not compile", lang)
 		}
-		if functions_supported(lang) {
+		if len(LANGS[lang].textobjects) > 0 {
 			testing.expectf(t, shared_query(.Textobjects, lang, LANGS[lang].textobjects) != nil, "%v: textobjects query does not compile", lang)
 		}
 	}
