@@ -7,8 +7,8 @@ import "core:time"
 import "core:unicode/utf8"
 
 // Every key zdit understands, in one table (BINDINGS): the keys as typed, what they do,
-// and in which views. The which-key hint (a pause after g, z, d, [, ], Space, Space h, or
-// Space b), the Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show
+// and in which views. The which-key hint (a pause after g, z, d, [, ], Space, Space h,
+// Space b, or i and a with a selection), the Space overview, the Cmd-/ list, and the Cmd-P palette (keys.odin) show
 // it. Prefix chords (g d, z z, ] c, Space e, ...) and the Cmd and Ctrl-Shift shortcuts run through
 // it: chord_action and global_action read the table, so what is shown is what runs (the
 // palette runs a row's action the same way). Single keys (j, n,
@@ -46,6 +46,7 @@ Key_Context :: enum u8 {
 	Palette, // the Cmd-P command palette
 	Projects, // the recent projects list (projects.odin)
 	Insert, // the code in Insert mode: keys type (edit.odin)
+	Pick, // S: labels on the syntax nodes around the cursor (syntax_select.odin)
 }
 
 Key_Contexts :: bit_set[Key_Context]
@@ -80,6 +81,7 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.Palette         = "commands",
 	.Projects        = "recent projects",
 	.Insert          = "insert",
+	.Pick            = "S labels",
 }
 
 @(private)
@@ -191,6 +193,8 @@ Key_Action :: enum u8 {
 	Save, // Cmd-S: write the open file's edits (app)
 	Paste, // Cmd-V: the clipboard at the cursor in the code (app)
 	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
+	Select_Function_Inner, // i f with a selection: the function's body (syntax_select.odin)
+	Select_Function_Outer, // a f: the whole function
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -344,6 +348,11 @@ BINDINGS := [?]Binding {
 	{keys = {"y"}, does = "copy the selection", ctx = {.Visual}, also = "yank clipboard", group = .Select},
 	{keys = {"Cmd-C"}, does = "copy the selection", ctx = {.Visual}, act = .Copy, also = "clipboard", group = .Select},
 	{keys = {"Esc"}, does = "stop selecting", ctx = {.Visual}, also = "visual", group = .Select},
+	{keys = {"i f"}, does = "select the body of the function around the selection (again: the next function out)", ctx = {.Visual}, act = .Select_Function_Inner, also = "vif inner function method closure lambda text object treesitter tree-sitter textobjects Vim", group = .Select},
+	{keys = {"a f"}, does = "select the whole function around the selection, with its signature (again: the next one out)", ctx = {.Visual}, act = .Select_Function_Outer, also = "vaf around function method closure lambda definition text object treesitter tree-sitter textobjects Vim", group = .Select},
+	{keys = {"S"}, does = "select a syntax node around the cursor; labels mark each node's ends, and a label's letter selects that node", ctx = {.Reader}, also = "tree-sitter treesitter flash node scope block expression statement expand select", group = .Select},
+	{label = "label", does = "select the node with that label (another letter: nothing)", ctx = {.Pick}, text = .Letters, also = "tree-sitter treesitter flash node", group = .Select},
+	{keys = {"Esc"}, does = "close the labels; nothing is selected", ctx = {.Pick}, also = "cancel", group = .Select},
 	// Names in the code.
 	{keys = {"g d"}, does = "go to the declaration", ctx = READ, act = .Declaration, also = "definition", group = .Symbols},
 	{keys = {"g r"}, does = "uses in this file", ctx = READ, act = .Uses, also = "references", group = .Symbols},
@@ -567,7 +576,8 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-B Ctrl-B"}, does = "in the terminal: one Ctrl-B to the shell", ctx = EVERYWHERE, also = "leader prefix literal send zmux tmux", group = .Terminal, terminal = true},
 }
 
-// A key typed before another: g, z, d, [, ], Space; and Space h, a group after Space.
+// A key typed before another: g, z, d, [, ], Space; Space h, a group after Space; and i
+// or a with a selection (a text object follows).
 Key_Prefix :: enum u8 {
 	None,
 	G,
@@ -578,6 +588,8 @@ Key_Prefix :: enum u8 {
 	Space,
 	Space_H, // Space h: Git hunks
 	Space_B, // Space b: tabs (buffers, as Neovim's leader b)
+	Inner, // i with a selection: a text object follows (i f)
+	Around, // a with a selection (a f)
 }
 
 KEY_PREFIX_NAMES := [Key_Prefix]string {
@@ -590,6 +602,8 @@ KEY_PREFIX_NAMES := [Key_Prefix]string {
 	.Space         = "Space",
 	.Space_H       = "Space h",
 	.Space_B       = "Space b",
+	.Inner         = "i",
+	.Around        = "a",
 }
 
 // The prefix waiting for its next key, or .None.
@@ -611,6 +625,10 @@ key_pending :: proc(app: ^App) -> Key_Prefix {
 		return .Space_B
 	case app.pending_space:
 		return .Space
+	case app.pending_obj == 'i':
+		return .Inner
+	case app.pending_obj == 'a':
+		return .Around
 	}
 	return .None
 }
@@ -659,6 +677,9 @@ key_context :: proc(app: ^App) -> Key_Context {
 	}
 	switch app.mode {
 	case .Normal:
+		if app.select.open {
+			return .Pick
+		}
 		if app.edit.insert && app.doc != nil {
 			return .Insert
 		}
@@ -914,18 +935,23 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		inline_toggle(app)
 	case .Close_Other_Tabs:
 		app.close_others = true // the app runs it: unsaved edits need its question
+	case .Select_Function_Inner, .Select_Function_Outer:
+		if app.doc != nil {
+			select_request(app, .Inner_Function if act == .Select_Function_Inner else .Outer_Function)
+		}
 	}
 }
 
-// The key after a prefix (g, z, d, [, ], Space, Space h, Space b) in a view without
+// The key after a prefix (g, z, d, [, ], Space, Space h, Space b, i, a) in a view without
 // text entry. Returns true when the key was used: a chord of the table, a group prefix
 // (Space h, Space b: it waits for its next key), Esc (it only cancels the prefix), or
-// any key after [, ], z, d, Space h, or Space b (they take the next key). Otherwise the key goes on as if no prefix had
+// any key after [, ], z, d, Space h, Space b, i, or a (they take the next key). Otherwise the key goes on as if no prefix had
 // been typed: g j moves down, Space j too.
 @(private)
 key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	p := key_pending(app)
 	app.pending_g, app.pending_z, app.pending_d, app.pending_space, app.pending_space_h, app.pending_space_b, app.pending_bracket = false, false, false, false, false, false, 0
+	app.pending_obj = 0
 	if p == .None {
 		return false
 	}
@@ -952,6 +978,11 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	case .Z, .D:
 		if is_rune {
 			set_message(app, "%s%c: not a command", KEY_PREFIX_NAMES[p], r)
+		}
+		return true
+	case .Inner, .Around:
+		if is_rune {
+			set_message(app, "%s%c: not a text object (f: a function)", KEY_PREFIX_NAMES[p], r)
 		}
 		return true
 	case .Space_H, .Space_B:

@@ -148,6 +148,8 @@ App :: struct {
 	pdecl:        Project_Decl, // gD (project_decl.odin)
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
+	select:       Syntax_Select, // vif, vaf, and the S picker (syntax_select.odin)
+	pending_obj:  u8, // i or a typed with a selection: vif / vaf follows; 0 when none
 	keys:         Keys_Screen, // the Cmd-/ list (keys.odin)
 	projects:     Projects, // the recent projects list (projects.odin)
 	gutter:       Change_Gutter, // the open file's Git marks (gutter.odin)
@@ -202,6 +204,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= psym_poll(app)
 	hl_changed |= puses_poll(app)
 	hl_changed |= nav_poll(app)
+	hl_changed |= select_poll(app)
 	hl_changed |= pdecl_poll(app)
 	hl_changed |= ignored_poll(app)
 	hl_changed |= key_hint_tick(app)
@@ -275,6 +278,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer tree_query_check(app)
 	defer side_query_check(app)
 	defer visual_check(app)
+	defer pick_check(app)
 	defer preview_check(app)
 	defer changes_peek_check(app)
 	defer edit_check(app)
@@ -427,7 +431,9 @@ prefix_clear :: proc(app: ^App) {
 	app.pending_z = false
 	app.pending_d = false
 	app.pending_find = 0
+	app.pending_obj = 0
 	app.count = 0
+	pick_close(app) // the S picker waits for a key too
 }
 
 // ---------------------------------------------------------------- normal mode
@@ -436,6 +442,10 @@ MAX_COUNT :: 999_999
 
 @(private)
 normal_event :: proc(app: ^App, ev: Event) {
+	if app.select.open {
+		pick_event(app, ev) // the S picker has the keys (syntax_select.odin)
+		return
+	}
 	assist_check(app)
 	if assist_event(app, ev) {
 		return // the inline assistant's prompt or answer has the keys (assist.odin)
@@ -571,6 +581,8 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case 'S':
 			if app.visual.kind != .None {
 				app.pending_find = 'S' // the surround's character follows
+			} else {
+				select_request(app, .Pick) // the syntax nodes around the cursor
 			}
 			return
 		case ';', ',':
@@ -600,6 +612,10 @@ normal_event :: proc(app: ^App, ev: Event) {
 			app.count = count // 3dd; d o does not use it
 			return
 		case 'i', 'a', 'I', 'A', 'o', 'O':
+			if app.visual.kind != .None && (e == 'i' || e == 'a') {
+				app.pending_obj = u8(e) // vif, vaf: the object follows (keymap.odin)
+				return
+			}
 			insert_start(app, e) // edit.odin; nothing with a selection
 			return
 		case 'x':
@@ -1223,6 +1239,7 @@ app_destroy :: proc(app: ^App) {
 	psym_stop(&app.psym)
 	puses_stop(app)
 	nav_stop(&app.nav)
+	select_stop(&app.select)
 	file_watch_stop(&app.file_watch)
 	for k in app.ignored_dirs {
 		delete(k)

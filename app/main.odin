@@ -319,6 +319,15 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        typing it refines the query as before; Enter and Esc work as before.
        v selects characters, V whole lines; motions extend the selection; y or Cmd-C
        copies it to the clipboard; Esc cancels.
+       With a selection, if selects the body of the function around it and af the
+       whole function with its signature (vif, vaf: the innermost function, method,
+       closure, or lambda; the same keys again: the next one out). S without a
+       selection puts a label on the ends of each syntax node around the cursor
+       (innermost first, as flash.nvim's Tree-sitter mode); its letter selects that
+       node, Esc or another letter selects nothing. Both select whole lines as V when
+       the code fills its lines, else characters as v. From Tree-sitter parses; if and
+       af know Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++,
+       Objective-C, Swift, Kotlin, and Java; S works in every highlighted language.
        A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
        selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
        back; past the end: the last line). A bare 0 is the line start. Esc cancels a

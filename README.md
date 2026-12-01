@@ -54,6 +54,7 @@ The macOS app opens the last project that you used. If that folder is gone, it o
 | Ctrl-Shift-F | Find text in all files |
 | gs | Declarations in this file |
 | gd / gr | Go to the declaration / list the uses |
+| vaf / S | Select the function around the cursor / a syntax node by its label |
 | Ctrl-O | Go back |
 | Cmd-B | Show or hide the file tree |
 | Cmd-0 | Git changes |

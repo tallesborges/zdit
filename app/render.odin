@@ -429,6 +429,14 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		n := push_str(r, "-- VISUAL LINE --" if vk == .Line else "-- VISUAL --", x, y, C_ACCENT)
 		x += (n + 2) * gc.cell_w
 	}
+	if picks := nav.pick_ranges(app); len(picks) > 0 {
+		// The S picker: each label and the node it selects, innermost first.
+		n := push_str(r, "select:", x, y, C_ACCENT)
+		x += (n + 1) * gc.cell_w
+		push_clipped(r, nav.pick_summary(app), x, y, C_FG, max((l.w - x) / gc.cell_w - 16, 1))
+		build_status_right(r, app, l, right)
+		return
+	}
 	if len(app.message) > 0 {
 		color := C_ERROR if strings.has_prefix(app.message, "pattern not found") || strings.has_prefix(app.message, "cannot") else C_DIM
 		push_str(r, app.message, x, y, color)
@@ -456,6 +464,7 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	sel_lo, sel_hi, has_sel := nav.visual_range(app) // v / V selection, byte range
 	mk_lo, mk_hi, has_mk := nav.preview_mark(app) // gr / gR preview: the name shown
 	labels := nav.search_labels(app) // / typed: a letter on each match shown
+	picks := nav.pick_marks(app) // S: a letter on the ends of the nodes around the cursor
 	num_buf: [24]u8
 	// Where each line on screen was drawn, for the Git marks drawn after the lines.
 	shown := make([dynamic][2]int, 0, app.rows + 2, context.temp_allocator)
@@ -576,6 +585,11 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 						label = line_labels[k].ch
 					}
 				}
+				for m in picks {
+					if m.pos == p {
+						label = m.label
+					}
+				}
 				if label != 0 {
 					// A label: the letter that goes here, over the match's first character.
 					push_rect(r, x, y, gc.cell_w, gc.line_h, C_LABEL)
@@ -600,6 +614,13 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		// A selected line break shows as one cell after the line's text.
 		if has_sel && le >= sel_lo && le < sel_hi && col >= v.left && col - v.left <= app.cols {
 			push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_VISUAL)
+		}
+		// An S label for a node that ends with the line: the cell after the text.
+		for m in picks {
+			if m.pos == le && col >= v.left && col - v.left <= app.cols {
+				push_rect(r, l.gutter_w + (col - v.left) * gc.cell_w, y, gc.cell_w, gc.line_h, C_LABEL)
+				push_rune(r, m.label, l.gutter_w + (col - v.left) * gc.cell_w, y, C_BG)
+			}
 		}
 		if line == cur_line && v.cursor >= le && app.mode == .Normal && !app.chat.keys && app.assist.phase != .Prompt && col >= v.left {
 			if inserting {

@@ -204,6 +204,7 @@ Probe_State :: struct {
 	message:       string,
 	visual:        Visual_Kind,
 	anchor:        int,
+	pick:          bool, // the S labels are shown
 	search_hidden: bool,
 	search_input:  string,
 	tree_sel:      int,
@@ -267,6 +268,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		message = strings.clone(app.message, a),
 		visual = app.visual.kind,
 		anchor = app.visual.anchor,
+		pick = app.select.open,
 		search_hidden = app.search_hidden,
 		search_input = strings.clone(string(app.search_input[:]), a),
 		tree_sel = app.tree.sel,
@@ -333,6 +335,7 @@ close_all :: proc(app: ^App) {
 	}
 	prefix_clear(app)
 	visual_cancel(app)
+	select_cancel(app)
 }
 
 @(private = "file")
@@ -371,6 +374,13 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 	case .Insert:
 		prep_reader(app)
 		insert_start(app, 'i')
+	case .Pick:
+		// S on `let` of line 40: labels on the let, the block, and the function.
+		prep_reader(app)
+		select_request(app, .Pick)
+		if !tick_until(app, proc(app: ^App) -> bool {return app.select.open}) {
+			return false
+		}
 	case .Visual:
 		prep_reader(app)
 		visual_toggle(app, .Char)
@@ -825,7 +835,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
+	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -1378,7 +1388,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 2, Symbols & references 7, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 20, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 3, Symbols & references 7, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 20, Help 4")
 	// Aliases: ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

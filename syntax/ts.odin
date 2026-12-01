@@ -94,6 +94,12 @@ foreign ts {
 	ts_node_parent :: proc(self: TS_Node) -> TS_Node ---
 	ts_node_named_child :: proc(self: TS_Node, child_index: u32) -> TS_Node ---
 	ts_node_named_child_count :: proc(self: TS_Node) -> u32 ---
+	ts_node_child :: proc(self: TS_Node, child_index: u32) -> TS_Node ---
+	ts_node_child_count :: proc(self: TS_Node) -> u32 ---
+	ts_node_child_by_field_name :: proc(self: TS_Node, name: [^]u8, name_length: u32) -> TS_Node ---
+	ts_node_named_descendant_for_byte_range :: proc(self: TS_Node, start, end: u32) -> TS_Node ---
+	ts_node_is_named :: proc(self: TS_Node) -> bool ---
+	ts_node_is_error :: proc(self: TS_Node) -> bool ---
 
 	ts_query_new :: proc(language: ^TS_Language, source: [^]u8, source_len: u32, error_offset: ^u32, error_type: ^TS_Query_Error) -> ^TS_Query ---
 	ts_query_delete :: proc(self: ^TS_Query) ---

@@ -116,6 +116,30 @@ visual_cancel :: proc(app: ^App) {
 	app.visual = {}
 }
 
+// Selects the bytes [lo, hi) of the open document, as v and a motion would (vif, vaf,
+// the S picker): linewise when they are whole lines (nothing but blanks before lo and
+// after hi on their lines), else characterwise. The cursor goes to the last character.
+visual_select :: proc(app: ^App, lo, hi: int) {
+	d := app.doc
+	if d == nil || d.binary || lo >= hi || hi > len(d.text) {
+		return
+	}
+	blank :: proc(s: []u8) -> bool {
+		for c in s {
+			if c != ' ' && c != '\t' && c != '\r' {
+				return false
+			}
+		}
+		return true
+	}
+	first, last := line_of(d, lo), line_of(d, hi - 1)
+	whole := blank(d.text[line_start(d, first):lo]) && blank(d.text[min(hi, line_end(d, last)):line_end(d, last)])
+	app.visual = {.Line if whole else .Char, lo, d}
+	app.view.cursor = valid_cursor(d, prev_cp(d.text, hi))
+	app.view.want_col = visual_col(d, app.view.cursor)
+	ensure_visible(app, false)
+}
+
 // Starts or switches the selection kind; the same key again ends it (as in Vim).
 @(private)
 visual_toggle :: proc(app: ^App, kind: Visual_Kind) {
