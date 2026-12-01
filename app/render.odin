@@ -305,7 +305,6 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	if app.doc != nil {
 		build_document(r, app, l)
-		build_table_preview(r, app, l) // Space t: over the code
 		build_code_bars(r, app, l)
 		build_assist(r, app, l) // the inline assistant's box, over the code
 	} else if app.has_files {
@@ -440,7 +439,11 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	if len(app.message) > 0 {
 		color := C_ERROR if strings.has_prefix(app.message, "pattern not found") || strings.has_prefix(app.message, "cannot") else C_DIM
-		push_str(r, app.message, x, y, color)
+		x += (push_str(r, app.message, x, y, color) + 2) * gc.cell_w
+	}
+	if hint := nav.reader_link_hint(app); len(hint) > 0 {
+		// The cursor on a Markdown link: its target (a table shows only the label).
+		push_str(r, hint, x, y, C_ACCENT)
 	}
 	build_status_right(r, app, l, right)
 }
@@ -514,6 +517,10 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		num := strconv.write_int(num_buf[:], i64(line + 1 if line == cur_line else abs(shown_i - cur_at)), 10)
 		shown_i += 1
 		push_str(r, num, l.gutter_w - (len(num) + 1) * gc.cell_w, y, C_FG if line == cur_line else C_DIM)
+		if t, trow, is_table := nav.md_reader_line(app, line); is_table {
+			build_md_reader_row(r, app, l, t, trow, line, y) // a Markdown table row as cells
+			continue
+		}
 
 		ls := nav.line_start(d, line)
 		le := nav.line_end(d, line)

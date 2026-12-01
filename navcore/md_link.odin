@@ -4,7 +4,7 @@ import "core:os"
 import "core:strings"
 
 // What a Markdown link does when the user asks for it (Enter, a click): the parts both
-// hosts of rendered Markdown share (the chat's tables, the table preview; later prose).
+// hosts of rendered Markdown share (the chat's tables, Markdown files in the code; later prose).
 // Focus never opens a link: the hosts only show its target while the cursor is on it.
 // A file of the project opens in the code; an http or https address opens with the
 // system (app.open_url); any other target (another scheme, an anchor) is not opened.

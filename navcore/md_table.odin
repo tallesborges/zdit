@@ -5,7 +5,7 @@ import "core:strings"
 import "core:unicode/utf8"
 
 // Markdown pipe tables (GFM), laid out in cells: one parser and one layout for the chat
-// transcript (chat.odin) and the table preview of a Markdown file (table_preview.odin).
+// transcript (chat.odin) and Markdown files in the code reader (md_reader.odin).
 // The app draws the layout the same way in both (app/render_md_table.odin). The source
 // text is never changed: every cell drawn knows the byte it shows, so the cursor, a
 // selection, copy, search, and links work on the original Markdown.
@@ -805,6 +805,17 @@ md_table_cursor :: proc(t: ^Md_Table, pos: int) -> int {
 		}
 	}
 	return md_table_show(t, pos, 1)
+}
+
+// Where a search match at byte `pos` puts the cursor: in a link's hidden part, the start
+// of its label (where the link begins); else as md_table_cursor. Both hosts use it.
+md_table_match_cursor :: proc(t: ^Md_Table, pos: int) -> int {
+	if k := md_table_link_at(t, pos); k >= 0 && md_table_glyph(t, pos) < 0 {
+		if q := md_table_show(t, t.links[k].label[0], 1); md_table_link_at(t, q) == k {
+			return q
+		}
+	}
+	return md_table_cursor(t, pos)
 }
 
 // The layout row that shows byte `pos` (a hidden byte: where md_table_cursor puts it).

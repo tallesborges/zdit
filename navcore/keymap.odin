@@ -167,7 +167,7 @@ Key_Action :: enum u8 {
 	Fold_Close, // zc
 	Fold_Close_All, // zM
 	Fold_Open_All, // zR
-	Table_Preview, // Space t: the Markdown table at the cursor as cells (table_preview.odin)
+	Table_Source, // Space t: the Markdown table at the cursor as its source, or as cells again (md_reader.odin)
 	// Global shortcuts (Cmd, Ctrl-Shift, and Ctrl-`): global_event, or the app for Close,
 	// Quit, Copy, New_Window, the Terminal_ actions, and the ones marked (app).
 	Palette_Toggle,
@@ -351,7 +351,7 @@ BINDINGS := [?]Binding {
 	{keys = {"z l"}, does = "scroll right a column (10zl: 10)", ctx = READ, act = .Scroll_Right, also = "horizontal sideways long lines Vim", group = .Move},
 	{keys = {"z h"}, does = "scroll left a column (10zh: 10)", ctx = READ, act = .Scroll_Left, also = "horizontal sideways long lines Vim", group = .Move},
 	// The code: folds.
-	{keys = {"Space t"}, does = "Markdown: preview the table as cells (over the code, aligned; again or Esc: hide; the source does not change)", ctx = READ, act = .Table_Preview, also = "table pipe grid render view markdown preview columns cells", group = .Fold},
+	{keys = {"Space t"}, does = "Markdown: table as source or cells (the table at the cursor; tables show as cells)", ctx = READ, act = .Table_Source, also = "table pipe grid render raw source toggle view markdown preview columns cells", group = .Fold},
 	{keys = {"Enter"}, does = "Markdown: open the link at the cursor ([label](target): a project file here, http or https with the system)", ctx = {.Reader}, also = "link url open follow browser markdown gx", group = .Jump},
 	{keys = {"z a"}, does = "open or close the fold at the cursor", ctx = READ, act = .Fold_Toggle, also = "toggle collapse expand function block", group = .Fold},
 	{keys = {"z o"}, does = "open the fold at the cursor", ctx = READ, act = .Fold_Open, also = "expand unfold", group = .Fold},
@@ -365,7 +365,7 @@ BINDINGS := [?]Binding {
 	{keys = {"N"}, does = "previous match", ctx = READ, also = "search", group = .Search},
 	{keys = {"*"}, does = "search the word under the cursor, forward", ctx = READ, group = .Search},
 	{keys = {"#"}, does = "search the word under the cursor, backward", ctx = READ, group = .Search},
-	{keys = {"Esc"}, does = "hide the table preview, else the inline diff, else the match highlights", ctx = {.Reader}, also = "search", group = .Search},
+	{keys = {"Esc"}, does = "hide the inline diff, else the match highlights", ctx = {.Reader}, also = "search", group = .Search},
 	// The code: selecting.
 	{keys = {"v"}, does = "select characters (again: stop)", ctx = READ, also = "visual", group = .Select},
 	{keys = {"V"}, does = "select lines (again: stop)", ctx = READ, also = "visual line", group = .Select},
@@ -978,8 +978,8 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		review_request(app, .File_Prev)
 	case .Inline_Diff:
 		inline_toggle(app)
-	case .Table_Preview:
-		table_preview_toggle(app)
+	case .Table_Source:
+		md_reader_toggle(app)
 	case .Close_Other_Tabs:
 		app.close_others = true // the app runs it: unsaved edits need its question
 	case .Select_Function_Inner ..= .Select_Brace_Outer:

@@ -15,7 +15,7 @@ import nav "../navcore"
 // renderer: a reply's table drawn as cells (the VIEW cursor and a selection on the cells,
 // links underlined, the link target in the status line; Cmd-C copies the Markdown
 // source; a click on a link label opens it), wide and in the narrowest pane, where a
-// table with too many columns stays text. The helpers here serve table_preview_test.odin
+// table with too many columns stays text. The helpers here serve md_reader_test.odin
 // too. With ZDIT_PREVIEW_DIR set, the frames are saved there: chat-table-wide.png and
 // chat-table-narrow.png.
 

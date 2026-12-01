@@ -6,15 +6,15 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
-// One table renderer for both hosts (md_table.odin): the chat transcript and the table
-// preview (Space t) lay out the same Markdown at the same width alike, cell for cell. In
+// One table renderer for both hosts (md_table.odin): the chat transcript and a Markdown
+// file in the code reader lay out the same Markdown at the same width alike, cell for
+// cell (the reader at the table's natural width: it does not wrap lines). In
 // the transcript, the VIEW keys move over what the table draws (hidden pipes, blanks, and
 // link targets are skipped), copy gives the Markdown source, and Enter opens a link (a
 // project file, an http or https address through app.open_url, never another scheme);
 // the link's target shows while the cursor is on it. A narrow pane shows the table as
-// text; a streamed row joins the table and the cursor stays on its text. In the code,
-// Space t shows the table under the cursor without touching the file or the cursor;
-// a / match in a hidden target puts the cursor there and the panel names that target.
+// text; a streamed row joins the table and the cursor stays on its text. The reader's
+// own keys are in md_reader_test.odin.
 
 @(private = "file")
 HT_TABLE :: "| Area | Owner | Notes |\n" +
@@ -73,45 +73,50 @@ test_md_table_same_layout_both_hosts :: proc(t: ^testing.T) {
 	testing.expect(t, open_path(&app, "notes.md"))
 	app.mode = .Normal
 	set_viewport(&app, 40, 120, 10)
-	app.view.cursor = strings.index(string(app.doc.text), "Sync")
-	handle_event(&app, ' ')
-	handle_event(&app, 't')
-	testing.expect(t, table_preview_on(&app), app.message)
+	fd := app.doc
+	first, last, found := md_table_lines_at(fd, line_of(fd, strings.index(string(fd.text), "Sync")))
+	testing.expect(t, found)
 	c := &app.chat
+	same :: proc(t: ^testing.T, a, b: ^Md_Table, what: string) {
+		a0, b0 := a.lines[0][0], b.lines[0][0]
+		testing.expectf(t, a.width == b.width && len(a.rows) == len(b.rows) && len(a.glyphs) == len(b.glyphs), "%s: %d/%d wide, %d/%d rows", what, a.width, b.width, len(a.rows), len(b.rows))
+		if len(a.glyphs) != len(b.glyphs) {
+			return
+		}
+		for g, i in a.glyphs {
+			h := b.glyphs[i]
+			ap := g.pos - a0 if g.pos >= 0 else -1
+			bp := h.pos - b0 if h.pos >= 0 else -1
+			if g.ch != h.ch || g.col != h.col || g.row != h.row || g.style != h.style || g.link != h.link || ap != bp {
+				testing.expectf(t, false, "%s, glyph %d: %v / %v", what, i, g, h)
+				return
+			}
+		}
+		testing.expect_value(t, len(a.links), len(b.links))
+	}
+	// Any width: the chat's layout is the shared one of the same Markdown in the file.
 	for width in ([]int{80, 40, 30, 21}) {
 		chat_wrap(c, width)
 		testing.expectf(t, len(c.tables) == 1, "width %d: %d tables in the transcript", width, len(c.tables))
 		if len(c.tables) != 1 {
 			continue
 		}
-		a := &c.tables[0]
-		b, ok := table_preview_layout(&app, width, context.temp_allocator)
+		b, ok := md_table_layout(fd, first, last, width, context.temp_allocator)
 		testing.expect(t, ok)
-		// The same rows and cells; bytes the same distance from each table's start.
-		a0, b0 := a.lines[0][0], b.lines[0][0]
-		testing.expect_value(t, a.width, b.width)
-		testing.expect_value(t, len(a.rows), len(b.rows))
-		testing.expect_value(t, len(a.glyphs), len(b.glyphs))
-		same := len(a.glyphs) == len(b.glyphs)
-		for g, i in a.glyphs {
-			if !same {
-				break
-			}
-			h := b.glyphs[i]
-			ap := g.pos - a0 if g.pos >= 0 else -1
-			bp := h.pos - b0 if h.pos >= 0 else -1
-			if g.ch != h.ch || g.col != h.col || g.row != h.row || g.style != h.style || g.link != h.link || ap != bp {
-				testing.expectf(t, false, "width %d, glyph %d: %v / %v", width, i, g, h)
-				same = false
-			}
-		}
-		testing.expect_value(t, len(a.links), len(b.links))
+		same(t, &c.tables[0], &b, fmt.tprintf("width %d", width))
 	}
-	// Too narrow for three columns: text in the transcript, no layout in the preview.
+	// The reader draws the table in place at its natural width: as the chat at a width
+	// that holds it.
+	rt, _, drawn := md_reader_line(&app, first)
+	testing.expect(t, drawn)
+	chat_wrap(c, 80)
+	if drawn && len(c.tables) == 1 {
+		testing.expect(t, rt.width <= 80)
+		same(t, &c.tables[0], rt, "reader")
+	}
+	// Too narrow for three columns: text in the transcript.
 	chat_wrap(c, 14)
 	testing.expect_value(t, len(c.tables), 0)
-	_, ok := table_preview_layout(&app, 14, context.temp_allocator)
-	testing.expect(t, !ok)
 	for r in c.row_table {
 		testing.expect_value(t, r[0], -1)
 	}
@@ -216,8 +221,12 @@ test_chat_table_view :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(ht_under(c), "Bo |"), ht_under(c))
 }
 
+// The same Markdown through both hosts, with each host's own keys: the chat transcript
+// (VIEW) and the code reader. / to a match in a hidden link target, n to the next link,
+// 0 and $ on a table row, and j to the row below land on the same source byte (counted
+// from the table's start) in both.
 @(test)
-test_table_preview_keys :: proc(t: ^testing.T) {
+test_md_table_hosts_same_behavior :: proc(t: ^testing.T) {
 	app: App
 	dir := ht_setup(t, &app)
 	defer {
@@ -225,77 +234,33 @@ test_table_preview_keys :: proc(t: ^testing.T) {
 		_ = os.remove_all(dir)
 		delete(dir)
 	}
-	// Another file type: a message, nothing shown.
-	testing.expect(t, open_path(&app, "main.rs"))
-	app.mode = .Normal
-	set_viewport(&app, 40, 120, 10)
-	handle_event(&app, ' ')
-	handle_event(&app, 't')
-	testing.expect(t, !table_preview_on(&app))
-	testing.expect(t, strings.contains(app.message, "Markdown"), app.message)
-	// Not in a table: a message.
+	c := &app.chat
+	chat_wrap(c, 80)
+	c.view_rows = 40
+	chat_normal_mode(c)
+	htk(&app, "k")
 	testing.expect(t, open_path(&app, "notes.md"))
 	app.mode = .Normal
-	handle_event(&app, ' ')
-	handle_event(&app, 't')
-	testing.expect(t, !table_preview_on(&app))
-	testing.expect(t, strings.contains(app.message, "no Markdown table"), app.message)
-	// In the table: on; the file and the cursor stay.
-	text := strings.clone(string(app.doc.text), context.temp_allocator)
-	at := strings.index(text, "Sync")
-	app.view.cursor = at
-	handle_event(&app, ' ')
-	handle_event(&app, 't')
-	testing.expect(t, table_preview_on(&app), app.message)
-	testing.expect_value(t, app.view.cursor, at)
-	tb, ok := table_preview_layout(&app, 80, context.temp_allocator)
-	testing.expect(t, ok)
-	testing.expect(t, strings.has_prefix(table_preview_title(&app, &tb), "table preview"))
-
-	// / finds text in a hidden link target: the cursor goes there (the source), the panel
-	// shows it on the label and names the target in its title.
-	handle_event(&app, '/')
-	for r in "com/guide" {
-		handle_event(&app, r)
+	set_viewport(&app, 40, 120, 10)
+	c0 := strings.index(string(c.doc.text), "| Area")
+	r0 := strings.index(string(app.doc.text), "| Area")
+	Step :: struct {
+		keys:  string,
+		enter: bool, // then Enter (a / query)
 	}
-	handle_event(&app, Key.Enter)
-	pos := app.view.cursor
-	testing.expect_value(t, pos, strings.index(text, "com/guide"))
-	testing.expect(t, table_preview_on(&app))
-	tb, ok = table_preview_layout(&app, 80, context.temp_allocator)
-	shown := md_table_show(&tb, pos, 1)
-	testing.expect(t, strings.has_prefix(text[shown:], " first"), text[shown:]) // the next character drawn
-	back := md_table_show(&tb, pos, -1)
-	testing.expect_value(t, md_table_link_at(&tb, back), md_table_link_at(&tb, pos))
-	testing.expect(t, strings.contains(table_preview_title(&app, &tb), "https://example.com/guide"), table_preview_title(&app, &tb))
-	hits := search_hits_in(&app, tb.lines[0][0], tb.lines[len(tb.lines) - 1][1])
-	testing.expect_value(t, len(hits), 1)
-	marked := 0
-	for g in tb.glyphs {
-		if md_glyph_marked(&tb, g, hits) {
-			marked += 1
-			testing.expect_value(t, g.link, md_table_link_at(&tb, pos))
+	steps := []Step{{"/example.com", true}, {"n", false}, {"N", false}, {"0", false}, {"$", false}, {"0j", false}, {"$k", false}, {"/Bo", true}}
+	app.view.cursor = r0
+	c.tpos = c0
+	for s, i in steps {
+		for r in s.keys {
+			chat_vim_key(&app, r)
+			handle_event(&app, r)
 		}
+		if s.enter {
+			chat_vim_key(&app, Key.Enter)
+			handle_event(&app, Key.Enter)
+		}
+		cr, rr := c.tpos - c0, app.view.cursor - r0
+		testing.expectf(t, cr == rr, "step %d (%s): transcript at %q, code at %q", i, s.keys, string(c.doc.text[c.tpos:][:min(12, len(c.doc.text) - c.tpos)]), string(app.doc.text[app.view.cursor:][:min(12, len(app.doc.text) - app.view.cursor)]))
 	}
-	testing.expect_value(t, marked, len("the guide"))
-	// Enter opens the link at the cursor with the stub; the file stays as it was.
-	handle_event(&app, Key.Enter)
-	testing.expect_value(t, ht_opened, "https://example.com/guide")
-	testing.expect_value(t, string(app.doc.text), text)
-
-	// Esc hides it; the cursor stays.
-	handle_event(&app, Key.Escape) // the search highlights stay: the panel goes first
-	testing.expect(t, !table_preview_on(&app))
-	testing.expect_value(t, app.view.cursor, pos)
-	// Space t again, then out of the table: it goes.
-	handle_event(&app, ' ')
-	handle_event(&app, 't')
-	testing.expect(t, table_preview_on(&app), app.message)
-	handle_event(&app, 'G')
-	testing.expect(t, !table_preview_on(&app))
-
-	// Enter on a relative link in the source opens the file.
-	app.view.cursor = strings.index(text, "design notes")
-	handle_event(&app, Key.Enter)
-	testing.expect(t, app.doc.path == "docs/design.md", app.message)
 }

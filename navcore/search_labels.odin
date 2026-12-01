@@ -33,6 +33,64 @@ Search_Labels :: struct {
 	inline: bool, // the inline diff shown
 }
 
+// The last search match the cursor went to (`at`), and where the cursor was put for it
+// (`cur`: a match a Markdown table hides shows on another byte). Each view keeps its own.
+Search_Spot :: struct {
+	at, cur: int,
+}
+
+// Where n or N goes on from: the match itself while the cursor stays where it was put
+// for it, else the cursor.
+search_from :: proc(s: Search_Spot, cursor: int) -> int {
+	return s.at if cursor == s.cur else cursor
+}
+
+// The literal matches of `pat` in bytes [lo, hi) of `text` (whole words only with
+// `whole_word`), appended to `out`. The code's / and the chat's / find with it.
+literal_hits :: proc(text: []u8, lo, hi: int, pat: string, whole_word: bool, out: ^[dynamic][2]int) {
+	if len(pat) == 0 {
+		return
+	}
+	off := lo
+	for off < hi {
+		i := strings.index(string(text[off:hi]), pat)
+		if i < 0 {
+			break
+		}
+		if whole_word && !is_word_match(text, off + i, len(pat)) {
+			off += i + 1
+			continue
+		}
+		append(out, [2]int{off + i, off + i + len(pat)})
+		off += i + len(pat)
+	}
+}
+
+// The letters that may label matches of `q` in `text` (temp): not one that follows a
+// match anywhere, so a label typed never takes a search away.
+search_label_free :: proc(text: string, q: string) -> []rune {
+	taken := make(map[rune]bool, 16, context.temp_allocator)
+	for off := 0; off <= len(text) - len(q); {
+		i := strings.index(text[off:], q)
+		if i < 0 {
+			break
+		}
+		at := off + i
+		if end := at + len(q); end < len(text) {
+			r, _ := utf8.decode_rune(text[end:])
+			taken[r] = true
+		}
+		off = at + 1
+	}
+	free_chars := make([dynamic]rune, context.temp_allocator)
+	for r in SEARCH_LABEL_CHARS {
+		if r not_in taken {
+			append(&free_chars, r)
+		}
+	}
+	return free_chars[:]
+}
+
 // The letters labels use, the easiest to type first.
 SEARCH_LABEL_CHARS :: "asdfghjklqwertyuiopzxcvbnm"
 
@@ -71,26 +129,7 @@ search_labels :: proc(app: ^App) -> []Search_Label {
 search_labels_find :: proc(app: ^App, q: string) {
 	d := app.doc
 	text := string(d.text)
-	// Every match in the file: the characters that could follow the query.
-	taken := make(map[rune]bool, 16, context.temp_allocator)
-	for off := 0; off <= len(text) - len(q); {
-		i := strings.index(text[off:], q)
-		if i < 0 {
-			break
-		}
-		at := off + i
-		if end := at + len(q); end < len(text) {
-			r, _ := utf8.decode_rune(text[end:])
-			taken[r] = true
-		}
-		off = at + 1
-	}
-	free_chars := make([dynamic]rune, context.temp_allocator)
-	for r in SEARCH_LABEL_CHARS {
-		if r not_in taken {
-			append(&free_chars, r)
-		}
-	}
+	free_chars := search_label_free(text, q)
 	if len(free_chars) == 0 {
 		return
 	}
@@ -178,6 +217,7 @@ search_label_take :: proc(app: ^App, r: rune) -> bool {
 		app.search_hidden = false
 		app.mode = .Normal
 		jump_to(app, l.pos, false)
+		app.md.search = {l.pos, -1}
 		set_message(app, "/%s", app.last_search)
 		return true
 	}

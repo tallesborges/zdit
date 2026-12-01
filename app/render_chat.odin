@@ -453,7 +453,7 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 			push_rect(r, g.x + pane_edge(gc), y, max(2, cw / 5), lh, C_ACCENT)
 		}
 		if t, k, is_table := nav.chat_row_table(c, i); is_table {
-			// A pipe table's row, drawn as the table preview draws it.
+			// A pipe table's row, drawn as the code draws a Markdown file's tables.
 			m := Md_Marks {
 				cursor  = c.tpos if i == trow else -1,
 				links   = ref_links,

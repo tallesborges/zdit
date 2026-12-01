@@ -141,7 +141,7 @@ App :: struct {
 	last_find:    Char_Find, // the last f F t T, for ; and ,
 	pending_d:    bool, // d typed in the reader: d o follows
 	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
-	table:        Table_Preview, // Space t: a Markdown table drawn as cells (table_preview.odin)
+	md:           Md_Reader, // Markdown tables drawn as cells in the reader (md_reader.odin)
 	search_line:  bool, // the .Search input is the : line jump, not a / search
 	search_labels: Search_Labels, // labels on the matches while / is typed (search_labels.odin)
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
@@ -324,7 +324,8 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer preview_check(app)
 	defer changes_peek_check(app)
 	defer edit_check(app)
-	defer table_preview_check(app)
+	before := app.view
+	defer md_reader_settle(app, before)
 	ev := ev
 	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	if app.projects.open {
@@ -560,10 +561,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case .Escape:
 			// Visual mode and panels handled Esc before this; here it hides the inline
 			// diff, else the highlights. The search, its whole-word mode, and the cursor stay.
-			if table_preview_on(app) {
-				app.table = {}
-				set_message(app, "table preview hidden")
-			} else if inline_on_here(app) {
+			if inline_on_here(app) {
 				inline_close(app)
 				set_message(app, "inline diff hidden")
 			} else {
@@ -790,7 +788,7 @@ move_lines :: proc(app: ^App, delta: int) {
 	if fold_active(app) {
 		line = fold_step(d, line_of(d, app.view.cursor), delta)
 	}
-	app.view.cursor = offset_at_col(d, line, app.view.want_col)
+	app.view.cursor = reader_offset_at_col(app, line, app.view.want_col)
 }
 
 // The first line shown `delta` lines below (above) the shown top line.
@@ -825,9 +823,9 @@ scroll_view :: proc(app: ^App, delta: int) {
 	lo := reader_line_at(app, so) if app.view.top > 0 else 0
 	hi := reader_line_at(app, app.rows - 1 - so, above = true)
 	if line < lo {
-		app.view.cursor = offset_at_col(d, min(lo, last), app.view.want_col)
+		app.view.cursor = reader_offset_at_col(app, min(lo, last), app.view.want_col)
 	} else if line > hi {
-		app.view.cursor = offset_at_col(d, clamp(hi, 0, last), app.view.want_col)
+		app.view.cursor = reader_offset_at_col(app, clamp(hi, 0, last), app.view.want_col)
 	}
 }
 
@@ -864,7 +862,7 @@ ensure_visible :: proc(app: ^App, center: bool) {
 			v.top = min(line - rows + 1 + so, max(0, line_count(d) - rows))
 		}
 	}
-	col := visual_col(d, v.cursor)
+	col := reader_col(app, v.cursor) // in a Markdown table drawn as cells: its cell's
 	cols := max(app.cols, 1)
 	margin := min(4, cols / 4)
 	if col < v.left + margin {
@@ -1063,12 +1061,14 @@ search_next :: proc(app: ^App, forward: bool) {
 		return
 	}
 	find := find_word if app.search_word else find_literal
-	pos, wrapped, found := find(app.doc.text, app.last_search, app.view.cursor, forward)
+	from := search_from(app.md.search, app.view.cursor) // a match a table hides: from it
+	pos, wrapped, found := find(app.doc.text, app.last_search, from, forward)
 	if !found {
 		set_message(app, "pattern not found: %s", app.last_search)
 		return
 	}
 	jump_to(app, pos, true)
+	app.md.search = {pos, -1}
 	if wrapped {
 		set_message(app, "search wrapped" if forward else "search wrapped to bottom")
 	} else {
@@ -1318,6 +1318,7 @@ app_destroy :: proc(app: ^App) {
 	delete(app.picker.scratch)
 	delete(app.search_input)
 	search_labels_destroy(&app.search_labels)
+	md_reader_destroy(&app.md)
 	delete(app.last_search)
 	delete(app.prefs_path)
 	tree_destroy(&app.tree)

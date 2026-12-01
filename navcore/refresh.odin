@@ -205,6 +205,7 @@ doc_replace :: proc(app: ^App, d: ^Document, data: []u8) -> ^Document {
 		app.changes.mark = {} // `d` is freed later; its address may be reused
 	}
 	inline_doc_replaced(app, d, nd, df)
+	md_reader_doc_replaced(app, d, nd, df)
 	highlight_retire(&app.hl, d)
 	return nd
 }

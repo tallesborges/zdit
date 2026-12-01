@@ -59,7 +59,13 @@ code_offset :: proc(app: ^App, line, col: int) -> int {
 	if d == nil || len(d.text) == 0 {
 		return 0
 	}
-	return offset_at_col(d, clamp(line, 0, line_count(d) - 1), max(col, 0))
+	ln := clamp(line, 0, line_count(d) - 1)
+	if t, row, ok := md_reader_line(app, ln); ok {
+		if p := md_table_hit(t, row, max(col, 0)); p >= 0 {
+			return p // the character drawn there
+		}
+	}
+	return reader_offset_at_col(app, ln, max(col, 0))
 }
 
 // A click in the code moves the cursor there and focuses the code. Two clicks select
