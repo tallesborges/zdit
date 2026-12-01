@@ -24,14 +24,17 @@ import "../syntax"
 // the same, so later requests are immediate. A request made before the tree is ready
 // runs when it is, if the document, the cursor, and the selection did not change.
 
-// A request: the S picker, or a text object (i: `inner`, a: not).
+// A request: the S picker, Option-Up (expand.odin), or a text object (i: `inner`, a:
+// not).
 Select_Kind :: struct {
 	pick:  bool,
+	grow:  bool,
 	obj:   syntax.Text_Object,
 	inner: bool,
 }
 
 SELECT_PICK :: Select_Kind{pick = true}
+SELECT_GROW :: Select_Kind{grow = true}
 
 @(private)
 Select_Parse :: struct {
@@ -85,6 +88,9 @@ select_cmd :: proc(kind: Select_Kind) -> string {
 	if kind.pick {
 		return "S"
 	}
+	if kind.grow {
+		return "Option-Up"
+	}
 	letter := [syntax.Text_Object]string {
 		.Function     = "f",
 		.Class        = "c",
@@ -118,7 +124,7 @@ OBJECT_NAMES := [syntax.Text_Object]string {
 // Words, quotes, and brackets: they work without a parse (by the text).
 @(private)
 by_text :: proc(kind: Select_Kind) -> bool {
-	return !kind.pick && kind.obj >= .Word
+	return !kind.pick && !kind.grow && kind.obj >= .Word
 }
 
 // Why `kind` cannot run on `d`, or "".
@@ -136,9 +142,9 @@ select_unavailable :: proc(d: ^Document, kind: Select_Kind) -> string {
 		return ""
 	case !syntax.select_supported(lang):
 		return "no syntax for this file type"
-	case !kind.pick && kind.obj == .Function && !syntax.object_supported(lang, .Function):
+	case !kind.pick && !kind.grow && kind.obj == .Function && !syntax.object_supported(lang, .Function):
 		return "no functions known for this file type (Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, and Java have them)"
-	case !kind.pick && kind.obj == .Class && !syntax.object_supported(lang, .Class):
+	case !kind.pick && !kind.grow && kind.obj == .Class && !syntax.object_supported(lang, .Class):
 		return "no classes known for this file type (Odin, Rust, Go, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, Java, and Markdown sections have them)"
 	case len(d.text) > syntax.MAX_BYTES:
 		return "file too large"
@@ -155,7 +161,7 @@ select_request :: proc(app: ^App, kind: Select_Kind) {
 	}
 	s := &app.select
 	lang := syntax.language_for_file(d.path, d.text)
-	if select_parse_matches(s.parse, d) || kind.obj == .Word && !kind.pick || by_text(kind) && (!syntax.select_supported(lang) || len(d.text) > syntax.MAX_BYTES) {
+	if select_parse_matches(s.parse, d) || kind.obj == .Word && !kind.pick && !kind.grow || by_text(kind) && (!syntax.select_supported(lang) || len(d.text) > syntax.MAX_BYTES) {
 		select_run(app, kind) // a word needs no parse; nor does a file without a grammar
 		return
 	}
@@ -272,6 +278,10 @@ select_run :: proc(app: ^App, kind: Select_Kind) {
 	cmd := select_cmd(kind)
 	if kind.pick {
 		pick_open(app)
+		return
+	}
+	if kind.grow {
+		expand_run(app, p.tree, p.text)
 		return
 	}
 	lo, hi, has := visual_range(app)

@@ -564,3 +564,94 @@ test_select_word_quote_bracket_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, selected(app), "q")
 	testing.expect_value(t, app.select.parses, parses)
 }
+
+// Option-Up / Option-Down: from the cursor the smallest node, then each larger one (V
+// once a node fills its lines, and on from the node, not its lines); Option-Down back the
+// same way to the cursor as it was; from a selection back to that selection; a motion
+// or an edit starts over.
+@(test)
+test_expand_selection :: proc(t: ^testing.T) {
+	f: Select_Fixture
+	defer select_fixture_destroy(&f)
+	if !select_fixture(t, &f) {
+		return
+	}
+	app := &f.app
+	grow :: proc(app: ^App) -> string {
+		handle_event(app, Key.Expand_Selection)
+		settle(app)
+		return selected(app)
+	}
+	cursor_on(app, "x * 2")
+	start := app.view
+	want := []string {
+		"x",
+		"            x * 2\n", // fills its line: V
+		"{\n            x * 2\n        }",
+		"|x| {\n            x * 2\n        }",
+		"(|x| {\n            x * 2\n        })",
+	}
+	for w in want {
+		testing.expect_value(t, grow(app), w)
+	}
+	testing.expectf(t, strings.has_prefix(app.message, "Option-Up: arguments, lines 7-9"), "%q", app.message)
+	// On to the method: its whole lines (V), then past them.
+	for i := 0; i < 20 && !strings.has_prefix(selected(app), "    fn total"); i += 1 {
+		grow(app)
+	}
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Line)
+	testing.expect(t, strings.has_prefix(grow(app), "{\n    fn total(&self) -> u32 {\n") && app.visual.kind == .Char) // the impl's body
+	for i := 0; i < 20 && !strings.has_prefix(app.message, "Option-Up: nothing"); i += 1 {
+		grow(app)
+	}
+	testing.expectf(t, app.message == "Option-Up: nothing larger to select", "%q", app.message)
+	testing.expect(t, strings.has_prefix(selected(app), "impl Cart {"))
+	// Back the same way.
+	for i := 0; i < 20 && selected(app) != want[len(want) - 1]; i += 1 {
+		handle_event(app, Key.Shrink_Selection)
+	}
+	for i := len(want) - 2; i >= 0; i -= 1 {
+		handle_event(app, Key.Shrink_Selection)
+		testing.expect_value(t, selected(app), want[i])
+	}
+	handle_event(app, Key.Shrink_Selection)
+	testing.expect(t, app.visual.kind == .None && app.view == start) // where it started
+	handle_event(app, Key.Shrink_Selection)
+	testing.expectf(t, strings.has_prefix(app.message, "Option-Down: nothing to go back to"), "%q", app.message)
+
+	// From a selection: back to that selection.
+	cursor_on(app, "x * 2")
+	type_keys(app, "vl")
+	before, view := app.visual, app.view
+	testing.expect_value(t, grow(app), "            x * 2\n")
+	handle_event(app, Key.Shrink_Selection)
+	testing.expect(t, app.visual == before && app.view == view)
+	handle_event(app, Key.Escape)
+
+	// A motion starts over: nothing to go back to.
+	cursor_on(app, "x * 2")
+	grow(app)
+	grow(app)
+	type_keys(app, "j")
+	handle_event(app, Key.Shrink_Selection)
+	testing.expectf(t, strings.has_prefix(app.message, "Option-Down: nothing to go back to"), "%q", app.message)
+	handle_event(app, Key.Escape)
+	// An edit too; Option-Up then reads the new text.
+	cursor_on(app, "x * 2")
+	grow(app)
+	grow(app)
+	type_keys(app, "x") // deletes "x * 2"
+	handle_event(app, Key.Shrink_Selection)
+	testing.expectf(t, strings.has_prefix(app.message, "Option-Down: nothing to go back to"), "%q", app.message)
+	parses := app.select.parses
+	testing.expect_value(t, grow(app), "{\n        }")
+	testing.expect_value(t, app.select.parses, parses + 1)
+	handle_event(app, Key.Escape)
+	type_keys(app, "u")
+	testing.expect_value(t, string(app.doc.text), RUST_SRC)
+	// No grammar: a message, nothing selected.
+	testing.expect(t, open_path(app, "notes.txt"))
+	app.mode = .Normal
+	handle_event(app, Key.Expand_Selection)
+	testing.expectf(t, app.message == "Option-Up: no syntax for this file type" && app.visual.kind == .None, "%q", app.message)
+}

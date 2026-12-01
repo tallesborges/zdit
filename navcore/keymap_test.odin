@@ -19,7 +19,7 @@ import "core:unicode/utf8"
 // ---------------------------------------------------------------- the table itself
 
 @(private = "file")
-SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete", "Ctrl-S", "Ctrl-Enter"}
+SINGLE_KEYS := [?]string{"Esc", "Enter", "Backspace", "Tab", "Space", "Up", "Down", "Left", "Right", "PgUp", "PgDn", "Ctrl-P", "Ctrl-N", "Ctrl-O", "Ctrl-D", "Ctrl-U", "Ctrl-I", "Ctrl-R", "Delete", "Ctrl-S", "Ctrl-Enter", "Option-Up", "Option-Down"}
 
 @(private = "file")
 is_single_key :: proc(k: string) -> bool {
@@ -762,6 +762,10 @@ event_spec :: proc(ev: Event) -> string {
 			return "Delete"
 		case .Assist:
 			return "Ctrl-Enter"
+		case .Expand_Selection:
+			return "Option-Up"
+		case .Shrink_Selection:
+			return "Option-Down"
 		}
 	}
 	return ""
@@ -1388,7 +1392,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 3, Symbols & references 7, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 20, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 5, Jump 11, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 20, Help 4")
 	// Aliases: ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

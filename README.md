@@ -57,6 +57,7 @@ The macOS app opens the last project that you used. If that folder is gone, it o
 | vaf / vac / vaa | Select the function / class / argument around the cursor (`i`: only the inside) |
 | viw / vi" / vi( | Select the word / the string / inside the brackets (also `'` `` ` `` `[` `{`) |
 | S | Select a syntax node by its label |
+| Option-Up / Option-Down | Select a larger syntax node / go back a step |
 | Ctrl-O | Go back |
 | Cmd-B | Show or hide the file tree |
 | Cmd-0 | Git changes |

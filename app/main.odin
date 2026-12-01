@@ -341,6 +341,10 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        quotes and brackets in strings and comments are not taken for code ones; files
        without a grammar, comments, and prose go by the text (backslash escapes
        skipped). <> is not a pair: in code it is as often a comparison.
+       Option-Up selects the syntax node around the cursor or the selection, each time
+       the next larger one (IntelliJ's Extend Selection); Option-Down goes back a step,
+       to where it started (Shrink Selection). A motion, an edit, or Esc starts over.
+       In the chat, the terminal, and the lists, Option-Up and Option-Down are as before.
        A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
        selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
        back; past the end: the last line). A bare 0 is the line start. Esc cancels a
@@ -1401,10 +1405,16 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 		nav.handle_event(app, nav.Key.Left)
 	case 124:
 		nav.handle_event(app, nav.Key.Right)
-	case 125:
-		nav.handle_event(app, nav.Key.Down)
-	case 126:
-		nav.handle_event(app, nav.Key.Up)
+	case 125, 126: // Down, Up; with Option in the code: Shrink / Extend Selection (expand.odin)
+		ctx := nav.key_context(app)
+		switch {
+		case .Option in flags && (ctx == .Reader || ctx == .Visual) && app.assist.phase == .None:
+			nav.handle_event(app, nav.Key.Shrink_Selection if ev->keyCode() == 125 else nav.Key.Expand_Selection)
+		case ev->keyCode() == 125:
+			nav.handle_event(app, nav.Key.Down)
+		case:
+			nav.handle_event(app, nav.Key.Up)
+		}
 	case 116:
 		nav.handle_event(app, nav.Key.Page_Up)
 	case 121:

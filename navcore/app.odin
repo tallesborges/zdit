@@ -55,6 +55,8 @@ Key :: enum {
 	Palette, // Cmd-P: the command palette (keys.odin)
 	Projects, // Cmd-Shift-O, Cmd-Option-N: the recent projects (projects.odin)
 	Assist, // Ctrl-Enter: the inline assistant (assist.odin)
+	Expand_Selection, // Option-Up in the code: a larger syntax node (expand.odin)
+	Shrink_Selection, // Option-Down: back a step
 }
 
 Event :: union {
@@ -149,6 +151,7 @@ App :: struct {
 	tabs:         [dynamic]^Document, // open file tabs, left to right (tabs.odin)
 	visual:       Visual, // reader selection (visual.odin)
 	select:       Syntax_Select, // vif, vaf, and the S picker (syntax_select.odin)
+	expand:       Expand, // Option-Up and Option-Down (expand.odin)
 	pending_obj:  u8, // i or a typed with a selection: vif / vaf follows; 0 when none
 	keys:         Keys_Screen, // the Cmd-/ list (keys.odin)
 	projects:     Projects, // the recent projects list (projects.odin)
@@ -494,6 +497,10 @@ normal_event :: proc(app: ^App, ev: Event) {
 			jump_back(app)
 		case .Ctrl_I, .Tab:
 			jump_forward(app)
+		case .Expand_Selection:
+			expand_grow(app)
+		case .Shrink_Selection:
+			expand_shrink(app)
 		case .Ctrl_R:
 			if app.visual.kind == .None {
 				edit_undo(app, true)
@@ -1240,6 +1247,7 @@ app_destroy :: proc(app: ^App) {
 	puses_stop(app)
 	nav_stop(&app.nav)
 	select_stop(&app.select)
+	expand_destroy(&app.expand)
 	file_watch_stop(&app.file_watch)
 	for k in app.ignored_dirs {
 		delete(k)
