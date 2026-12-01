@@ -14,7 +14,8 @@ import NS "core:sys/darwin/Foundation"
 //   p          the pane that had the keyboard before (back to the chat after Enter on a
 //              file reference there)
 //   H J K L    resize: the focused pane's divider at that side moves a step so the pane
-//              grows that way. Resizing stays on: H J K L again, or held (the system's
+//              grows that way (the tree and the chat move their one edge either way: H
+//              and L move it left and right). Resizing stays on: H J K L again, or held (the system's
 //              key repeat), go on without Ctrl-B; any other key ends it and goes on as
 //              usual, and so does a pause (leader_resize_timeout: longer than the
 //              system's delay before a held key repeats)

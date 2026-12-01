@@ -10,7 +10,8 @@ import nav "../navcore"
 // chat gets the keyboard as it was left: the message or the transcript, with its
 // cursor and scroll. Ctrl-B H / J / K / L moves the focused pane's divider at that side
 // so the pane grows that way (zmux's resize), and only dividers the window shows: the
-// tree's edge, the Git sidebar's and the chat's left edges, and the terminal's top.
+// tree's edge, the Git sidebar's and the chat's left edges, and the terminal's top. The
+// tree and the chat, at the window's edges, move their one edge either way.
 
 Pane_Kind :: enum u8 {
 	None,
@@ -237,7 +238,9 @@ PANE_DIR_NAMES := [Pane_Dir]string {
 }
 
 // Ctrl-B H / J / K / L: the focused pane's divider at that side moves one step so the
-// pane grows that way. False (and said so) when it has no divider there.
+// pane grows that way. The tree and the chat have one edge each, at the window's middle
+// side: there both keys move that edge, toward the key's side (in the tree H narrows it,
+// in the chat L does). False (and said so) when it has no divider to move.
 pane_resize :: proc(st: ^State, dir: Pane_Dir) -> bool {
 	app := &st.app
 	l := st.layout
@@ -281,6 +284,8 @@ pane_resize :: proc(st: ^State, dir: Pane_Dir) -> bool {
 		terminal(st, RESIZE_TERM_PT)
 	case cur.kind == .Tree && dir == .Right:
 		tree(st, step)
+	case cur.kind == .Tree && dir == .Left:
+		tree(st, -step) // the tree's only edge is at its right: H narrows it
 	case cur.kind == .Code && dir == .Left && l.side_w > 0:
 		tree(st, -step)
 	case cur.kind == .Code && dir == .Right && l.pane[2] > 0:
@@ -297,6 +302,8 @@ pane_resize :: proc(st: ^State, dir: Pane_Dir) -> bool {
 		}
 	case cur.kind == .Chat && dir == .Left:
 		chat(st, step, tree_cols)
+	case cur.kind == .Chat && dir == .Right:
+		chat(st, -step, tree_cols) // the chat's only edge is at its left: L narrows it
 	case:
 		did = false
 	}

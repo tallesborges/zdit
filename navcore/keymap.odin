@@ -618,7 +618,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Enter"}, label = "Enter  za  yy", does = "in the chat transcript (Normal mode): open the line's reference or a table's link, show its chip's code, copy the line", ctx = EVERYWHERE, also = "vim transcript view read-only open copy link url table markdown", group = .Chat, chat = true},
 	{keys = {"Ctrl-B h", "Ctrl-B j", "Ctrl-B k", "Ctrl-B l"}, label = "Ctrl-B h j k l", does = "the pane at the left / below / above / right gets the keyboard (tree, code, Git sidebar, chat, terminal)", ctx = EVERYWHERE, also = "leader prefix focus pane window move zmux tmux", group = .Tabs, terminal = true},
 	{keys = {"Ctrl-B p"}, does = "back to the pane that had the keyboard before (the chat after a link)", ctx = EVERYWHERE, also = "leader prefix previous pane back return zmux tmux", group = .Tabs, terminal = true},
-	{keys = {"Ctrl-B H", "Ctrl-B J", "Ctrl-B K", "Ctrl-B L"}, label = "Ctrl-B H J K L", does = "resize the pane toward that side; H J K L again or held go on", ctx = EVERYWHERE, also = "leader prefix resize grow shrink divider width height zmux tmux", group = .Tabs, terminal = true},
+	{keys = {"Ctrl-B H", "Ctrl-B J", "Ctrl-B K", "Ctrl-B L"}, label = "Ctrl-B H J K L", does = "resize the pane toward that side (the tree, the chat: H / L move their one edge); H J K L again or held go on", ctx = EVERYWHERE, also = "leader prefix resize grow shrink divider width height zmux tmux", group = .Tabs, terminal = true},
 	{keys = {"Ctrl-B Ctrl-B"}, does = "in the terminal: one Ctrl-B to the shell", ctx = EVERYWHERE, also = "leader prefix literal send zmux tmux", group = .Terminal, terminal = true},
 }
 

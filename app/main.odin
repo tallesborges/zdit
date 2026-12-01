@@ -639,7 +639,8 @@ Panes: Ctrl-B is the window's leader, as in zmux: press it, release, then a key.
        H J K L resize: the divider at that side of the focused pane moves 4 cells (the
        terminal 40 points) so the pane grows that way, within each pane's limits; only
        the tree's edge, the Git sidebar's and the chat's left edges, and the terminal's
-       top move (not the chat input's height). H J K L again, pressed or held, go on
+       top move (not the chat input's height). The tree and the chat have one edge
+       each: H and L move it left and right (in the tree H narrows it, in the chat L). H J K L again, pressed or held, go on
        without Ctrl-B; any other key ends it and goes on as usual, and so does a pause a
        little longer than the system's delay before a held key repeats. Esc cancels.
        While it waits (2 s at most) the status bar says what it takes. In a list or an

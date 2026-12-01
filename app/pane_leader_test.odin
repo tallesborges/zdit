@@ -16,9 +16,11 @@ import nav "../navcore"
 // Ctrl-B p comes back to the transcript with its cursor and scroll as they were and the
 // message untouched, also with the Git sidebar between. Ctrl-B H / L resize the focused
 // pane: again by tapping, and by the system's key repeat, without Ctrl-B; another key
-// ends resizing and goes on as usual; a pause ends it; sizes stop at their limits; a
-// pane with no divider on that side says so (the message's height is not one), and
-// nothing hidden opens (the terminal). In a list over the code Ctrl-B is not the leader.
+// ends resizing and goes on as usual; a pause ends it; sizes stop at their limits. The
+// tree and the chat move their one edge either way (H narrows the tree, L the chat),
+// both while other panes are beside them. A pane with no divider on that side says so
+// (the message's height is not one), and nothing hidden opens (the terminal). In a
+// list over the code Ctrl-B is not the leader.
 
 @(private = "file")
 CTRL_B :: 11
@@ -149,8 +151,17 @@ test_pane_leader :: proc(t: ^testing.T) {
 	testing.expect(t, !st.term.leader.armed && c.tpos != before)
 	key(st, "b", "b", 11)
 	// A pause ends it: H then goes to the view, not to the divider.
-	leader(st, "L", 37) // the chat has no divider at its right: it says so
-	testing.expect(t, strings.contains(app.message, "no divider to the right"), app.message)
+	// L from the chat moves its one edge right: the chat narrows and the room goes to the
+	// code and the Git sidebar beside it (its automatic width follows the room, as when
+	// L from the code moves the same edge); the keyboard stays in the chat.
+	wl, side_w, code_w := st.layout.chat[2], st.layout.pane[2], st.layout.code_r - st.layout.code_x
+	leader(st, "L", 37)
+	testing.expect(t, st.term.leader.armed && st.term.leader.resizing && cur(st) == .Chat)
+	testing.expect_value(t, st.layout.chat[2], wl - RESIZE_CELLS * 16)
+	testing.expect(t, st.layout.pane[2] >= side_w && st.layout.code_r - st.layout.code_x > code_w)
+	testing.expect_value(t, st.layout.pane[2] + st.layout.code_r - st.layout.code_x, side_w + code_w + RESIZE_CELLS * 16)
+	key(st, "H", "H", 4, {.Shift}) // H again in the same resize: back
+	testing.expect_value(t, st.layout.chat[2], wl)
 	st.term.leader.since = time.tick_add(time.tick_now(), -LEADER_RESIZE_MIN - time.Millisecond)
 	w1 := st.layout.chat[2]
 	testing.expect(t, !terminal_leader(st, 4, "H", {.Shift}, false))
@@ -188,9 +199,29 @@ test_pane_leader :: proc(t: ^testing.T) {
 	leader(st, "L", 37)
 	testing.expect_value(t, st.layout.side_w, tree1 + RESIZE_CELLS * 16)
 	key(st, "\x1b", "\x1b", 53)
+	// H from the tree moves its one edge left: the tree narrows, the keyboard stays.
 	leader(st, "H", 4)
-	testing.expect(t, strings.contains(app.message, "no divider to the left"), app.message)
+	testing.expect_value(t, st.layout.side_w, tree1)
+	testing.expect_value(t, cur(st), Pane_Kind.Tree)
+	// Held, it stops at the tree's limit (12 cells); held L, at its other limit.
+	for _ in 0 ..< 100 {
+		terminal_leader(st, 4, "H", {.Shift}, true)
+	}
+	relayout(st)
+	testing.expect_value(t, st.layout.side_cols, 12)
+	leader_key_up(&st.term, 4)
 	key(st, "\x1b", "\x1b", 53)
+	leader(st, "L", 37)
+	for _ in 0 ..< 100 {
+		terminal_leader(st, 37, "L", {.Shift}, true)
+	}
+	relayout(st)
+	testing.expect_value(t, st.layout.side_cols, st.px_w / 16 - 30)
+	testing.expect(t, cur(st) == .Tree)
+	leader_key_up(&st.term, 37)
+	key(st, "\x1b", "\x1b", 53)
+	app.tree_cols = 0
+	relayout(st)
 	// No terminal shown: nothing below, and it does not open.
 	leader(st, "j", 38)
 	testing.expect(t, strings.contains(app.message, "no pane below") && !st.term.shown, app.message)

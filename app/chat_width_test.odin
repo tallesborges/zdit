@@ -14,8 +14,8 @@ import nav "../navcore"
 // window until set (at most 72 cells, leaving 30 cells of code); dragging its left edge
 // or Ctrl-B H / L sets any width from 30 cells up to one that leaves a sliver of code
 // (nav.CHAT_CODE_SLIVER cells next to the tree), more than 160 in a wide window. A drag
-// and the same number of key steps give the same width; held H stops at the same limit
-// as a drag. A narrower window keeps the code's sliver and gives the width back when it
+// and the same number of key steps give the same width, from the chat both ways (H
+// wider, L narrower) and from the code; held, the keys stop where a drag stops. A narrower window keeps the code's sliver and gives the width back when it
 // grows again; a window too narrow for the pane and 30 cells floats it over the code.
 // The message's height does not change.
 
@@ -113,13 +113,26 @@ test_chat_width :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, c.cols, most)
 	testing.expect_value(t, cols(st), most)
-	testing.expect(t, !pane_resize(st, .Right)) // the chat has no edge at its right
-	pane_focus(st, {kind = .Code}) // from the code, L moves the chat's edge right
+	// From the chat, L moves its edge right: four steps from 100 are a drag to 84; held,
+	// it stops at 30, where a drag stops. From the code, L moves the same edge alike.
+	drag(st, 100)
+	for _ in 0 ..< 4 {
+		testing.expect(t, pane_resize(st, .Right))
+		relayout(st)
+	}
+	by_keys = cols(st)
+	drag(st, 100 - 4 * RESIZE_CELLS)
+	testing.expect_value(t, cols(st), by_keys)
 	for _ in 0 ..< 200 {
 		pane_resize(st, .Right)
 		relayout(st)
 	}
 	testing.expect_value(t, cols(st), nav.CHAT_PANE_MIN)
+	drag(st, 100)
+	pane_focus(st, {kind = .Code})
+	testing.expect(t, pane_resize(st, .Right))
+	relayout(st)
+	testing.expect_value(t, cols(st), by_keys + 3 * RESIZE_CELLS)
 	testing.expect_value(t, chat_geom(app, gc, st.layout).input_rows, input_rows)
 
 	// A narrower window keeps the code's sliver; wider again, the set width comes back.
