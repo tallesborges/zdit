@@ -3,6 +3,8 @@ package navcore
 import "core:unicode"
 import "core:unicode/utf8"
 
+import "../syntax"
+
 // Word motions shared by the code reader and the chat input (w, b, e), as in Vim. A word
 // is a run of letters, digits, and _, or a run of other non-blank characters. An empty
 // line is a word of its own for w and b, not for e. With `chips`, a chat chip
@@ -324,4 +326,47 @@ char_find_target :: proc(text: []u8, ls, le, pos: int, kind: u8, ch: rune, n: in
 		return prev_cp(text, q) if fwd else next_cp(text, q), true
 	}
 	return q, true
+}
+
+// viw / vaw: the word at `pos` on its line, by the word classes of w, b, and e (letters,
+// digits, and _; other non-blank characters; blanks). Inner: the run of one class at
+// `pos` (a run of blanks too). Around: a word with the blanks after it on its line (none:
+// those before it, but not the line's indentation); blanks with the word after them.
+// .None on an empty line or at its end.
+word_range :: proc(text: []u8, pos: int, inner: bool) -> (r: syntax.Syntax_Range, res: syntax.Object_Result) {
+	if pos < 0 || pos >= len(text) || text[pos] == '\n' || (text[pos] == '\r' && pos + 1 < len(text) && text[pos + 1] == '\n') {
+		return {}, .None
+	}
+	ls, le := text_line_start(text, pos), text_line_end(text, pos)
+	run :: proc(text: []u8, ls, le, p: int) -> (s, e: int) {
+		k := word_class(text, p)
+		s, e = p, next_cp(text, p)
+		for s > ls && word_class(text, prev_cp(text, s)) == k {
+			s = prev_cp(text, s)
+		}
+		for e < le && word_class(text, e) == k {
+			e = next_cp(text, e)
+		}
+		return
+	}
+	s, e := run(text, ls, le, pos)
+	r = {s, e, "word"}
+	if inner {
+		return r, .Found
+	}
+	if word_class(text, pos) == .Blank {
+		if e < le {
+			_, r.end = run(text, ls, le, e) // the blanks and the word after them
+		}
+		return r, .Found
+	}
+	if e < le && word_class(text, e) == .Blank {
+		_, r.end = run(text, ls, le, e)
+	} else if s > ls && word_class(text, prev_cp(text, s)) == .Blank {
+		bs, _ := run(text, ls, le, prev_cp(text, s))
+		if bs > ls {
+			r.start = bs // not the indentation
+		}
+	}
+	return r, .Found
 }

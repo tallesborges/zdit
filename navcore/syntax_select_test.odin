@@ -6,6 +6,8 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
+import "../syntax"
+
 // vif, vaf, and the S picker through the reader's key handler (handle_event), on real
 // parses: the selection each makes (linewise for whole lines), the same keys again for
 // the next function out, a request made before the parse is ready (it runs when the
@@ -176,7 +178,7 @@ test_select_function_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.visual.kind, Visual_Kind.Char)
 	// i then another key: not a text object; Esc after i keeps the selection.
 	type_keys(app, "ix")
-	testing.expectf(t, app.message == "ix: not a text object (f: a function, c: a class, a: an argument)", "%q", app.message)
+	testing.expectf(t, app.message == "ix: not a text object (f c a w \" ' ` ( [ { b B)", "%q", app.message)
 	type_keys(app, "a")
 	handle_event(app, Key.Escape)
 	testing.expect(t, app.visual.kind == .Char && key_pending(app) == .None)
@@ -442,4 +444,123 @@ test_select_class_and_argument_keys :: proc(t: ^testing.T) {
 	app.mode = .Normal
 	type_keys(app, "via")
 	testing.expectf(t, app.message == "ia: no syntax for this file type", "%q", app.message)
+}
+
+// viw / vaw by the word classes of w, b, and e, on text.
+@(test)
+test_word_range :: proc(t: ^testing.T) {
+	pick :: proc(src: string, inner: bool) -> (string, syntax.Object_Result) {
+		at := strings.index(src, "‸")
+		s, _ := strings.replace(src, "‸", "", 1, context.temp_allocator)
+		r, res := word_range(transmute([]u8)s, at, inner)
+		return (s[r.start:r.end] if res == .Found else ""), res
+	}
+	Case :: struct {
+		src:   string,
+		inner: bool,
+		want:  string,
+	}
+	cases := []Case {
+		{"  foo_b‸ar, baz\n", true, "foo_bar"},
+		{"  foo_b‸ar, baz\n", false, "foo_bar"}, // a comma after it; before it: the indentation
+		{"let va‸lue = 1\n", false, "value "},
+		{"a =‸= b\n", true, "=="},
+		{"a  ‸ b\n", true, "   "},
+		{"a  ‸ b\n", false, "   b"},
+		{"x fo‸o", false, " foo"}, // no blank after: the one before
+		{"ol‸á mundo\n", true, "olá"},
+		{"fn naï‸ve()", true, "naïve"},
+	}
+	for c in cases {
+		got, res := pick(c.src, c.inner)
+		testing.expectf(t, res == .Found && got == c.want, "%q %s: got %v %q, want %q", c.src, "iw" if c.inner else "aw", res, got, c.want)
+	}
+	_, res := pick("a\n‸\nb\n", true)
+	testing.expect_value(t, res, syntax.Object_Result.None) // an empty line
+}
+
+// Words, quotes, and brackets through the key handler: a word at once (no parse), a
+// string and a block from the syntax, a file without a grammar by its text, the
+// selection left as it was on a failure (no pair, an empty pair, <, a missing quote),
+// and the selection used by S and Cmd-L as any other.
+@(test)
+test_select_word_quote_bracket_keys :: proc(t: ^testing.T) {
+	f: Select_Fixture
+	defer select_fixture_destroy(&f)
+	if !select_fixture(t, &f) {
+		return
+	}
+	app := &f.app
+	parses := app.select.parses
+	cursor_on(app, "ïve")
+	type_keys(app, "viw")
+	testing.expect_value(t, selected(app), "naïve")
+	testing.expect_value(t, app.select.parses, parses) // no parse for a word
+	type_keys(app, "aw")
+	testing.expect_value(t, selected(app), " naïve") // ( after it: the blank before it
+	handle_event(app, Key.Escape)
+
+	cursor_on(app, "va 🙂")
+	type_keys(app, "vi\"")
+	testing.expect(t, settle(app))
+	testing.expect_value(t, selected(app), "ça va 🙂")
+	testing.expectf(t, strings.has_prefix(app.message, "i\": inside the \" \" string, line 14"), "%q", app.message)
+	type_keys(app, "a\"")
+	testing.expect_value(t, selected(app), "\"ça va 🙂\" ")
+	handle_event(app, Key.Escape)
+	// S surrounds it as any selection; one u undoes it.
+	cursor_on(app, "va 🙂")
+	type_keys(app, "vi\"S)")
+	testing.expect(t, strings.contains(string(app.doc.text), "\"(ça va 🙂)\""))
+	type_keys(app, "u")
+	testing.expect_value(t, string(app.doc.text), RUST_SRC)
+
+	// A block: its whole lines.
+	cursor_on(app, "x * 2")
+	type_keys(app, "vi{")
+	testing.expect_value(t, app.visual.kind, Visual_Kind.Line)
+	testing.expect_value(t, selected(app), "            x * 2\n")
+	type_keys(app, "a)")
+	testing.expect_value(t, selected(app), "(|x| {\n            x * 2\n        })")
+	testing.expect(t, chat_selection_ready(app)) // what Cmd-L attaches
+	handle_event(app, Key.Escape)
+
+	// Failures leave the selection as it was.
+	fails := []struct {
+		at, keys, msg: string,
+	} {
+		{"iter()", "i(", "i(: nothing inside this ( ) pair"},
+		{"struct", "i\"", "i\": no \" \" string around the selection"},
+		{"Vec<", "i<", "i<: not a text object (f c a w \" ' ` ( [ { b B)"},
+		{"struct", "i[", "i[: no [ ] pair around the selection"},
+	}
+	for c in fails {
+		cursor_on(app, c.at)
+		if c.at == "iter()" {
+			app.view.cursor += len("iter(")
+		}
+		type_keys(app, "v")
+		view, vis := app.view, app.visual
+		type_keys(app, c.keys)
+		testing.expect(t, settle(app))
+		testing.expectf(t, app.message == c.msg, "%s: %q", c.keys, app.message)
+		testing.expectf(t, app.view == view && app.visual == vis, "%s: the selection changed", c.keys)
+		handle_event(app, Key.Escape)
+	}
+
+	// No grammar: by the text, at once.
+	_ = os.write_entire_file(fmt.tprintf("%s/plain.txt", f.dir), "say (one (two) three) and \"q\"\n")
+	testing.expect(t, open_path(app, "plain.txt"))
+	app.mode = .Normal
+	parses = app.select.parses
+	cursor_on(app, "wo)")
+	type_keys(app, "vi(")
+	testing.expect_value(t, selected(app), "two")
+	type_keys(app, "i(")
+	testing.expect_value(t, selected(app), "one (two) three")
+	handle_event(app, Key.Escape)
+	cursor_on(app, "say")
+	type_keys(app, "vi\"")
+	testing.expect_value(t, selected(app), "q")
+	testing.expect_value(t, app.select.parses, parses)
 }

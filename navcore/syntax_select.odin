@@ -85,16 +85,40 @@ select_cmd :: proc(kind: Select_Kind) -> string {
 	if kind.pick {
 		return "S"
 	}
-	letter := [syntax.Text_Object]string{.Function = "f", .Class = "c", .Argument = "a"}
+	letter := [syntax.Text_Object]string {
+		.Function     = "f",
+		.Class        = "c",
+		.Argument     = "a",
+		.Word         = "w",
+		.Double_Quote = "\"",
+		.Single_Quote = "'",
+		.Backtick     = "`",
+		.Paren        = "(",
+		.Square       = "[",
+		.Brace        = "{",
+	}
 	return fmt.tprintf("%s%s", "i" if kind.inner else "a", letter[kind.obj])
 }
 
 // What a text object is called in messages.
 @(private)
 OBJECT_NAMES := [syntax.Text_Object]string {
-	.Function = "function",
-	.Class    = "class",
-	.Argument = "list item",
+	.Function     = "function",
+	.Class        = "class",
+	.Argument     = "list item",
+	.Word         = "word",
+	.Double_Quote = "\" \" string",
+	.Single_Quote = "' ' string",
+	.Backtick     = "` ` string",
+	.Paren        = "( ) pair",
+	.Square       = "[ ] pair",
+	.Brace        = "{ } pair",
+}
+
+// Words, quotes, and brackets: they work without a parse (by the text).
+@(private)
+by_text :: proc(kind: Select_Kind) -> bool {
+	return !kind.pick && kind.obj >= .Word
 }
 
 // Why `kind` cannot run on `d`, or "".
@@ -108,6 +132,8 @@ select_unavailable :: proc(d: ^Document, kind: Select_Kind) -> string {
 		return "binary file"
 	case len(d.text) == 0:
 		return "empty file"
+	case by_text(kind):
+		return ""
 	case !syntax.select_supported(lang):
 		return "no syntax for this file type"
 	case !kind.pick && kind.obj == .Function && !syntax.object_supported(lang, .Function):
@@ -128,8 +154,9 @@ select_request :: proc(app: ^App, kind: Select_Kind) {
 		return
 	}
 	s := &app.select
-	if select_parse_matches(s.parse, d) {
-		select_run(app, kind)
+	lang := syntax.language_for_file(d.path, d.text)
+	if select_parse_matches(s.parse, d) || kind.obj == .Word && !kind.pick || by_text(kind) && (!syntax.select_supported(lang) || len(d.text) > syntax.MAX_BYTES) {
+		select_run(app, kind) // a word needs no parse; nor does a file without a grammar
 		return
 	}
 	s.pending = true
@@ -220,7 +247,11 @@ select_poll :: proc(app: ^App) -> bool {
 			select_run(app, kind)
 		case s.parse != nil && s.parse.tree == nil && bytes.equal(s.parse.text, d.text):
 			s.pending = false
-			set_message(app, "%s: cannot parse this file", select_cmd(kind))
+			if by_text(kind) {
+				select_run(app, kind) // by the text
+			} else {
+				set_message(app, "%s: cannot parse this file", select_cmd(kind))
+			}
 		case len(select_unavailable(d, kind)) > 0:
 			s.pending = false
 			set_message(app, "%s: %s", select_cmd(kind), select_unavailable(d, kind))
@@ -247,13 +278,25 @@ select_run :: proc(app: ^App, kind: Select_Kind) {
 	if !has {
 		lo, hi = app.view.cursor, next_cp(d.text, app.view.cursor)
 	}
-	r, res := syntax.object_range(p.tree, p.lang, p.text, lo, hi, kind.obj, kind.inner)
+	r: syntax.Syntax_Range
+	res: syntax.Object_Result
+	if kind.obj == .Word {
+		r, res = word_range(d.text, app.view.cursor, kind.inner)
+	} else {
+		tree := p.tree if select_parse_matches(p, d) else nil // nil: by the text
+		r, res = syntax.object_range(tree, syntax.language_for_file(d.path, d.text), d.text, lo, hi, kind.obj, kind.inner)
+	}
 	switch res {
 	case .Found:
 		visual_select(app, r.start, r.end)
 		first, last := line_of(d, r.start) + 1, line_of(d, r.end - 1) + 1
 		what: string
 		switch {
+		case kind.obj >= .Word:
+			what = fmt.tprintf("%s %s", "inside the" if kind.inner && kind.obj != .Word else "the", OBJECT_NAMES[kind.obj])
+			if kind.obj != .Word && !kind.inner {
+				what = fmt.tprintf("the %s with its %s", OBJECT_NAMES[kind.obj], "quotes" if kind.obj <= .Backtick else "brackets")
+			}
 		case kind.obj == .Argument:
 			what = fmt.tprintf("an item of %s%s", node_words(r.kind), "" if kind.inner else " with its comma")
 		case kind.inner:
@@ -267,7 +310,11 @@ select_run :: proc(app: ^App, kind: Select_Kind) {
 			set_message(app, "%s: %s, lines %d-%d", cmd, what, first, last)
 		}
 	case .Empty_Body:
-		set_message(app, "%s: the body of this %s is empty", cmd, node_words(r.kind))
+		if kind.obj >= .Word {
+			set_message(app, "%s: nothing inside this %s", cmd, OBJECT_NAMES[kind.obj])
+		} else {
+			set_message(app, "%s: the body of this %s is empty", cmd, node_words(r.kind))
+		}
 	case .None:
 		set_message(app, "%s: no %s around the %s", cmd, OBJECT_NAMES[kind.obj], "selection" if has else "cursor")
 	case .Unsupported:

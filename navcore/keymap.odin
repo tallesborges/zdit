@@ -195,12 +195,27 @@ Key_Action :: enum u8 {
 	Save, // Cmd-S: write the open file's edits (app)
 	Paste, // Cmd-V: the clipboard at the cursor in the code (app)
 	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
+	// Text objects: inner then outer, in syntax.Text_Object order (key_run counts on it).
 	Select_Function_Inner, // i f with a selection: the function's body (syntax_select.odin)
 	Select_Function_Outer, // a f: the whole function
 	Select_Class_Inner, // i c: the class's body
 	Select_Class_Outer, // a c: the whole class
 	Select_Argument_Inner, // i a: the argument or list item
 	Select_Argument_Outer, // a a: with its comma
+	Select_Word_Inner, // i w
+	Select_Word_Outer, // a w
+	Select_Dquote_Inner, // i "
+	Select_Dquote_Outer,
+	Select_Squote_Inner, // i '
+	Select_Squote_Outer,
+	Select_Backtick_Inner, // i `
+	Select_Backtick_Outer,
+	Select_Paren_Inner, // i ( i ) i b
+	Select_Paren_Outer,
+	Select_Square_Inner, // i [ i ]
+	Select_Square_Outer,
+	Select_Brace_Inner, // i { i } i B
+	Select_Brace_Outer,
 }
 
 // How a binding takes text: none, letters (no Space), or letters and Space.
@@ -360,6 +375,20 @@ BINDINGS := [?]Binding {
 	{keys = {"a c"}, does = "select the whole class around the selection, with its header (again: the next one out)", ctx = {.Visual}, act = .Select_Class_Outer, also = "vac around class struct enum interface trait impl type declaration section text object treesitter tree-sitter textobjects Zed", group = .Select},
 	{keys = {"i a"}, does = "select the argument or list item at the selection (again: the item of the list around)", ctx = {.Visual}, act = .Select_Argument_Inner, also = "via inner argument parameter list item element field comma text object treesitter tree-sitter Zed targets.vim", group = .Select},
 	{keys = {"a a"}, does = "select the argument or list item with its comma (the last item: the comma before it)", ctx = {.Visual}, act = .Select_Argument_Outer, also = "vaa around argument parameter list item element field comma separator text object treesitter tree-sitter Zed targets.vim", group = .Select},
+	{keys = {"i w"}, does = "select the word at the cursor (letters, digits, _; or a run of other characters, or of blanks)", ctx = {.Visual}, act = .Select_Word_Inner, also = "viw inner word text object Vim", group = .Select},
+	{keys = {"a w"}, does = "select the word with the blanks after it (none: before it)", ctx = {.Visual}, act = .Select_Word_Outer, also = "vaw around word whitespace text object Vim", group = .Select},
+	{keys = {"i \""}, does = "select inside the \" \" string at the cursor (else the next one on the line)", ctx = {.Visual}, act = .Select_Dquote_Inner, also = "vi\" inner double quote quotes string text object Vim", group = .Select},
+	{keys = {"a \""}, does = "select the \" \" string with its quotes and the blanks after it", ctx = {.Visual}, act = .Select_Dquote_Outer, also = "va\" around double quote quotes string text object Vim", group = .Select},
+	{keys = {"i '"}, does = "select inside the ' ' string at the cursor (else the next one on the line)", ctx = {.Visual}, act = .Select_Squote_Inner, also = "vi' inner single quote quotes string char text object Vim", group = .Select},
+	{keys = {"a '"}, does = "select the ' ' string with its quotes and the blanks after it", ctx = {.Visual}, act = .Select_Squote_Outer, also = "va' around single quote quotes string char text object Vim", group = .Select},
+	{keys = {"i `"}, does = "select inside the ` ` string at the cursor (else the next one on the line)", ctx = {.Visual}, act = .Select_Backtick_Inner, also = "vi` inner backtick backquote template raw string code span text object Vim", group = .Select},
+	{keys = {"a `"}, does = "select the ` ` string with its backticks and the blanks after it", ctx = {.Visual}, act = .Select_Backtick_Outer, also = "va` around backtick backquote template raw string code span text object Vim", group = .Select},
+	{keys = {"i (", "i )", "i b"}, does = "select inside the ( ) around the selection (again: the next pair out)", ctx = {.Visual}, act = .Select_Paren_Inner, also = "vi( vib inner parentheses parens brackets block text object Vim", group = .Select},
+	{keys = {"a (", "a )", "a b"}, does = "select the ( ) pair with its parentheses", ctx = {.Visual}, act = .Select_Paren_Outer, also = "va( vab around parentheses parens brackets block text object Vim", group = .Select},
+	{keys = {"i [", "i ]"}, does = "select inside the [ ] around the selection (again: the next pair out)", ctx = {.Visual}, act = .Select_Square_Inner, also = "vi[ inner square brackets array index text object Vim", group = .Select},
+	{keys = {"a [", "a ]"}, does = "select the [ ] pair with its brackets", ctx = {.Visual}, act = .Select_Square_Outer, also = "va[ around square brackets array index text object Vim", group = .Select},
+	{keys = {"i {", "i }", "i B"}, does = "select inside the { } around the selection: a block's whole lines (again: the next pair out)", ctx = {.Visual}, act = .Select_Brace_Inner, also = "vi{ viB inner braces curly block text object Vim", group = .Select},
+	{keys = {"a {", "a }", "a B"}, does = "select the { } pair with its braces", ctx = {.Visual}, act = .Select_Brace_Outer, also = "va{ vaB around braces curly block text object Vim", group = .Select},
 	{keys = {"S"}, does = "select a syntax node around the cursor; labels mark each node's ends, and a label's letter selects that node", ctx = {.Reader}, also = "tree-sitter treesitter flash node scope block expression statement expand select", group = .Select},
 	{label = "label", does = "select the node with that label (another letter: nothing)", ctx = {.Pick}, text = .Letters, also = "tree-sitter treesitter flash node", group = .Select},
 	{keys = {"Esc"}, does = "close the labels; nothing is selected", ctx = {.Pick}, also = "cancel", group = .Select},
@@ -945,17 +974,11 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		inline_toggle(app)
 	case .Close_Other_Tabs:
 		app.close_others = true // the app runs it: unsaved edits need its question
-	case .Select_Function_Inner, .Select_Function_Outer, .Select_Class_Inner, .Select_Class_Outer, .Select_Argument_Inner, .Select_Argument_Outer:
+	case .Select_Function_Inner ..= .Select_Brace_Outer:
 		if app.doc != nil {
-			obj := syntax.Text_Object.Function
-			#partial switch act {
-			case .Select_Class_Inner, .Select_Class_Outer:
-				obj = .Class
-			case .Select_Argument_Inner, .Select_Argument_Outer:
-				obj = .Argument
-			}
-			inner := act == .Select_Function_Inner || act == .Select_Class_Inner || act == .Select_Argument_Inner
-			select_request(app, {obj = obj, inner = inner})
+			// The actions come in pairs (inner, then outer), in Text_Object order.
+			k := int(act) - int(Key_Action.Select_Function_Inner)
+			select_request(app, {obj = syntax.Text_Object(k / 2), inner = k % 2 == 0})
 		}
 	}
 }
@@ -1000,7 +1023,7 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 		return true
 	case .Inner, .Around:
 		if is_rune {
-			set_message(app, "%s%c: not a text object (f: a function, c: a class, a: an argument)", KEY_PREFIX_NAMES[p], r)
+			set_message(app, "%s%c: not a text object (%s)", KEY_PREFIX_NAMES[p], r, "f c a w \" ' ` ( [ { b B")
 		}
 		return true
 	case .Space_H, .Space_B:

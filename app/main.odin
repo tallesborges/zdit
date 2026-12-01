@@ -333,6 +333,14 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        know Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C,
        Swift, Kotlin, and Java; ic and ac the same without Bash, with Markdown; ia, aa,
        and S work in every highlighted language.
+       iw and aw select the word (aw: with the blanks after it, else before it); i" a"
+       i' a' (and i, a with a backtick) the string at the cursor, else the next one on
+       its line (a: with the quotes and the blanks after it); i( a( i[ a[ i{ a{ the innermost pair around the
+       selection (also ) ] } and b for (, B for {; again: the next pair out; inside a
+       block whose braces have lines of their own: its whole lines). With the syntax,
+       quotes and brackets in strings and comments are not taken for code ones; files
+       without a grammar, comments, and prose go by the text (backslash escapes
+       skipped). <> is not a pair: in code it is as often a comparison.
        A count before a motion repeats it: 12j, 3w, 5l, 2$, also the arrows, and in a
        selection. 12G, 12gg, or :12 then Enter go to line 12 (one jump: Ctrl-O comes
        back; past the end: the last line). A bare 0 is the line start. Esc cancels a

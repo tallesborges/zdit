@@ -97,6 +97,7 @@ foreign ts {
 	ts_node_child :: proc(self: TS_Node, child_index: u32) -> TS_Node ---
 	ts_node_child_count :: proc(self: TS_Node) -> u32 ---
 	ts_node_named_descendant_for_byte_range :: proc(self: TS_Node, start, end: u32) -> TS_Node ---
+	ts_node_descendant_for_byte_range :: proc(self: TS_Node, start, end: u32) -> TS_Node ---
 	ts_node_is_named :: proc(self: TS_Node) -> bool ---
 	ts_node_is_error :: proc(self: TS_Node) -> bool ---
 

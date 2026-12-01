@@ -32,12 +32,26 @@ Text_Object :: enum u8 {
 	Function, // f
 	Class, // c
 	Argument, // a
+	Word, // w: navcore finds it (the reader's word classes), never object_range
+	Double_Quote, // "
+	Single_Quote, // '
+	Backtick, // `
+	Paren, // ( ) b
+	Square, // [ ]
+	Brace, // { } B
 }
 
 TEXT_OBJECT_CAPTURES := [Text_Object]string {
-	.Function = "function",
-	.Class    = "class",
-	.Argument = "",
+	.Function     = "function",
+	.Class        = "class",
+	.Argument     = "",
+	.Word         = "",
+	.Double_Quote = "",
+	.Single_Quote = "",
+	.Backtick     = "",
+	.Paren        = "",
+	.Square       = "",
+	.Brace        = "",
 }
 
 // Whether `lang` has a grammar to parse (the S picker and arguments work there).
@@ -48,6 +62,9 @@ select_supported :: proc(lang: Language) -> bool {
 // Whether `obj` works in `lang`: arguments with any grammar, functions and classes when
 // its textobjects query captures them.
 object_supported :: proc(lang: Language, obj: Text_Object) -> bool {
+	if obj >= .Word {
+		return true // words, quotes, and brackets: with the syntax, else by the text
+	}
 	if !select_supported(lang) {
 		return false
 	}
@@ -130,8 +147,13 @@ object_range :: proc(tree: ^TS_Tree, lang: Language, text: []u8, lo, hi: int, ob
 	if !object_supported(lang, obj) {
 		return {}, .Unsupported
 	}
-	if obj == .Argument {
+	#partial switch obj {
+	case .Argument:
 		return argument_range(tree, text, lo, hi, inner)
+	case .Word:
+		return {}, .Unsupported
+	case .Double_Quote, .Single_Quote, .Backtick, .Paren, .Square, .Brace:
+		return pair_range(tree, text, lo, hi, obj, inner)
 	}
 	return query_object_range(tree, lang, text, lo, hi, obj, inner)
 }
@@ -297,7 +319,7 @@ argument_range :: proc(tree: ^TS_Tree, text: []u8, lo, hi: int, inner: bool) -> 
 
 // Whether the selection [lo, hi) already holds `t`. A selection of one character is the
 // cursor (v alone): it holds nothing, so via on `f(a)` selects the `a`.
-@(private = "file")
+@(private)
 holds :: proc(text: []u8, lo, hi: int, t: Syntax_Range) -> bool {
 	one := lo < len(text) && hi <= lo + utf8_len(text[lo])
 	return !one && t.start >= lo && t.end <= hi
@@ -473,12 +495,12 @@ body_inside :: proc(text: []u8, body: TS_Node) -> (int, int) {
 	return trim_blanks(text, s, e)
 }
 
-@(private = "file")
+@(private)
 is_blank :: proc(c: u8) -> bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
 }
 
-@(private = "file")
+@(private)
 trim_blanks :: proc(text: []u8, start, end: int) -> (int, int) {
 	s, e := start, min(end, len(text))
 	for s < e && is_blank(text[s]) {
