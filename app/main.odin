@@ -321,8 +321,16 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        zl / zh scroll the code right / left a column (10zl: 10), as in Vim; the line
        numbers stay. The cursor stays while it is on screen, else it moves to the
        nearest column shown; the scroll stops at the end of the cursor's line.
-       Esc hides the inline diff (d o), else the search matches; n/N or a new search
-       shows them again.
+       Esc hides the table preview (Space t), else the inline diff (d o), else the
+       search matches; n/N or a new search shows them again.
+       Markdown: Space t shows the pipe table under the cursor as aligned cells in a
+       panel over the code, as the chat draws tables; the file is not changed. Editing
+       and moving go on in the source; the panel marks the cursor, the selection, and
+       the / matches (a match in a link's hidden target marks its label), and shows
+       the target of the link under the cursor. Space t again, Esc, or leaving the
+       table hides it. Enter on a link ([label](target) or <https://...>) opens it: a
+       project file (relative to the Markdown file) in the code, an http or https
+       address in the browser; other targets are not opened.
        While / is typed, the matches shown get a letter each (a label, as in
        flash.nvim): typing that letter goes to that match and keeps the search for
        n/N. A letter that follows the query anywhere in the file is never a label, so

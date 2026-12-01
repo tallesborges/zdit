@@ -313,6 +313,9 @@ mouse_down :: proc(st: ^State, x, y, clicks: int, shift: bool) {
 		bar_press(st, kind, b, x, y)
 		return
 	}
+	if app.mode == .Normal && table_panel_click(st, x, y) {
+		return
+	}
 	switch {
 	case on_divider(st, x, y):
 		mouse.drag = .Divider

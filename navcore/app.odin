@@ -141,6 +141,7 @@ App :: struct {
 	last_find:    Char_Find, // the last f F t T, for ; and ,
 	pending_d:    bool, // d typed in the reader: d o follows
 	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
+	table:        Table_Preview, // Space t: a Markdown table drawn as cells (table_preview.odin)
 	search_line:  bool, // the .Search input is the : line jump, not a / search
 	search_labels: Search_Labels, // labels on the matches while / is typed (search_labels.odin)
 	psym:         Project_Symbols, // symbols in all files (project_symbols.odin)
@@ -323,6 +324,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	defer preview_check(app)
 	defer changes_peek_check(app)
 	defer edit_check(app)
+	defer table_preview_check(app)
 	ev := ev
 	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	if app.projects.open {
@@ -558,13 +560,20 @@ normal_event :: proc(app: ^App, ev: Event) {
 		case .Escape:
 			// Visual mode and panels handled Esc before this; here it hides the inline
 			// diff, else the highlights. The search, its whole-word mode, and the cursor stay.
-			if inline_on_here(app) {
+			if table_preview_on(app) {
+				app.table = {}
+				set_message(app, "table preview hidden")
+			} else if inline_on_here(app) {
 				inline_close(app)
 				set_message(app, "inline diff hidden")
 			} else {
 				app.search_hidden = len(app.last_search) > 0
 			}
-		case .Ctrl_N, .Enter, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
+		case .Enter:
+			if app.visual.kind == .None {
+				reader_open_link(app)
+			}
+		case .Ctrl_N, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {

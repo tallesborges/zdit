@@ -305,6 +305,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	if app.doc != nil {
 		build_document(r, app, l)
+		build_table_preview(r, app, l) // Space t: over the code
 		build_code_bars(r, app, l)
 		build_assist(r, app, l) // the inline assistant's box, over the code
 	} else if app.has_files {
