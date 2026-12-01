@@ -31,7 +31,8 @@ import "core:unicode/utf8"
 //                                the end, on a new line below, above
 //   Enter                        send
 // The transcript (sent messages and replies), read-only, with a cursor on a character
-// (VIEW; the code reader's motions, on the transcript's lines):
+// (VIEW; the code reader's motions, on the transcript's lines; in a pipe table, on the
+// characters it draws: chat_tset skips the bytes it hides):
 //   h l  w b e  0 ^ $  f F t T ; ,      move as in the code (a count repeats)
 //   j k  Down Up  Ctrl-D Ctrl-U          move by the rows shown, keeping the column (j on
 //                                       the last row: back to the message)
@@ -39,7 +40,8 @@ import "core:unicode/utf8"
 //   v V  y  Cmd-C  Esc                  select characters or lines (across wrapped
 //                                       rows), copy to the clipboard, cancel
 //   Enter                               open the file reference (or chip) under the
-//                                       cursor, else the next one on its row
+//                                       cursor, else the next one on its row; on a
+//                                       table's link, its target (chat_open_md_link)
 //   za                                  show or hide the code of that chip
 //   yy                                  copy the cursor's line to the clipboard
 //   i a I A o O                         back to the message, in Insert mode
@@ -866,22 +868,20 @@ chat_trows :: proc(c: ^Chat) -> [][2]int {
 }
 
 // The transcript row its cursor is on (c.rows: the last wrap). The space where a row
-// wraps belongs to the row before it.
+// wraps belongs to the row before it. In a table, the row that draws the cursor's byte.
 chat_trow :: proc(c: ^Chat) -> int {
-	lo, hi := 0, len(c.rows)
-	for lo < hi {
-		mid := (lo + hi) / 2
-		if c.rows[mid][0] <= c.tpos {
-			lo = mid + 1
-		} else {
-			hi = mid
-		}
+	row := chat_row_by_byte(c, c.tpos)
+	if t, k, ok := chat_row_table(c, row); ok {
+		return row - k + md_table_row_of(t, c.tpos)
 	}
-	return max(lo - 1, 0)
+	return row
 }
 
 // The cells from the start of row `row` to byte `pos` in it, as the pane draws them.
 chat_row_col :: proc(c: ^Chat, row, pos: int) -> int {
+	if t, _, ok := chat_row_table(c, row); ok {
+		return md_table_col(t, pos)
+	}
 	r := c.rows[row]
 	col, p := 0, r[0]
 	for p < min(pos, r[1]) {
@@ -891,9 +891,12 @@ chat_row_col :: proc(c: ^Chat, row, pos: int) -> int {
 	return col
 }
 
-// The character of row `row` at cell `col`, never past its last one.
-@(private = "file")
+// The character of row `row` at cell `col`, never past its last one (in a table: the
+// last character drawn at or before the cell).
 chat_row_at :: proc(c: ^Chat, row, col: int) -> int {
+	if t, k, ok := chat_row_table(c, row); ok {
+		return md_table_at(t, k, col)
+	}
 	r := c.rows[row]
 	text := c.doc.text
 	p, cc := r[0], 0
@@ -924,11 +927,14 @@ chat_trow_show :: proc(c: ^Chat) {
 	c.follow = false
 }
 
-// The cursor to byte `pos` (a motion along the text): j and k keep its cell from now.
+// The cursor to byte `pos` (a motion along the text): j and k keep its cell from now. In
+// a table, a byte it hides gives the nearest one it shows, in the motion's direction.
 @(private = "file")
 chat_tset :: proc(c: ^Chat, pos: int) {
+	dir := 1 if pos >= c.tpos else -1
 	c.tpos = valid_cursor(c.doc, pos)
-	if len(c.rows) > 0 {
+	if len(chat_trows(c)) > 0 {
+		c.tpos = chat_shown(c, c.tpos, dir)
 		c.twant = chat_row_col(c, chat_trow(c), c.tpos)
 	}
 	chat_trow_show(c)
@@ -1014,11 +1020,11 @@ chat_view_toggle :: proc(app: ^App) {
 		return
 	}
 	if pos, ok := c.tmarks[c.thread_id]; ok {
-		c.tpos = valid_cursor(c.doc, pos)
+		c.tpos = chat_shown(c, valid_cursor(c.doc, pos), 1)
 		c.twant = chat_row_col(c, chat_trow(c), c.tpos)
 	} else {
 		row := max(min(c.scroll + max(c.view_rows, 1) - 1, len(rows) - 1), 0)
-		c.tpos, c.twant = rows[row][0], 0
+		c.tpos, c.twant = chat_row_at(c, row, 0), 0
 	}
 	c.tvis = .None
 	c.focus, c.tfrom, c.vim = .Transcript, c.vim, .Normal
@@ -1105,7 +1111,7 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 			c.vim_g = false
 			if r == 'g' {
 				row := min(count - 1, len(c.rows) - 1) if count > 0 else 0
-				c.tpos, c.twant = c.rows[row][0], 0
+				c.tpos, c.twant = chat_row_at(c, row, 0), 0
 				chat_trow_show(c)
 			}
 			return
@@ -1158,7 +1164,7 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 			c.vim_count = count
 		case 'G':
 			row := min(count - 1, len(c.rows) - 1) if count > 0 else len(c.rows) - 1
-			c.tpos, c.twant = c.rows[row][0], 0
+			c.tpos, c.twant = chat_row_at(c, row, 0), 0
 			chat_trow_show(c)
 		case 'v', 'V':
 			kind := Visual_Kind.Char if r == 'v' else .Line
@@ -1259,6 +1265,10 @@ chat_trow_open :: proc(app: ^App) {
 	c := &app.chat
 	lo, hi, ok := chat_trow_range(c)
 	if !ok {
+		return
+	}
+	if _, dest, is_link := chat_md_link_at(c, c.tpos); is_link {
+		chat_open_md_link(app, dest) // a table's [label](target) under the cursor
 		return
 	}
 	ls, le := chat_link_spans(c)

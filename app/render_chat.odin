@@ -248,6 +248,9 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status = "Enter opens · n new · r reload · Tab chat"
 	case c.peek > 0 && c.peek <= len(c.draft):
 		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
+	case !c.status_bad && len(nav.chat_link_hint(c)) > 0:
+		// The transcript cursor on a table link: its target, in place of the keys.
+		status, color = nav.chat_link_hint(c), C_ACCENT
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript && c.tvis != .None:
 		status = "move to select · y copy · Esc cancel · ⇧Tab message"
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript:
@@ -415,6 +418,11 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	if trow >= 0 {
 		sel_lo, sel_hi, has_sel = nav.chat_tselection(c)
 	}
+	// The file references, for the tables' cells (prose draws them below).
+	ref_links := make([][2]int, len(c.links), context.temp_allocator)
+	for l, k in c.links {
+		ref_links[k] = {l.start, l.end}
+	}
 	for i in c.scroll ..< min(c.scroll + g.body_rows, len(rows)) {
 		row := rows[i]
 		y := g.body_y + (i - c.scroll) * lh
@@ -423,6 +431,19 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 			// The transcript's cursor row (Normal mode, k from the message).
 			push_rect(r, g.x + pane_edge(gc), y, g.w - pane_edge(gc), lh, C_CURLINE)
 			push_rect(r, g.x + pane_edge(gc), y, max(2, cw / 5), lh, C_ACCENT)
+		}
+		if t, k, is_table := nav.chat_row_table(c, i); is_table {
+			// A pipe table's row, drawn as the table preview draws it.
+			m := Md_Marks {
+				cursor = c.tpos if i == trow else -1,
+				links  = ref_links,
+			}
+			if has_sel {
+				m.sel = {sel_lo, sel_hi}
+			}
+			th := Md_Theme{C_CHAT_USER if kind == .User else C_FG, KIND_COLOR[.Heading], C_DIM}
+			draw_md_table_row(r, t, k, g.text_x + 2 * cw, y, th, m)
+			continue
 		}
 		x0 := g.text_x if kind == .User_Head || kind == .Agent_Head else g.text_x + 2 * cw
 		base := C_FG
@@ -662,6 +683,9 @@ chat_pos_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> in
 	if x < x0 {
 		return -1
 	}
+	if t, k, is_table := nav.chat_row_table(c, i); is_table {
+		return nav.md_table_hit(t, k, want)
+	}
 	col := 0
 	for p := row[0]; p < row[1]; {
 		ch, n := utf8.decode_rune(c.doc.text[p:row[1]])
@@ -846,7 +870,9 @@ chat_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 	switch c.tab {
 	case .Chat:
 		if pos := chat_pos_at(app, gc, l, x, y); pos >= 0 {
-			if link, ok := nav.chat_link_at(c, pos); ok {
+			if _, dest, is_md := nav.chat_md_link_at(c, pos); is_md {
+				nav.chat_open_md_link(app, dest) // a table link's label
+			} else if link, ok := nav.chat_link_at(c, pos); ok {
 				nav.chat_open_link(app, link)
 			} else if row, on := nav.chat_sel_row_at(c, pos); on {
 				nav.chat_sel_toggle(c, row.item, row.sel) // the ▸ mark: its saved text
@@ -919,7 +945,8 @@ chat_hover :: proc(st: ^State, x, y: int, inside: bool) -> int {
 			}
 		case:
 			if pos := chat_pos_at(app, gc, l, x, y); pos >= 0 {
-				if _, ok := nav.chat_link_at(&app.chat, pos); ok {
+				_, _, on_md := nav.chat_md_link_at(&app.chat, pos)
+				if _, ok := nav.chat_link_at(&app.chat, pos); ok || on_md {
 					cursor = 3
 				}
 			}

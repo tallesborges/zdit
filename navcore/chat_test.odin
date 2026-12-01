@@ -476,6 +476,8 @@ test_chat_wrap :: proc(t: ^testing.T) {
 	c: Chat
 	defer {
 		delete(c.rows)
+		delete(c.row_table)
+		delete(c.tables)
 		doc_destroy(c.doc)
 	}
 	c.doc = doc_from_bytes(strings.clone("chat.md"), transmute([]u8)strings.clone("one two three four\n\nabcdefghij"))

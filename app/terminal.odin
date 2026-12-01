@@ -123,6 +123,25 @@ NSWorkspace :: struct {
 	using _: NS.Object,
 }
 
+// app.open_url: an http or https address in the user's browser, through NSWorkspace.
+// Any other scheme is refused here too, so a Markdown link can never run anything else.
+web_url_open :: proc(url: string) -> bool {
+	lower := strings.to_lower(url, context.temp_allocator)
+	if !strings.has_prefix(lower, "http://") && !strings.has_prefix(lower, "https://") {
+		return false
+	}
+	NS.scoped_autoreleasepool()
+	s := NS.String.alloc()->initWithOdinString(url)
+	defer s->release()
+	u := NS.URL.alloc()->initWithString(s)
+	if u == nil {
+		return false
+	}
+	defer u->release()
+	ws := intrinsics.objc_send(^NS.Object, NSWorkspace, "sharedWorkspace")
+	return bool(intrinsics.objc_send(NS.BOOL, ws, "openURL:", u))
+}
+
 // ---------------------------------------------------------------- libghostty
 
 // The resources libghostty needs next to the program file: the shell integration and

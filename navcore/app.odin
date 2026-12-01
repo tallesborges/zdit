@@ -162,6 +162,9 @@ App :: struct {
 	chat:         Chat, // the ZDX chat pane (chat.odin)
 	// Puts text on the clipboard; set by the UI. Returns false on failure.
 	copy:         proc(text: string) -> bool,
+	// Opens an http or https address with the system (the app: NSWorkspace); nil in
+	// tests that do not stub it. Only md_link_open_web calls it, after checking the scheme.
+	open_url:     proc(url: string) -> bool,
 	paste:        proc(allocator: runtime.Allocator) -> (string, bool), // the clipboard's text (the app); nil: none
 	edit:         Edits, // edits of the open files (edit.odin)
 	assist:       Assist, // the inline assistant, Ctrl-Enter (assist.odin)

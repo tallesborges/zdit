@@ -18,8 +18,9 @@ import "core:unicode/utf8"
 // threads; zdit lists the project's threads (catalog resumable), shows one (thread_view),
 // sends messages (submit, the editor panel's instruction layer), and follows the
 // thread's events while it runs (subscribe). Replies are Markdown: the transcript is one
-// read-only Markdown document, highlighted like any .md file and wrapped to the pane.
-// File references in it (`path`, `path:12`, `path:12-20`) open in the code.
+// read-only Markdown document, highlighted like any .md file and wrapped to the pane;
+// its pipe tables are drawn as cells (md_table.odin). File references in it (`path`,
+// `path:12`, `path:12-20`) open in the code.
 //
 // Socket calls run on worker threads (Chat_Job); each posts its reply lines to the
 // inbox and wakes the UI loop; chat_poll applies them on the main thread. `gen` changes
@@ -194,6 +195,11 @@ Chat :: struct {
 	rows:       [dynamic][2]int,
 	rows_cols:  int,
 	rows_doc:   ^Document,
+	// The pipe tables of `doc`, laid out at `rows_cols` (md_table.odin), and for each of
+	// `rows` its table and row there ({-1, 0}: a row of text). A table's rows are the
+	// byte range of the source line they show.
+	tables:     [dynamic]Md_Table,
+	row_table:  [dynamic][2]int,
 	scroll:     int, // first row shown
 	follow:     bool, // keep the last row in view
 	view_rows:  int, // rows the transcript area shows, set by the UI
@@ -662,6 +668,9 @@ chat_stop :: proc(app: ^App) {
 	delete(c.links)
 	delete(c.kinds)
 	delete(c.rows)
+	chat_tables_clear(c)
+	delete(c.tables)
+	delete(c.row_table)
 	for k in c.exists {
 		delete(k)
 	}
@@ -1345,22 +1354,55 @@ chat_build_doc :: proc(app: ^App) {
 }
 
 // Wraps the document's lines at `cols` cells: at a space when the line has one, else
-// inside the word. Cached until the document or the width changes.
+// inside the word. A pipe table in a message is laid out in cells instead (md_table.odin;
+// as text when it cannot be). Cached until the document or the width changes.
 chat_wrap :: proc(c: ^Chat, cols: int) -> [][2]int {
 	if c.rows_doc == c.doc && c.rows_cols == cols && c.doc != nil {
 		return c.rows[:]
 	}
 	clear(&c.rows)
+	clear(&c.row_table)
+	chat_tables_clear(c)
 	c.rows_doc, c.rows_cols = c.doc, cols
 	d := c.doc
 	if d == nil {
 		return nil
 	}
 	w := max(cols, 1)
-	for ln in 0 ..< line_count(d) {
+	// The tables: in each message on its own (a code fence does not run into the next).
+	found := make([dynamic][2]int, context.temp_allocator)
+	for ln := 0; ln < line_count(d); {
+		kind := c.kinds[ln] if ln < len(c.kinds) else .Blank
+		end := ln
+		for end + 1 < line_count(d) && end + 1 < len(c.kinds) && c.kinds[end + 1] == kind {
+			end += 1
+		}
+		if kind == .Agent || kind == .User {
+			md_tables_find(d, ln, end, &found)
+		}
+		ln = end + 1
+	}
+	next := 0 // the next table found
+	for ln := 0; ln < line_count(d); ln += 1 {
+		if next < len(found) && found[next][0] == ln {
+			r := found[next]
+			next += 1
+			if t, ok := md_table_layout(d, r[0], r[1], w); ok {
+				ti := len(c.tables)
+				append(&c.tables, t)
+				for row, k in t.rows {
+					lr := t.lines[row.line - t.first]
+					append(&c.rows, lr)
+					append(&c.row_table, [2]int{ti, k})
+				}
+				ln = r[1]
+				continue
+			}
+		}
 		ls, le := line_start(d, ln), line_end(d, ln)
 		if ls >= le {
 			append(&c.rows, [2]int{ls, ls})
+			append(&c.row_table, [2]int{-1, 0})
 			continue
 		}
 		p := ls
@@ -1376,6 +1418,7 @@ chat_wrap :: proc(c: ^Chat, cols: int) -> [][2]int {
 			}
 			if q >= le {
 				append(&c.rows, [2]int{p, le})
+				append(&c.row_table, [2]int{-1, 0})
 				break
 			}
 			if space > p {
@@ -1385,9 +1428,80 @@ chat_wrap :: proc(c: ^Chat, cols: int) -> [][2]int {
 				append(&c.rows, [2]int{p, q})
 				p = q
 			}
+			append(&c.row_table, [2]int{-1, 0})
 		}
 	}
 	return c.rows[:]
+}
+
+@(private)
+chat_tables_clear :: proc(c: ^Chat) {
+	for &t in c.tables {
+		md_table_destroy(&t)
+	}
+	clear(&c.tables)
+}
+
+// The table row that transcript row `row` is (from the last wrap), if it is one.
+chat_row_table :: proc(c: ^Chat, row: int) -> (t: ^Md_Table, trow: int, ok: bool) {
+	if row < 0 || row >= len(c.row_table) || c.row_table[row][0] < 0 {
+		return nil, 0, false
+	}
+	rt := c.row_table[row]
+	return &c.tables[rt[0]], rt[1], true
+}
+
+// The table that shows byte `pos` of the transcript, if one does, and the transcript
+// row of its first row.
+chat_table_at :: proc(c: ^Chat, pos: int) -> (t: ^Md_Table, base: int, ok: bool) {
+	if c.doc == nil || len(c.tables) == 0 || c.rows_doc != c.doc {
+		return nil, 0, false
+	}
+	row := chat_row_by_byte(c, pos)
+	if tb, k, is := chat_row_table(c, row); is {
+		return tb, row - k, true
+	}
+	return nil, 0, false
+}
+
+// The last row that starts at or before byte `pos` (rows of a table share their line's
+// start: then its last row).
+@(private)
+chat_row_by_byte :: proc(c: ^Chat, pos: int) -> int {
+	lo, hi := 0, len(c.rows)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if c.rows[mid][0] <= pos {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return max(lo - 1, 0)
+}
+
+// The byte the transcript shows for `pos`: itself, or in a table, the nearest byte the
+// table shows on its line (dir < 0: before it first). A table hides its pipes, blanks,
+// and link targets; the cursor stays on what is drawn.
+chat_shown :: proc(c: ^Chat, pos, dir: int) -> int {
+	if t, _, ok := chat_table_at(c, pos); ok {
+		return md_table_show(t, pos, dir)
+	}
+	return pos
+}
+
+// The Markdown link of a table at byte `pos` (label or hidden target), with its target.
+chat_md_link_at :: proc(c: ^Chat, pos: int) -> (l: Md_Link, dest: string, ok: bool) {
+	t, _, in_table := chat_table_at(c, pos)
+	if !in_table {
+		return
+	}
+	k := md_table_link_at(t, pos)
+	if k < 0 {
+		return
+	}
+	l = t.links[k]
+	return l, string(c.doc.text[l.dest[0]:l.dest[1]]), true
 }
 
 // The kind of the document line that holds byte `pos`.
@@ -1553,6 +1667,35 @@ chat_exists :: proc(c: ^Chat, rel: string) -> bool {
 	v := os.is_file(full)
 	c.exists[strings.clone(rel)] = v
 	return v
+}
+
+// Opens a table link's target (Enter or a click on it): a project file in the code (a
+// path relative to the project), an http or https address with the system; anything
+// else is not opened. The status says what happened.
+chat_open_md_link :: proc(app: ^App, dest: string) {
+	c := &app.chat
+	if md_link_kind(dest) == .Path {
+		if rel, line, ok := md_link_file(c.root, "", dest); ok {
+			chat_open_link(app, {path = rel, line = line})
+		} else {
+			chat_set_status(c, fmt.tprintf("not a file of this project: %s", dest), true)
+		}
+		return
+	}
+	msg, bad := md_link_open_web(app, dest)
+	chat_set_status(c, msg, bad)
+}
+
+// The transcript cursor's link target and what Enter does, while the cursor is on a
+// table link (its label, or a byte of its hidden target); "" otherwise.
+chat_link_hint :: proc(c: ^Chat) -> string {
+	if !c.keys || c.vim != .Normal || c.focus != .Transcript || c.tab != .Chat {
+		return ""
+	}
+	if _, dest, ok := chat_md_link_at(c, c.tpos); ok {
+		return md_link_hint(dest)
+	}
+	return ""
 }
 
 // Opens a file reference in the code: the file, at its line, as a jump (Ctrl-O comes

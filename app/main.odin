@@ -714,6 +714,13 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        under the cursor, else the next one on its row; za shows or hides that chip's
        code; yy copies the cursor's line. j on the last row, or i a I A o O, go back
        to the message. Edits there are refused: sent messages never change.
+       Pipe tables in messages show as aligned cells (│ between columns, a rule under
+       the header, long cells wrapped, links as their underlined label); a table the
+       pane cannot hold, or with a row of more cells than its header, stays text. The
+       cursor and selections move over what is drawn and copy the Markdown source. On
+       a link the status line shows its target; Enter or a click opens it: a project
+       file in the code, an http or https address in the browser, nothing else.
+       The transcript has no / search yet.
        Shift-Tab (in Insert or Normal mode, on any line of the message) goes to the
        transcript at the place last read in this thread (the first time: the lowest
        row shown); Shift-Tab there goes back to the message, its cursor and mode as
@@ -924,6 +931,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		st.test.root = root
 	}
 	st.app.copy = clipboard_copy
+	st.app.open_url = web_url_open
 	st.app.paste = paste_text
 	if opt.visual {
 		st.vtest = vtest_make(root, opt.shots)

@@ -51,6 +51,7 @@ session_new :: proc(st: ^State, root: string, readme := true) -> ^Session {
 	nav.prefs_load(app, st.app.prefs_path)
 	nav.projects_init(app, st.app.projects.path)
 	app.copy = clipboard_copy
+	app.open_url = web_url_open
 	app.paste = paste_text
 	app.hl.notify = proc() {
 		perf.post_app_event()
