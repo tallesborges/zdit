@@ -1918,18 +1918,22 @@ chat_threads_open :: proc(app: ^App) {
 // ---------------------------------------------------------------- width
 
 CHAT_PANE_MIN :: 30
-CHAT_PANE_MAX :: 72 // until dragged
-CHAT_PANE_DRAG_MAX :: 160
-CHAT_CODE_MIN :: 30 // cells of code the pane leaves
+CHAT_PANE_MAX :: 72 // the automatic width's limit
+CHAT_CODE_MIN :: 30 // cells of code the automatic width leaves
+CHAT_CODE_SLIVER :: 8 // cells of code a dragged width leaves: the line numbers, a few columns, the edge to drag back
 
 // The pane's width in cells, as the Git sidebar's (changes_pane_cols): a third of the
-// window until dragged; overlay when the window is too narrow to keep the code beside it.
+// window (40 to CHAT_PANE_MAX) that leaves CHAT_CODE_MIN cells of code; overlay when the
+// window is too narrow to keep the code beside it. `user_cols` (dragged, or Ctrl-B H / L):
+// that width, up to what leaves CHAT_CODE_SLIVER cells of code next to the tree.
 chat_pane_cols :: proc(window_cols, tree_cols: int, user_cols := 0) -> (cols: int, overlay: bool) {
 	want := clamp(window_cols / 3, 40, CHAT_PANE_MAX)
+	code := CHAT_CODE_MIN
 	if user_cols > 0 {
-		want = clamp(user_cols, CHAT_PANE_MIN, CHAT_PANE_DRAG_MAX)
+		want = max(user_cols, CHAT_PANE_MIN)
+		code = CHAT_CODE_SLIVER
 	}
-	room := window_cols - tree_cols - CHAT_CODE_MIN
+	room := window_cols - tree_cols - code
 	switch {
 	case room >= want:
 		return want, false
@@ -1939,13 +1943,16 @@ chat_pane_cols :: proc(window_cols, tree_cols: int, user_cols := 0) -> (cols: in
 	return clamp(window_cols - 4, 1, want), true
 }
 
-// The width a drag of the pane's left edge asks for.
+// The width a drag of the pane's left edge (or Ctrl-B H / L) asks for: at least
+// CHAT_PANE_MIN, at most what leaves CHAT_CODE_SLIVER cells of code next to the tree. A
+// window too narrow for that (the pane covers the code) allows up to 4 cells less than
+// the window.
 chat_drag_cols :: proc(window_cols, tree_cols, cols: int) -> int {
-	room := window_cols - tree_cols - CHAT_CODE_MIN
+	room := window_cols - tree_cols - CHAT_CODE_SLIVER
 	if room < CHAT_PANE_MIN {
 		room = window_cols - 4
 	}
-	return clamp(cols, CHAT_PANE_MIN, clamp(room, CHAT_PANE_MIN, CHAT_PANE_DRAG_MAX))
+	return clamp(cols, CHAT_PANE_MIN, max(room, CHAT_PANE_MIN))
 }
 
 // ---------------------------------------------------------------- model and thinking

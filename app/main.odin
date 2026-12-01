@@ -645,7 +645,9 @@ Panes: Ctrl-B is the window's leader, as in zmux: press it, release, then a key.
        While it waits (2 s at most) the status bar says what it takes. In a list or an
        input over the code (Space f, /, ...) Ctrl-B is not the leader.
 Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard (again:
-       hides it); drag its left edge to resize it. The speech bubble in the status bar,
+       hides it). It takes a third of the window (40 to 72 cells); drag its left edge
+       (or Ctrl-B H / L) to set any width from 30 cells up to one that leaves a few
+       columns of code. The speech bubble in the status bar,
        left of the Changes button, shows the pane with the keyboard or hides it (filled,
        with an accent line, while the pane is shown); it attaches no selected code. It
        talks to the ZDX engine service (zdx service start engine;

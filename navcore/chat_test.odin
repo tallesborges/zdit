@@ -841,3 +841,33 @@ test_selection_text :: proc(t: ^testing.T) {
 		delete(g)
 	}
 }
+
+// The chat pane's width: automatic (a third, 40 to 72, leaving 30 cells of code) and set
+// by a drag or Ctrl-B H / L (any width from 30 that leaves CHAT_CODE_SLIVER cells of
+// code, no upper limit); overlay when the window cannot hold the pane beside the code.
+@(test)
+test_chat_pane_width :: proc(t: ^testing.T) {
+	Case :: struct {
+		window, tree, user: int,
+		cols:               int,
+		overlay:            bool,
+	}
+	for c in ([]Case {
+		{300, 40, 0, 72, false}, // automatic: at most 72
+		{150, 0, 0, 50, false}, // a third
+		{80, 0, 0, 40, false}, // at least 40
+		{60, 0, 0, 30, false}, // 30 cells of code: the rest
+		{40, 0, 0, 36, true}, // no room for 30 and 30: over the code
+		{300, 40, 220, 220, false}, // set: more than 160
+		{300, 40, 400, 252, false}, // set: up to the code's sliver
+		{300, 40, 10, 30, false}, // set: at least 30
+		{60, 0, 500, 52, false}, // a narrow window: the sliver still
+		{36, 0, 100, 32, true}, // no room for the pane and the sliver
+	}) {
+		cols, overlay := chat_pane_cols(c.window, c.tree, c.user)
+		testing.expectf(t, cols == c.cols && overlay == c.overlay, "window %d tree %d set %d: got %d %v, want %d %v", c.window, c.tree, c.user, cols, overlay, c.cols, c.overlay)
+	}
+	testing.expect_value(t, chat_drag_cols(300, 40, 1000), 300 - 40 - CHAT_CODE_SLIVER)
+	testing.expect_value(t, chat_drag_cols(300, 40, 5), CHAT_PANE_MIN)
+	testing.expect_value(t, chat_drag_cols(36, 0, 100), 32) // too narrow: up to 4 cells less than the window
+}
