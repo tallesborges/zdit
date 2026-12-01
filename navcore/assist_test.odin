@@ -352,6 +352,16 @@ as_fake_start :: proc(dir: string) -> ^As_Fake {
 				switch op {
 				case "catalog":
 					if jstr(v, "kind") == "picker" {
+						// As the engine: topic and staging need a thread id.
+						scope := jstr(v, "scope")
+						tid := jstr(v, "thread_id")
+						sync.mutex_lock(&f.mutex)
+						append(&f.ops, fmt.aprintf("picker %s thread=%q", scope, tid, allocator = runtime.heap_allocator()))
+						sync.mutex_unlock(&f.mutex)
+						if (scope == "topic" || scope == "staging") && len(tid) == 0 {
+							engine_write_line(c, `{"reply":"error","message":"this picker needs `+"`thread_id`"+`","code":"invalid"}`)
+							break
+						}
 						engine_write_line(c, `{"reply":"catalog","body":{"label":"mode:smart → p:big@high","default_label":"mode:smart → p:big@high","model":"p:big@high","thinking":"high","modes":[{"name":"fast","ref":"mode:fast"},{"name":"smart","ref":"mode:smart"}],"models":[{"id":"p:big","specs":{"high":"p:big@high","low":"p:big@low"}},{"id":"p:tiny","specs":{"default":"p:tiny"}}]}}`)
 					} else {
 						engine_write_line(c, fmt.tprintf(`{{"reply":"catalog","body":{{"threads":[{{"id":"%s","title":"Cart rounding talk"}}]}}}}`, THREAD_ID))
@@ -619,12 +629,19 @@ test_assist_model :: proc(t: ^testing.T) {
 	testing.expect(t, as_wait(app))
 	testing.expect(t, !strings.contains(as_read(&e, "argv"), "--model"))
 	handle_event(app, Key.Escape)
-	// The chat's thread was not changed, nor asked to.
+	// The chat's thread was not changed, nor asked to; the list was asked for the
+	// project's models (scope general), with no thread.
 	sync.mutex_lock(&fake.mutex)
+	pickers := 0
 	for o in fake.ops {
 		testing.expectf(t, o != "update_thread" && o != "set_chat_model", "the engine was asked %s", o)
+		if strings.has_prefix(o, "picker ") {
+			testing.expect_value(t, o, `picker general thread=""`)
+			pickers += 1
+		}
 	}
 	sync.mutex_unlock(&fake.mutex)
+	testing.expect_value(t, pickers, 1) // read once, kept
 	testing.expect(t, len(app.chat.models.pending) == 0 && len(app.chat.models.override) == 0)
 
 	// Without the engine: the list says so, Default still picks, the prompt still types.

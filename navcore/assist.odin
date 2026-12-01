@@ -983,7 +983,9 @@ assist_model_open :: proc(app: ^App) {
 		ia.mreading = true
 		j := assist_job_new(app, .Catalog)
 		root := app.root
-		j.key = strings.clone(engine_request("catalog", {"kind", jq("picker")}, {"root", jq(root)}, {"scope", jq("topic")}), runtime.heap_allocator())
+		// Scope general: the project's modes and models, no thread (topic needs one; the
+		// inline assistant runs with --no-thread).
+		j.key = strings.clone(engine_request("catalog", {"kind", jq("picker")}, {"root", jq(root)}, {"scope", jq("general")}), runtime.heap_allocator())
 		j.socket = strings.clone(app.chat.socket if len(app.chat.socket) > 0 else engine_socket_path(context.temp_allocator), runtime.heap_allocator())
 		j.worker = thread.create_and_start_with_poly_data(j, assist_catalog_worker)
 	}
