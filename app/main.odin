@@ -545,8 +545,9 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        those edits. Nothing is saved.
 Any:   Space f (in the code, the tree, and the Git sidebar; elsewhere the Cmd-P
        palette's "find files by name") finds files by name, Ctrl-O back to
-       the previous place, Space e show the current file in the tree, Cmd-B show/hide
-       the tree, Cmd-Q quit.
+       the previous place, Space e show the current file in the tree, Cmd-B or Cmd-1
+       show/hide the tree (Cmd-1 next to Cmd-0 the Git changes and Cmd-9 the history),
+       Cmd-Q quit.
 Window: Cmd-Shift-N opens a new window on the same folder with the file shown here, at
        the same line and scroll (only the folder, with its README, when no file is
        shown). It is a new zdit process started from this program file; this window,
