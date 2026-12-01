@@ -235,6 +235,7 @@ Chat :: struct {
 	danchor:    int,
 	tfrom:      Chat_Vim, // the message's mode when the transcript took the keyboard
 	tmarks:     map[string]int, // owned keys: each thread's place last read in VIEW
+	search:     Chat_Search, // / in VIEW (chat_search.odin)
 	ins_cur, ins_at, ins_len: int, // where Insert mode stopped, the cursor and length after its Esc
 	has_pending: bool, // a message waits for the subscription
 	pending_sels: [dynamic]Code_Sel, // its selections
@@ -680,6 +681,7 @@ chat_stop :: proc(app: ^App) {
 	}
 	delete(c.input)
 	chat_vim_free(c)
+	chat_search_free(c)
 	ref_picker_destroy(&c.refs)
 	code_sels_free(&c.draft)
 	delete(c.draft)
@@ -1339,6 +1341,7 @@ chat_build_doc :: proc(app: ^App) {
 			doc_carry_spans(old, d, df)
 			c.tpos = map_offset(old, d, df, c.tpos)
 			c.tanchor = map_offset(old, d, df, c.tanchor)
+			chat_search_remap(c, old, d, df)
 		}
 		c.doc = d
 	}

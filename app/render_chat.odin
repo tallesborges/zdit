@@ -67,8 +67,11 @@ layout_chat_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout) {
 			}
 		}
 	}
-	if c.vim == .Normal && c.focus == .Transcript && c.keys {
-		nav.chat_trow_show(c)
+	if nav.chat_search_typing(c) && !(c.keys && c.vim == .Normal && c.focus == .Transcript && c.tab == .Chat && c.doc != nil) {
+		nav.chat_search_cancel(c) // the transcript lost the keyboard while / was typed
+	}
+	if c.vim == .Normal && c.focus == .Transcript && c.keys && !nav.chat_search_typing(c) {
+		nav.chat_trow_show(c) // while / is typed, the view shows the next match instead
 	}
 	c.scroll = clamp(c.scroll, 0, last)
 	if c.scroll < len(rows) {
@@ -240,6 +243,8 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	switch {
 	case c.pick != .None:
 		status, color = fmt.tprintf("%s: %s", "model" if c.pick == .Model else "thinking", string(c.pick_query[:])), C_ACCENT
+	case nav.chat_search_typing(c):
+		status, color = nav.chat_search_status(c), C_ACCENT // the / query, typed here
 	case len(c.refused) > 0 && c.tab == .Chat:
 		status, color = fmt.tprintf("read-only here: %s", c.refused), C_DIM
 	case len(status) == 0 && c.working:
@@ -249,12 +254,14 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	case c.peek > 0 && c.peek <= len(c.draft):
 		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
 	case !c.status_bad && len(nav.chat_link_hint(c)) > 0:
-		// The transcript cursor on a table link: its target, in place of the keys.
-		status, color = nav.chat_link_hint(c), C_ACCENT
+		// The transcript cursor on a table link: its target, in place of the keys (after
+		// a search's match count).
+		hint := nav.chat_link_hint(c)
+		status, color = fmt.tprintf("%s  %s", status, hint) if len(status) > 0 else hint, C_ACCENT
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript && c.tvis != .None:
 		status = "move to select · y copy · Esc cancel · ⇧Tab message"
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.focus == .Transcript:
-		status = "hjkl w b e move · v select · Enter open · yy copy · ⇧Tab message · Esc code"
+		status = "hjkl w b e move · / find · v select · Enter open · yy copy · ⇧Tab message · Esc code"
 	case len(status) == 0 && c.keys && c.vim == .Normal && c.dvis != .None:
 		status = "move to select · y copy · d delete · c change · Cmd-C clipboard · Esc cancel"
 	case len(status) == 0 && c.keys && c.vim == .Normal:
@@ -280,6 +287,10 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	if c.pick != .None && c.keys {
 		// The filter is typed here: its cursor.
 		push_caret(r, g.text_x + min(utf8.rune_count(status), cols - 1) * cw, g.status_y, cw, lh)
+	}
+	if nav.chat_search_typing(c) && c.keys {
+		q := 1 + utf8.rune_count(string(c.search.input[:])) // "/" and the query
+		push_caret(r, sx + min(q, max(cols - 1, 0)) * cw, g.status_y, cw, lh)
 	}
 	// The message's cursor: a bar in Insert mode, a block on its character in Normal
 	// mode; none while the transcript has the cursor.
@@ -423,6 +434,15 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	for l, k in c.links {
 		ref_links[k] = {l.start, l.end}
 	}
+	// The / matches (all of the transcript, found once per query) and, while it is
+	// typed, the labels on the matches shown.
+	hits := nav.chat_search_hits(c)
+	labels := nav.chat_search_labels(c)
+	label_at := make([]nav.Search_Label, len(labels), context.temp_allocator)
+	for l, k in labels {
+		label_at[k] = {nav.chat_search_label_at(c, l), l.ch}
+	}
+	hi := 0 // the first match that may be on the rows drawn
 	for i in c.scroll ..< min(c.scroll + g.body_rows, len(rows)) {
 		row := rows[i]
 		y := g.body_y + (i - c.scroll) * lh
@@ -435,8 +455,10 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 		if t, k, is_table := nav.chat_row_table(c, i); is_table {
 			// A pipe table's row, drawn as the table preview draws it.
 			m := Md_Marks {
-				cursor = c.tpos if i == trow else -1,
-				links  = ref_links,
+				cursor  = c.tpos if i == trow else -1,
+				links   = ref_links,
+				matches = hits,
+				labels  = label_at,
 			}
 			if has_sel {
 				m.sel = {sel_lo, sel_hi}
@@ -496,6 +518,12 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 					color = KIND_COLOR[.Function]
 				}
 			}
+			for hi < len(hits) && hits[hi][1] <= p {
+				hi += 1
+			}
+			if hi < len(hits) && p >= hits[hi][0] {
+				push_rect(r, x, y, cells * cw, lh, C_MATCH)
+			}
 			if has_sel && p >= sel_lo && p < sel_hi {
 				push_rect(r, x, y, cells * cw, lh, C_VISUAL)
 			}
@@ -510,7 +538,17 @@ build_chat_transcript :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 				color = KIND_COLOR[.Link]
 				push_rect(r, x, y + lh - max(1, lh / 14) - lh / 10, cells * cw, max(1, lh / 14), KIND_COLOR[.Link])
 			}
-			if ch != ' ' && ch != '\t' {
+			label: rune
+			for l in label_at {
+				if l.pos == p {
+					label = l.ch
+				}
+			}
+			if label != 0 {
+				// A / label: the letter that goes to this match.
+				push_rect(r, x, y, cw, lh, C_LABEL)
+				push_rune(r, label, x, y, C_BG)
+			} else if ch != ' ' && ch != '\t' {
 				push_rune(r, '?' if ch == utf8.RUNE_ERROR else ch, x, y, C_BG if is_cursor else color)
 			}
 			col += cells
@@ -1088,6 +1126,26 @@ chat_key_down :: proc(st: ^State, ev: ^NS.Event) {
 				if ch >= 32 && ch != 0x7f && !(ch >= 0xF700 && ch <= 0xF8FF) {
 					buf, n := utf8.encode_rune(ch)
 					nav.chat_pick_type(c, string(buf[:n]))
+				}
+			}
+		}
+		return
+	}
+	if nav.chat_search_typing(c) {
+		// The transcript's / input (navcore/chat_search.odin): it takes Esc, Enter,
+		// Backspace, and text; other keys do nothing while it is typed.
+		switch code {
+		case 53:
+			nav.chat_vim_key(app, nav.Key.Escape)
+		case 36, 76:
+			nav.chat_vim_key(app, nav.Key.Enter)
+		case 51:
+			nav.chat_vim_key(app, nav.Key.Backspace)
+		case 48, 123, 124, 125, 126, 116, 121:
+		case:
+			for ch in ev->characters()->odinString() {
+				if ch >= 32 && ch != 0x7f && !(ch >= 0xF700 && ch <= 0xF8FF) {
+					nav.chat_vim_key(app, ch)
 				}
 			}
 		}

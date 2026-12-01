@@ -22,6 +22,7 @@ Md_Marks :: struct {
 	sel:     [2]int, // empty: none
 	matches: [][2]int,
 	links:   [][2]int,
+	labels:  []nav.Search_Label, // / labels, each at the byte it is drawn on
 }
 
 // Draws row `row` of `t` with the table's left edge at x and the row's top at y.
@@ -69,7 +70,16 @@ draw_md_table_row :: proc(r: ^Renderer, t: ^nav.Md_Table, row, x, y: int, th: Md
 		if underline {
 			push_rect(r, gx, y + lh - max(1, lh / 14) - lh / 10, cw, max(1, lh / 14), color)
 		}
-		if g.ch != ' ' {
+		label: rune
+		for l in m.labels {
+			if g.pos >= 0 && l.pos == g.pos {
+				label = l.ch
+			}
+		}
+		if label != 0 {
+			push_rect(r, gx, y, cw, lh, C_LABEL)
+			push_rune(r, label, gx, y, C_BG)
+		} else if g.ch != ' ' {
 			push_rune(r, g.ch, gx, y, C_BG if is_cursor else color)
 		}
 	}

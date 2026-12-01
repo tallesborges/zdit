@@ -728,7 +728,14 @@ Chat:  Cmd-L shows the ZDX chat pane at the right edge and gives it the keyboard
        cursor and selections move over what is drawn and copy the Markdown source. On
        a link the status line shows its target; Enter or a click opens it: a project
        file in the code, an http or https address in the browser, nothing else.
-       The transcript has no / search yet.
+       / in the transcript finds literal, case-sensitive text in this thread's whole
+       transcript (rows off screen too, and a table link's hidden target), as / in the
+       code: every match is marked while it is typed, the view shows the next one
+       after the cursor, and the matches shown get a letter that goes there. Enter
+       goes to the next match, n/N go on (wrapping), Esc while typing puts the cursor
+       and the view back. A match in a link's target shows on its label with the target
+       in the status line; nothing opens. Esc then hides the marks, n/N show them again.
+       / does not search the message being typed or other threads.
        Shift-Tab (in Insert or Normal mode, on any line of the message) goes to the
        transcript at the place last read in this thread (the first time: the lowest
        row shown); Shift-Tab there goes back to the message, its cursor and mode as

@@ -45,6 +45,7 @@ import "core:unicode/utf8"
 //   za                                  show or hide the code of that chip
 //   yy                                  copy the cursor's line to the clipboard
 //   i a I A o O                         back to the message, in Insert mode
+//   / n N                               find text in the transcript (chat_search.odin)
 // Shift-Tab (chat_view_toggle) goes from the message, in either mode, to the transcript
 // at the place last read in the thread, and back to the message as it was.
 // Ctrl-D and Ctrl-U scroll the transcript half a page from the message too. Deleted and
@@ -870,11 +871,7 @@ chat_trows :: proc(c: ^Chat) -> [][2]int {
 // The transcript row its cursor is on (c.rows: the last wrap). The space where a row
 // wraps belongs to the row before it. In a table, the row that draws the cursor's byte.
 chat_trow :: proc(c: ^Chat) -> int {
-	row := chat_row_by_byte(c, c.tpos)
-	if t, k, ok := chat_row_table(c, row); ok {
-		return row - k + md_table_row_of(t, c.tpos)
-	}
-	return row
+	return chat_row_of(c, c.tpos)
 }
 
 // The cells from the start of row `row` to byte `pos` in it, as the pane draws them.
@@ -961,6 +958,7 @@ chat_trow_move :: proc(app: ^App, n: int) {
 // The keyboard back to the message; a selection in the transcript ends.
 @(private = "file")
 chat_tleave :: proc(c: ^Chat) {
+	chat_search_cancel(c)
 	c.focus = .Draft
 	c.tvis = .None
 	c.vim_find = 0
@@ -1066,6 +1064,10 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 	}
 	defer chat_tmark(c)
 	d := c.doc
+	if c.search.typing {
+		chat_search_key(app, ev) // the / input (chat_search.odin)
+		return
+	}
 	if c.vim_find != 0 {
 		// f, F, t, T: this key is the character (another key cancels).
 		kind := c.vim_find
@@ -1087,6 +1089,8 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 				chat_vim_reset(c)
 			case c.tvis != .None:
 				c.tvis = .None
+			case chat_search_hide(c):
+				chat_set_status(c, "", false) // the / marks hidden; n or N shows them again
 			case:
 				c.keys = false
 			}
@@ -1175,6 +1179,12 @@ chat_vim_transcript :: proc(app: ^App, ev: Event) {
 				c.tvis = kind
 			case:
 				c.tvis, c.tanchor = kind, c.tpos
+			}
+		case '/':
+			chat_search_start(c)
+		case 'n', 'N':
+			for _ in 0 ..< n {
+				chat_search_next(c, r == 'n')
 			}
 		case 'z':
 			c.vim_z = true
