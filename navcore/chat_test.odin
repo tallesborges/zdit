@@ -33,7 +33,11 @@ Fake :: struct {
 	ops:       [dynamic]string, // guarded by mutex: "submit THREAD", "model THREAD SPEC|null ROOT?"
 	lines:     [dynamic]string, // guarded by mutex: the submit request lines
 	override:  map[string]string, // guarded by mutex: each thread's stored model ("" none)
+	caps:      string, // set before the first status: the capabilities reported ("" the full list)
 }
+
+@(private = "file")
+FAKE_CAPS :: `"ordinary_submit","zdit_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread"`
 
 @(private = "file")
 OLD_ID :: "11111111-1111-4111-8111-111111111111"
@@ -155,7 +159,7 @@ fake_handle :: proc(conn: ^Fake_Conn) {
 	keep := false
 	switch op {
 	case "status":
-		fake_send(fd, `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread","generate","update_thread"],"settled":true,"threads":[]}}`)
+		fake_send(fd, fmt.tprintf(`{{"reply":"status","report":{{"protocol":2,"capabilities":[%s],"settled":true,"threads":[]}}}}`, f.caps if len(f.caps) > 0 else FAKE_CAPS))
 	case "catalog":
 		switch jstr(v, "kind") {
 		case "picker":
@@ -446,6 +450,38 @@ test_chat_no_engine :: proc(t: ^testing.T) {
 	testing.expect(t, app.chat.status_bad && len(app.chat.items) == 0)
 }
 
+// An engine without zdit's surface (built before zdit_submit): the pane names what is
+// missing, and a message is not sent as another surface's turn.
+@(test)
+test_chat_engine_without_zdit_submit :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, derr := os.make_directory_temp(tmp, "zc-*", context.allocator)
+	testing.expect_value(t, derr, nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	f := fake_start(t, dir)
+	defer fake_stop(f)
+	f.caps = `"ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread"`
+
+	app: App
+	app_init_viewer(&app, dir)
+	app.has_files = true
+	defer app_destroy(&app)
+	app.chat.socket = strings.clone(f.path)
+	chat_toggle(&app)
+	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return len(app.chat.caps_error) > 0}))
+	testing.expect(t, !app.chat.caps_ok)
+	testing.expect(t, strings.contains(app.chat.caps_error, "zdit_submit"), app.chat.caps_error)
+	chat_input_insert(&app.chat, "hi")
+	chat_send(&app)
+	testing.expect(t, app.chat.status_bad && len(app.chat.items) == 0)
+	sync.mutex_lock(&f.mutex)
+	testing.expect_value(t, len(f.lines), 0)
+	sync.mutex_unlock(&f.mutex)
+}
+
 @(test)
 test_parse_file_ref :: proc(t: ^testing.T) {
 	Case :: struct {
@@ -708,6 +744,8 @@ test_chat_selections :: proc(t: ^testing.T) {
 	sync.mutex_unlock(&f.mutex)
 	v, _ := json_line(submit, context.temp_allocator)
 	sent := jstr(v, "text")
+	// zdit's own surface on the engine, not an editor (ACP) turn.
+	testing.expect(t, jbool(v, "ordinary") && jbool(v, "zdit") && jget(v, "acp") == nil, submit)
 	testing.expect(t, !strings.contains(submit, `"selections"`), submit)
 	testing.expect(t, strings.has_prefix(sent, "Why does [src/main.odin:4-5](#zdit-sel-"), sent)
 	testing.expect(t, strings.contains(sent, ") differ from [src/main.odin:3](#zdit-sel-"), sent)

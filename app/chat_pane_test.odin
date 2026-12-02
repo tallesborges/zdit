@@ -44,7 +44,7 @@ Fake :: struct {
 fake_reply :: proc(op, kind, id: string) -> string {
 	switch op {
 	case "status":
-		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","acp_submit","subscribe_thread","thread_views","catalog","reopen_thread"],"settled":true,"threads":[]}}`
+		return `{"reply":"status","report":{"protocol":2,"capabilities":["ordinary_submit","zdit_submit","subscribe_thread","thread_views","catalog","reopen_thread"],"settled":true,"threads":[]}}`
 	case "update_thread":
 		return `{"reply":"thread_updated","model_label":"mode:fast → p:tiny"}`
 	case "catalog":
@@ -538,6 +538,7 @@ test_chat_chips_keyboard :: proc(t: ^testing.T) {
 	sync.mutex_unlock(&f.mutex)
 	v, _ := nav.json_line(sent, context.temp_allocator)
 	text := nav.jstr(v, "text")
+	testing.expect(t, nav.jbool(v, "ordinary") && nav.jbool(v, "zdit") && nav.jget(v, "acp") == nil, sent)
 	testing.expect(t, strings.has_prefix(text, "Why does [src/cart.py:3-5](#zdit-sel-"), text)
 	testing.expect(t, strings.contains(text, ") round but [src/refund.py:2](#zdit-sel-"), text)
 	testing.expect(t, strings.index(text, `path="src/cart.py"`) < strings.index(text, `path="src/refund.py"`), text)

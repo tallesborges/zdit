@@ -257,7 +257,7 @@ Chat :: struct {
 	sub_ready:  bool,
 }
 
-CHAT_REQUIRED :: [?]string{"ordinary_submit", "acp_submit", "subscribe_thread", "thread_views", "catalog", "reopen_thread"}
+CHAT_REQUIRED :: [?]string{"ordinary_submit", "zdit_submit", "subscribe_thread", "thread_views", "catalog", "reopen_thread"}
 CHAT_TIMEOUT :: 30 // seconds, as zdx's socket client
 CHAT_TITLE_TIMEOUT :: 120
 
@@ -445,7 +445,7 @@ chat_flush :: proc(app: ^App) {
 	}
 	// The attached code goes in the message's own text (selection_text.odin).
 	text := sel_text_compose(c.pending, c.pending_sels[:])
-	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"acp", "true"}, {"text", jq(text)}, {"images", "[]"}, {"follow", jq("none")}, {"delivery", jq("queue")})
+	line := engine_request("submit", {"thread_id", jq(c.thread_id)}, {"root", jq(c.root)}, {"ordinary", "true"}, {"zdit", "true"}, {"text", jq(text)}, {"images", "[]"}, {"follow", jq("none")}, {"delivery", jq("queue")})
 	pre := ""
 	if !c.saved && len(c.models.pending) > 0 {
 		// A model picked before the first message is stored with the thread's root, so
