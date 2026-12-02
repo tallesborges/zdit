@@ -135,10 +135,17 @@ nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
 			nl.roles[id] = .Reference_Member
 		}
 	}
-	nl.preds = make([][]Nav_Pred, ts_query_pattern_count(nl.query))
-	for pi in 0 ..< u32(len(nl.preds)) {
+	nl.preds = match_preds(nl.query)
+	return nl
+}
+
+// The #match? and #not-match? predicates of each pattern of `q` (others are ignored).
+@(private)
+match_preds :: proc(q: ^TS_Query) -> [][]Nav_Pred {
+	preds := make([][]Nav_Pred, ts_query_pattern_count(q))
+	for pi in 0 ..< u32(len(preds)) {
 		count: u32
-		steps := ts_query_predicates_for_pattern(nl.query, pi, &count)
+		steps := ts_query_predicates_for_pattern(q, pi, &count)
 		list: [dynamic]Nav_Pred
 		start := u32(0)
 		for k in 0 ..< count {
@@ -150,23 +157,39 @@ nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
 			if len(st) != 3 || st[0].type != .String || st[1].type != .Capture || st[2].type != .String {
 				continue
 			}
-			op := query_string(nl.query, st[0].value_id)
+			op := query_string(q, st[0].value_id)
 			if op != "match?" && op != "not-match?" {
 				continue
 			}
-			if re, err := regex.create(query_string(nl.query, st[2].value_id)); err == nil {
+			if re, err := regex.create(query_string(q, st[2].value_id)); err == nil {
 				append(&list, Nav_Pred{st[1].value_id, re, op == "not-match?"})
 			}
 		}
-		nl.preds[pi] = list[:]
+		preds[pi] = list[:]
 	}
-	return nl
+	return preds
+}
+
+@(private)
+match_preds_destroy :: proc(preds: [][]Nav_Pred) {
+	for ps in preds {
+		for p in ps {
+			regex.destroy(p.re)
+		}
+		delete(ps)
+	}
+	delete(preds)
 }
 
 @(private)
 nav_preds_pass :: proc(nl: ^Nav_Lang, m: ^TS_Query_Match, text: []u8) -> bool {
+	return match_preds_pass(nl.preds, m, text)
+}
+
+@(private)
+match_preds_pass :: proc(preds: [][]Nav_Pred, m: ^TS_Query_Match, text: []u8) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // regex.match allocates per call
-	for p in nl.preds[m.pattern_index] {
+	for p in preds[m.pattern_index] {
 		node, found := capture_node(m, p.capture)
 		if !found {
 			continue

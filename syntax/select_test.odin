@@ -108,7 +108,7 @@ test_function_range_edges :: proc(t: ^testing.T) {
 			append(&with, lang)
 		}
 	}
-	testing.expect_value(t, len(with), 13) // Odin Rust Go Bash Python JS TS TSX C++ ObjC Swift Kotlin Java
+	testing.expect_value(t, len(with), 14) // Odin Rust Go Bash Python JS TS TSX C++ ObjC Swift Kotlin Java Make
 	// A syntax error in another function does not hide this one.
 	expect_pick(t, "fn broken( {\n\nfn ok() {\n    1‸\n}\n", .Rust, false, "fn ok() {\n    1\n}")
 }

@@ -7,7 +7,6 @@ package syntax
 
 import "core:slice"
 import "core:strings"
-import "core:text/regex"
 import "core:time"
 
 Symbol_Kind :: enum u8 {
@@ -59,6 +58,7 @@ Symbol_Lang :: struct {
 	kinds:  []Symbol_Kind, // by capture id, for Definition captures
 	levels: []u8, // by capture id, for Markdown headings
 	setext: []bool, // by capture id: an underlined heading (no closing #s)
+	preds:  [][]Nav_Pred, // by pattern: #match? and #not-match? (navigation.odin)
 }
 
 // Parsers and compiled symbol queries. Not thread safe: use one per thread.
@@ -82,17 +82,12 @@ symbol_context_destroy :: proc(ctx: ^Symbol_Context) {
 		delete(sl.kinds)
 		delete(sl.levels)
 		delete(sl.setext)
+		match_preds_destroy(sl.preds)
 	}
 	for &nl in ctx.nav {
 		delete(nl.roles)
 		delete(nl.ns)
-		for ps in nl.preds {
-			for p in ps {
-				regex.destroy(p.re)
-			}
-			delete(ps)
-		}
-		delete(nl.preds)
+		match_preds_destroy(nl.preds)
 	}
 	if ctx.cursor != nil {
 		ts_query_cursor_delete(ctx.cursor)
@@ -141,6 +136,7 @@ symbol_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Symbol_Lang {
 	sl.kinds = make([]Symbol_Kind, n)
 	sl.levels = make([]u8, n)
 	sl.setext = make([]bool, n)
+	sl.preds = match_preds(query)
 	for id in 0 ..< n {
 		name := capture_name(query, id)
 		switch {
@@ -255,6 +251,9 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 	}
 	m: TS_Query_Match
 	for ts_query_cursor_next_match(ctx.cursor, &m) {
+		if len(sl.preds[m.pattern_index]) > 0 && !match_preds_pass(sl.preds, &m, text) {
+			continue
+		}
 		s := Symbol{parent = -1}
 		has_name, has_def, has_sig, setext := false, false, false, false
 		for i in 0 ..< int(m.capture_count) {

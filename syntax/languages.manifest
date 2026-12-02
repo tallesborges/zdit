@@ -11,7 +11,7 @@
 #   2. Point `highlights` at the repo's highlights.scm and set `precedence`: `first`
 #      when the query puts specific patterns before general ones (tree-sitter-highlight
 #      style), `last` when general patterns come first (Neovim style).
-#   3. Optional: `symbols` (a local query for Cmd-R, see syntax/queries/), `navigation`
+#   3. Optional: `symbols` (a local query for g s, see syntax/queries/), `navigation`
 #      (a local query for gd / gr; needs `symbols`, see syntax/navigation.odin),
 #      `textobjects` (a local query for vif / vaf and vic / vac: @function.outer,
 #      @function.inner, @class.outer, @class.inner, as nvim-treesitter-textobjects names
@@ -156,8 +156,8 @@ language go_mod
 # TOML, and the lock files that are TOML: Cargo.lock, uv.lock, poetry.lock. A .lock name
 # says nothing about the format, so only exact names are mapped, here and under JSON.
 # Not mapped (plain): yarn.lock (Yarn 1 has its own format, Yarn 2+ writes YAML under
-# the same name), pnpm-lock.yaml and Podfile.lock (YAML: no grammar here), Gemfile.lock
-# (its own format), mix.lock (Elixir terms). The extra patterns tell table headers (types) from keys (properties).
+# the same name), Gemfile.lock (its own format), mix.lock (Elixir terms). pnpm-lock.yaml
+# and Podfile.lock are YAML (below). The extra patterns tell table headers (types) from keys (properties).
 language toml
 	repo        https://github.com/tree-sitter-grammars/tree-sitter-toml.git 64b56832c2cffe41758f28e05c756a3a98d16f41 v0.7.0
 	highlights  queries/highlights.scm
@@ -166,6 +166,36 @@ language toml
 	extensions  toml
 	files       cargo.lock uv.lock poetry.lock
 	fences      toml
+
+# YAML (.yaml, .yml; and Podfile.lock, which is YAML under a .lock name), with the core
+# schema (true, null, and numbers as YAML 1.2 reads them). Symbols: the keys of block
+# mappings, nested ones under their parents; a key whose value is a block mapping or
+# list is a section (it folds). vic / vac: the value of the key around the cursor, or
+# the whole key and value.
+language yaml
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-yaml.git 7708026449bed86239b1cd5bce6e3c34dbca6415 v0.7.2
+	highlights  queries/highlights.scm
+	precedence  last
+	extensions  yaml yml
+	files       podfile.lock
+	fences      yaml yml
+	symbols     syntax/queries/yaml-symbols.scm
+	textobjects syntax/queries/yaml-textobjects.scm
+
+# Make (Makefile, makefile, GNUmakefile, .mk). Recipe lines are shell; zdit colors only
+# their $(...) references. The extra patterns color rule targets as functions (not the
+# special .PHONY-style ones). Symbols: rule targets, variables, and define blocks; a
+# rule folds with its recipe. vif / vaf: a rule's recipe, or the whole rule.
+language make
+	repo        https://github.com/tree-sitter-grammars/tree-sitter-make.git 5e9e8f8ff3387b0edcaa90f46ddf3629f4cfeb1d v1.1.1
+	highlights  queries/highlights.scm
+	extra_highlights syntax/queries/make-highlights.scm
+	precedence  last
+	extensions  mk
+	files       makefile gnumakefile
+	fences      make makefile mk
+	symbols     syntax/queries/make-symbols.scm
+	textobjects syntax/queries/make-textobjects.scm
 
 # Just (justfile). Recipe bodies are shell (or another language set by `set shell` or a
 # #! line); zdit does not highlight them as such: only {{ }} interpolations inside are

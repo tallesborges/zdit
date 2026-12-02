@@ -223,3 +223,129 @@ test_just_symbols :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(names[:], " ", context.temp_allocator), "build check test")
 	testing.expect(t, !symbols_supported(.Json) && !symbols_supported(.Toml) && !symbols_supported(.Go_Mod))
 }
+
+// YAML: keys, strings, numbers, booleans, null, comments, anchors, tags; .yaml, .yml,
+// Podfile.lock, and the fences.
+@(test)
+test_yaml :: proc(t: ^testing.T) {
+	src := `# deploy settings
+name: "web app"
+replicas: 3
+ratio: 0.5
+enabled: true
+backup: null
+defaults: &base
+  region: eu-west
+service:
+  <<: *base
+  tags: [api, 'v2']
+  script: |
+    make test
+when: !!str 2024
+`
+	check_text(t, src, .Yaml, {
+		{"# deploy settings", 0, .Comment},
+		{"name", 0, .Property},
+		{`"web app"`, 0, .String},
+		{"3", 0, .Number},
+		{"0.5", 0, .Number},
+		{"true", 0, .Constant},
+		{"null", 0, .Constant},
+		{"base", 0, .Attribute}, // the anchor
+		{"region", 0, .Property},
+		{"eu-west", 0, .String},
+		{"base", 1, .Attribute}, // the alias
+		{"api", 0, .String},
+		{"'v2'", 0, .String},
+		{"make test", 0, .String},
+		{"!!str", 0, .Type},
+	})
+	for name in ([]string{"a.yaml", "b.yml", "ci/Deploy.YML", "Podfile.lock", "ios/Podfile.lock", "pnpm-lock.yaml"}) {
+		testing.expectf(t, language_for_path(name) == .Yaml, "%s", name)
+	}
+	testing.expect(t, language_for_fence("yaml") == .Yaml && language_for_fence("yml") == .Yaml)
+	testing.expect(t, language_for_path("yarn.lock") == .None)
+}
+
+// Make: targets as functions (not .PHONY), variables, functions and conditionals,
+// comments; Makefile, makefile, GNUmakefile, .mk, and the fences.
+@(test)
+test_make :: proc(t: ^testing.T) {
+	src := "# build the app\nCC ?= cc\nSRCS := $(wildcard src/*.c)\n.PHONY: all clean\n\nall: app\n\napp: $(SRCS)\n\t$(CC) -o $@ $^\n\nifeq ($(DEBUG),1)\nCFLAGS += -g\nendif\n\nclean:\n\trm -f app\n"
+	check_text(t, src, .Make, {
+		{"# build the app", 0, .Comment},
+		{"CC", 0, .Constant},
+		{"?=", 0, .Operator},
+		{"wildcard", 0, .Keyword},
+		{".PHONY", 0, .Constant}, // a special target keeps the upstream color
+		{"all", 1, .Function}, // the rule `all:` (the first `all` is a .PHONY prerequisite)
+		{"app", 2, .Function}, // #0 is in the comment, #1 a prerequisite
+		{"ifeq", 0, .Keyword},
+		{"endif", 0, .Keyword},
+		{"clean", 1, .Function},
+	})
+	for name in ([]string{"Makefile", "makefile", "GNUmakefile", "sub/Makefile", "rules.mk", "x/defs.MK"}) {
+		testing.expectf(t, language_for_path(name) == .Make, "%s", name)
+	}
+	testing.expect(t, language_for_fence("make") == .Make && language_for_fence("makefile") == .Make && language_for_fence("mk") == .Make)
+	testing.expect(t, language_for_path("Makefile.am") == .None && language_for_path("CMakeLists.txt") == .None)
+}
+
+// g s and folds: YAML keys (sections and values, nested under their parents) and Make
+// targets, variables, and define blocks, without the special targets.
+@(test)
+test_yaml_make_symbols :: proc(t: ^testing.T) {
+	ctx: Symbol_Context
+	defer symbol_context_destroy(&ctx)
+	list :: proc(ctx: ^Symbol_Context, src: string, lang: Language) -> string {
+		syms, ok := symbols(ctx, transmute([]u8)src, lang, context.temp_allocator)
+		if !ok {
+			return "failed"
+		}
+		b := strings.builder_make(context.temp_allocator)
+		for s, i in syms {
+			if i > 0 {
+				strings.write_string(&b, " ")
+			}
+			parent := "-" if s.parent < 0 else src[syms[s.parent].name_start:syms[s.parent].name_end]
+			fmt.sbprintf(&b, "%s:%v<%s", src[s.name_start:s.name_end], s.kind, parent)
+		}
+		return strings.to_string(b)
+	}
+	yaml := "name: CI\non:\n  push:\n    branches: [main]\njobs:\n  build:\n    steps:\n      - run: make\n\"quoted\": 1\nempty:\n"
+	testing.expect_value(t, list(&ctx, yaml, .Yaml), "name:Variable<- on:Module<- push:Module<on branches:Variable<push jobs:Module<- build:Module<jobs steps:Module<build run:Variable<steps \"quoted\":Variable<- empty:Variable<-")
+	make := "CC ?= cc\n.PHONY: all\nall build: app\n\t$(CC) main.c\n\ndefine greet\n\techo hi\nendef\n%.o: %.c\n\tcc -c $<\n"
+	testing.expect_value(t, list(&ctx, make, .Make), "CC:Variable<- all:Function<- build:Function<- greet:Macro<- %.o:Function<-")
+}
+
+// Selection: vif / vaf on a Make rule (its recipe), vic / vac on a YAML key with a block
+// value (its value), the S picker's nodes, and via / vaa on a YAML flow list item.
+@(test)
+test_yaml_make_select :: proc(t: ^testing.T) {
+	pick :: proc(src: string, lang: Language, obj: Text_Object, inner: bool) -> string {
+		at := strings.index(src, "‸")
+		s, _ := strings.replace(src, "‸", "", 1, context.temp_allocator)
+		text := transmute([]u8)s
+		tree := select_parse(text, lang)
+		defer ts_tree_delete(tree)
+		r, res := object_range(tree, lang, text, at, at + 1, obj, inner)
+		return strings.clone(s[r.start:r.end], context.temp_allocator) if res == .Found else fmt.tprintf("<%v>", res)
+	}
+	mk := "all: app\n\napp: main.c\n\tcc -o ap‸p main.c\n\tstrip app\n\nclean:\n\trm -f app\n"
+	testing.expect_value(t, pick(mk, .Make, .Function, true), "cc -o app main.c\n\tstrip app")
+	testing.expect_value(t, pick(mk, .Make, .Function, false), "app: main.c\n\tcc -o app main.c\n\tstrip app")
+	testing.expect_value(t, pick("all: ap‸p\n", .Make, .Function, false), "all: app")
+	yml := "jobs:\n  build:\n    runs-on: ubu‸ntu\n    tags: [a, b]\n"
+	testing.expect_value(t, pick(yml, .Yaml, .Class, true), "runs-on: ubuntu\n    tags: [a, b]")
+	testing.expect_value(t, pick(yml, .Yaml, .Class, false), "build:\n    runs-on: ubuntu\n    tags: [a, b]")
+	testing.expect_value(t, pick("tags: [a, b‸b, c]\n", .Yaml, .Argument, false), "bb, ")
+	testing.expect(t, object_supported(.Yaml, .Class) && !object_supported(.Yaml, .Function))
+	testing.expect(t, object_supported(.Make, .Function) && !object_supported(.Make, .Class))
+	text := transmute([]u8)string("x:\n  y: [1, 2]\n")
+	tree := select_parse(text, .Yaml)
+	defer ts_tree_delete(tree)
+	nodes := make([dynamic]Syntax_Range, context.temp_allocator)
+	at := strings.index(string(text), "1")
+	enclosing_ranges(tree, text, at, at + 1, &nodes)
+	testing.expect(t, len(nodes) >= 3 && string(text[nodes[0].start:nodes[0].end]) == "1")
+}

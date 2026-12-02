@@ -262,9 +262,10 @@ and files without an extension that start with #! bash or sh), Python (.py .pyi,
 #! python or python3), JSON, TOML, go.mod, Just, JavaScript (.js .mjs .cjs .jsx),
 TypeScript (.ts .mts .cts .tsx), HTML (with <script> and <style>), CSS, Swift,
 Objective-C (.m, and .h files with @interface, @protocol, @implementation, @class, or
-@import), C++ (.cpp .cc .cxx .hpp .hh .hxx), Kotlin (.kt .kts), and Java, and lock
-files whose format is known by name (Cargo.lock, uv.lock, poetry.lock, bun.lock,
-composer.lock, ...); other files (C, other .h files, .mm) are plain.
+@import), C++ (.cpp .cc .cxx .hpp .hh .hxx), Kotlin (.kt .kts), Java, YAML (.yaml
+.yml), and Make (Makefile, makefile, GNUmakefile, .mk), and lock files whose format is
+known by name (Cargo.lock, uv.lock, poetry.lock, bun.lock, composer.lock, Podfile.lock,
+...); other files (C, other .h files, .mm) are plain.
 The languages and file names are listed in syntax/languages.manifest.
 A file shows as plain text first and gets its colors when the background parse ends.
 Files that change on disk (an editor or agent writes, renames over, deletes, or adds
@@ -353,8 +354,9 @@ Code:  hjkl, w/b/e, gg/G, 0/$, / search, n/N, Ctrl-D/Ctrl-U, PageUp/PageDown.
        V when the code fills its lines, else characters as v, and leave the selection
        as it was when there is nothing to select. From Tree-sitter parses: if and af
        know Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C,
-       Swift, Kotlin, and Java; ic and ac the same without Bash, with Markdown; ia, aa,
-       and S work in every highlighted language.
+       Swift, Kotlin, Java, and Make (a rule; inside: its recipe); ic and ac the same
+       without Bash and Make, with Markdown sections and YAML keys (inside: the key's
+       value); ia, aa, and S work in every highlighted language.
        iw and aw select the word (aw: with the blanks after it, else before it); i" a"
        i' a' (and i, a with a backtick) the string at the cursor, else the next one on
        its line (a: with the quotes and the blanks after it); i( a( i[ a[ i{ a{ the innermost pair around the

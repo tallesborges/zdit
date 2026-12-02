@@ -192,3 +192,44 @@ test_folds :: proc(t: ^testing.T) {
 	fold_keys(t, &app, "zM")
 	testing.expect_value(t, fold_summary(app.doc), `["1-5", "4-5", "7-8"]`)
 }
+
+// zM in a Makefile and a YAML file: a rule folds with its recipe, a YAML section with
+// its nested keys; one-line rules and keys do not fold.
+@(test)
+test_fold_make_yaml :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	dir, err := os.make_directory_temp(tmp, "zdit-fold-my-*", context.allocator)
+	testing.expect(t, err == nil)
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/Makefile", dir), "all: app\n\napp: main.c\n\tcc -o app main.c\n\tstrip app\n\nclean:\n\trm -f app\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/ci.yml", dir), "name: CI\njobs:\n  build:\n    runs-on: ubuntu\n    steps:\n      - run: make\nenv: prod\n")
+	app: App
+	app_init_viewer(&app, dir)
+	defer app_destroy(&app)
+	set_viewport(&app, 20, 80, 10)
+	shown :: proc(app: ^App) -> string {
+		d := app.doc
+		b := strings.builder_make(context.temp_allocator)
+		for line := 0; line < line_count(d); line += 1 {
+			if _, last, hidden := fold_hidden_at(d, line); hidden {
+				line = last
+				continue
+			}
+			fmt.sbprintf(&b, "%s|", string(d.text[line_start(d, line):line_end(d, line)]))
+		}
+		return strings.to_string(b)
+	}
+	testing.expect(t, open_path(&app, "Makefile"))
+	app.mode = .Normal
+	fold_keys(t, &app, "zM")
+	testing.expect_value(t, shown(&app), "all: app||app: main.c||clean:|")
+	testing.expect(t, open_path(&app, "ci.yml"))
+	app.mode = .Normal
+	fold_keys(t, &app, "zM")
+	testing.expect_value(t, shown(&app), "name: CI|jobs:|env: prod|")
+	fold_keys(t, &app, "jzo")
+	testing.expect_value(t, shown(&app), "name: CI|jobs:|  build:|env: prod|")
+}

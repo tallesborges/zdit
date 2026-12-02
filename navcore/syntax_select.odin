@@ -143,9 +143,9 @@ select_unavailable :: proc(d: ^Document, kind: Select_Kind) -> string {
 	case !syntax.select_supported(lang):
 		return "no syntax for this file type"
 	case !kind.pick && !kind.grow && kind.obj == .Function && !syntax.object_supported(lang, .Function):
-		return "no functions known for this file type (Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, and Java have them)"
+		return "no functions known for this file type (Odin, Rust, Go, Bash, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, Java, and Make have them)"
 	case !kind.pick && !kind.grow && kind.obj == .Class && !syntax.object_supported(lang, .Class):
-		return "no classes known for this file type (Odin, Rust, Go, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, Java, and Markdown sections have them)"
+		return "no classes known for this file type (Odin, Rust, Go, Python, JavaScript, TypeScript, C++, Objective-C, Swift, Kotlin, Java, Markdown sections, and YAML keys have them)"
 	case len(d.text) > syntax.MAX_BYTES:
 		return "file too large"
 	}

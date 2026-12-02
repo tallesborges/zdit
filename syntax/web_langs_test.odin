@@ -231,9 +231,9 @@ test_lockfiles :: proc(t: ^testing.T) {
 		{"bun.lock", .Json}, // JSONC
 		{"bun.lockb", .None}, // binary
 		{"yarn.lock", .None},
-		{"pnpm-lock.yaml", .None},
+		{"pnpm-lock.yaml", .Yaml},
 		{"Gemfile.lock", .None},
-		{"Podfile.lock", .None},
+		{"Podfile.lock", .Yaml},
 		{"mix.lock", .None},
 		{"other.lock", .None},
 		{"x.jsonc", .Json},

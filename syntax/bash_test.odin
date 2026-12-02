@@ -110,7 +110,7 @@ test_language_detection :: proc(t: ^testing.T) {
 	testing.expect_value(t, sh("tool", "echo no shebang\n"), Language.None)
 	testing.expect_value(t, sh("tool", ""), Language.None)
 	testing.expect_value(t, sh("notes.txt", "#!/bin/bash\n"), Language.None) // has an extension
-	testing.expect_value(t, sh("Makefile", "all:\n"), Language.None)
+	testing.expect_value(t, sh("Makefile", "all:\n"), Language.Make) // by name, not by a #! line
 
 	// Markdown fences.
 	testing.expect_value(t, language_for_fence("bash"), Language.Bash)
