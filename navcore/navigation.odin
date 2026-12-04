@@ -84,7 +84,7 @@ nav_unavailable :: proc(d: ^Document) -> string {
 	case d.binary:
 		return "binary file"
 	case !syntax.navigation_supported(syntax.language_for_file(d.path, d.text)):
-		return "no names for this file type (Rust, Go, Odin, Bash, Swift, and Kotlin have them)"
+		return "no names for this file type (Rust, Go, Odin, Bash, Swift, Kotlin, and TypeScript have them)"
 	case len(d.text) > syntax.MAX_BYTES:
 		return "file too large"
 	}
@@ -291,7 +291,13 @@ nav_run :: proc(app: ^App, kind: Nav_Kind) {
 			set_message(app, "gd: no declaration of %s in this file", name)
 		}
 	case .Project_Uses:
-		if idx.names[i].decl == .Local || syntax.nav_visible_local(idx, r.text, i) >= 0 {
+		local := i if idx.names[i].decl == .Local else syntax.nav_visible_local(idx, r.text, i)
+		if local >= 0 && idx.names[local].field {
+			// A TypeScript parameter property: other files use it as a field (p.r).
+			puses_start(app, name, r.lang, idx.names[i].ns, true)
+			return
+		}
+		if local >= 0 {
 			set_message(app, "gR: %s is local here, so no other file uses it (gr lists its uses)", name)
 			return
 		}

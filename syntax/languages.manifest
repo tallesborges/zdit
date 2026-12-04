@@ -226,7 +226,9 @@ language javascript
 # TypeScript parts, so the JavaScript queries are joined after them, as upstream
 # tree-sitter.json does. For TSX the JSX query goes last (upstream puts it before the
 # JavaScript query): with `last`, JavaScript's general patterns would otherwise turn
-# JSX tags and attributes back into plain identifiers and properties.
+# JSX tags and attributes back into plain identifiers and properties. Both share the
+# symbols and navigation queries (the node names they use are the same), and gR
+# searches .ts and .tsx files together.
 language typescript
 	repo        https://github.com/tree-sitter/tree-sitter-typescript.git f975a621f4e7f532fe322e13c4f79495e0a7b2e7 v0.23.2
 	grammar     typescript
@@ -234,6 +236,8 @@ language typescript
 	precedence  last
 	extensions  ts mts cts
 	fences      typescript ts mts cts
+	symbols     syntax/queries/typescript-symbols.scm
+	navigation  syntax/queries/typescript-navigation.scm
 	textobjects syntax/queries/typescript-textobjects.scm
 
 language tsx
@@ -243,6 +247,8 @@ language tsx
 	precedence  last
 	extensions  tsx
 	fences      tsx
+	symbols     syntax/queries/typescript-symbols.scm
+	navigation  syntax/queries/typescript-navigation.scm
 	textobjects syntax/queries/typescript-textobjects.scm
 
 # HTML. The text of <script> and <style> elements is highlighted as JavaScript and CSS

@@ -300,10 +300,15 @@ collect_symbols :: proc(ctx: ^Symbol_Context, sl: ^Symbol_Lang, tree: ^TS_Tree, 
 		}
 		return a.name_start < b.name_start
 	})
-	// The same declaration and name from two patterns: keep the first.
+	// The same declaration and name from two patterns: keep the first, but a variable
+	// that is also a function (TypeScript `const f = () => ...`) is a function: match
+	// order across patterns of different shapes is not pattern order.
 	n := 0
 	for s, i in list {
 		if i > 0 && s.start == list[n - 1].start && s.end == list[n - 1].end && s.name_start == list[n - 1].name_start {
+			if list[n - 1].kind == .Variable && s.kind == .Function {
+				list[n - 1] = s
+			}
 			continue
 		}
 		list[n] = s

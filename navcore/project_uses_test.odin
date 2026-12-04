@@ -407,3 +407,63 @@ member android/Ext.kt:2: fun show(p: Point) = p.label + p.describe()
 `)
 	handle_event(app, Key.Escape)
 }
+
+// gR for TypeScript searches .ts and .tsx files together, not .js files. A named import
+// is a use, also where gR starts, and so is the source name of a renamed one; a parameter of the same name shadows the function. A
+// constructor parameter property is a local that other files use as a field.
+@(test)
+test_project_uses_typescript :: proc(t: ^testing.T) {
+	e: Env
+	setup(t, &e, {
+		"web/point.ts", "export interface Point {\n  label: string;\n}\nexport function area(p: Point): number {\n  return p.label.length;\n}\nexport class Box {\n  constructor(private side: number) { console.log(side); }\n}\n",
+		"web/view.tsx", "import { area, type Point } from \"./point\";\nexport const View = ({ p }: { p: Point }) => <b>{area(p)} {p.label}</b>;\nfunction other(area: number, b: { side: number }) { return area + b.side; }\n",
+		"web/legacy.js", "area(1);\n",
+		"web/alias.ts", "import { area as calc } from \"./point\";\ncalc(1);\n",
+		"web/globals.ts", "export {};\ndeclare global {\n  interface Entity {}\n}\n",
+		"web/use.ts", "let e: Entity;\n",
+	})
+	defer teardown(&e)
+	app := &e.app
+
+	testing.expect(t, open_path(app, "web/point.ts"))
+	app.mode = .Normal
+	view_rows := `use web/alias.ts:1: import { area as calc } from "./point";
+use web/view.tsx:1: import { area, type Point } from "./point";
+use web/view.tsx:2: export const View = ({ p }: { p: Point }) => <b>{area(p)} {p.label}</b>;
+`
+	testing.expect(t, g_R(&e, "area(p: Point)"))
+	testing.expect_value(t, rows(app), view_rows)
+	handle_event(app, Key.Escape)
+	testing.expect(t, g_R(&e, "label: string"))
+	testing.expect_value(t, rows(app), `member web/point.ts:5: return p.label.length;
+member web/view.tsx:2: export const View = ({ p }: { p: Point }) => <b>{area(p)} {p.label}</b>;
+`)
+	handle_event(app, Key.Escape)
+	testing.expect(t, g_R(&e, "side: number)"))
+	testing.expect_value(t, rows(app), "member web/view.tsx:3: function other(area: number, b: { side: number }) { return area + b.side; }\n")
+	handle_event(app, Key.Escape)
+
+	testing.expect(t, open_path(app, "web/view.tsx"))
+	app.mode = .Normal
+	testing.expect(t, g_R(&e, "area, type"))
+	// The open file's rows come first.
+	testing.expect_value(t, rows(app), `use web/view.tsx:1: import { area, type Point } from "./point";
+use web/view.tsx:2: export const View = ({ p }: { p: Point }) => <b>{area(p)} {p.label}</b>;
+use web/alias.ts:1: import { area as calc } from "./point";
+`)
+	handle_event(app, Key.Escape)
+
+	// A `declare global` interface is file-level, so gR searches for it.
+	testing.expect(t, open_path(app, "web/globals.ts"))
+	app.mode = .Normal
+	testing.expect(t, g_R(&e, "Entity"))
+	testing.expect_value(t, rows(app), "use web/use.ts:1: let e: Entity;\n")
+	handle_event(app, Key.Escape)
+
+	// From the source name of a renamed import: the same rows.
+	testing.expect(t, open_path(app, "web/alias.ts"))
+	app.mode = .Normal
+	testing.expect(t, g_R(&e, "area as"))
+	testing.expect_value(t, rows(app), view_rows)
+	handle_event(app, Key.Escape)
+}

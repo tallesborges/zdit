@@ -346,3 +346,53 @@ test_web_detection :: proc(t: ^testing.T) {
 		{"color", 0, .Property},
 	})
 }
+
+// TypeScript and TSX symbols: one query for both grammars. Interface and abstract
+// methods are methods; a file-level variable holding a function is a function; locals
+// and fields are not listed.
+@(test)
+test_typescript_symbols :: proc(t: ^testing.T) {
+	testing.expect(t, symbols_supported(.Typescript) && symbols_supported(.Tsx) && !symbols_supported(.Javascript))
+	testing.expect_value(t, sym_file("sample.ts", .Typescript), `Interface Point<- 
+Type Id<- 
+Enum Mode<- 
+Function area<- <T extends Point>(p: T, scale: number = 2): number
+Class Shape<- 
+`)
+	testing.expect_value(t, sym_file("sample.tsx", .Tsx), `Type Props<- 
+Function Panel<- ({title}: Props)
+`)
+	src := `export const LIMIT = 3, other = 4;
+let [a, b] = pair();
+export const scale = (n: number): number => n * LIMIT;
+const twice = x => x * 2;
+declare const env: string;
+export declare const VERSION: string;
+interface Store { get(key: string): number; size: number }
+abstract class Base<T> {
+  abstract load(): T;
+  constructor(private readonly r: number) {}
+  get radius() { return this.r; }
+}
+namespace Geo { export function dist() {} }
+function over(a: string): void;
+function over(a: any) { const inner = () => 1; }
+`
+	testing.expect_value(t, sym_dump(src, .Typescript), `Variable LIMIT<- 
+Variable other<- 
+Function scale<- (n: number): number
+Function twice<- x
+Variable env<- 
+Variable VERSION<- 
+Interface Store<- 
+Method get<Store (key: string): number
+Class Base<- 
+Method load<Base (): T
+Method constructor<Base (private readonly r: number)
+Method radius<Base ()
+Module Geo<- 
+Function dist<Geo ()
+Function over<- (a: string): void
+Function over<- (a: any)
+`)
+}

@@ -405,7 +405,7 @@ test_markdown_native_fences :: proc(t: ^testing.T) {
 }
 
 // "Kind name<parent signature" per symbol.
-@(private = "file")
+@(private)
 sym_dump :: proc(text: string, lang: Language) -> string {
 	ctx: Symbol_Context
 	defer symbol_context_destroy(&ctx)
@@ -425,7 +425,7 @@ sym_dump :: proc(text: string, lang: Language) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private)
 sym_file :: proc(name: string, lang: Language) -> string {
 	text, err := os.read_entire_file(fmt.tprintf("%s/testdata/%s", #directory, name), context.temp_allocator)
 	if err != nil {

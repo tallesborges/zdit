@@ -414,7 +414,7 @@ Folds: za opens or closes the fold at the cursor, zo opens it, zc closes it (on 
        all. Folds are the file's declarations that span lines (functions, methods,
        types, impls, classes, modules; Markdown sections to the next heading of their
        level), from the same Tree-sitter query as gs, so only the languages gs lists
-       have them (Rust, Go, Odin, Python, Bash, Just, Swift, Kotlin, Java,
+       have them (Rust, Go, Odin, Python, Bash, Just, Swift, Kotlin, Java, TypeScript,
        Objective-C, Markdown). A closed fold shows its first line with how many lines
        it hides. j/k, counts, and the scroll keys step over it; a search, a jump, a line
        number, or anything else that lands in it opens the folds around that place.
@@ -483,8 +483,10 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        typing works as in the tree (Space is a letter, Down/Up move, Enter ends it).
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
-       Markdown headings; Bash functions; Just recipes). Rust, Go, and Odin functions
-       and methods show their parameters and result as the source declares them. Type
+       Markdown headings; Bash functions; Just recipes; TypeScript and TSX classes,
+       interfaces, enums, types, namespaces, functions, methods, and file-level
+       variables). Rust, Go, Odin, and TypeScript functions and methods show their
+       parameters and result as the source declares them. Type
        to filter by name, Up/Down choose, Enter jumps to the name, Esc closes without
        moving, Ctrl-O goes back. Only the open file is read.
        gS finds a declaration in all listed files the same way (by name, with
@@ -500,15 +502,20 @@ Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, O
        From either list the palette's other command switches the filter and keeps the
        query. Enter, Esc, Ctrl-O, and the Preview switch work the same in both.
 Names: gd goes to the declaration of the name under the cursor, gr lists its uses (Rust,
-       Go, Odin, Bash, Swift, Kotlin; current file only). Names match by text, with
-       scopes from the syntax tree: a local wins over a file-level name, p.x looks for
-       fields and methods. Several matches open a list (Up/Down, Enter jumps, Esc
-       closes); Ctrl-O goes back. Not a language server: no types, imports, or other
-       files. Bash: functions and the commands that call them, and $variables (every
-       assignment counts as a declaration). Swift and Kotlin: a plain x in a type's
-       methods finds its property x (self.x), as in an extension when nothing else
-       of that name is declared; p.m() offers every method m of the file.
-       gR lists candidate uses of the name in all listed files of the same language:
+       Go, Odin, Bash, Swift, Kotlin, TypeScript and TSX; current file only). Names
+       match by text, with scopes from the syntax tree: a local wins over a file-level
+       name, p.x looks for fields and methods. Several matches open a list (Up/Down,
+       Enter jumps, Esc closes); Ctrl-O goes back. Not a language server: no types,
+       imports, or other files. Bash: functions and the commands that call them, and
+       $variables (every assignment counts as a declaration). Swift and Kotlin: a plain
+       x in a type's methods finds its property x (self.x), as in an extension when
+       nothing else of that name is declared; p.m() offers every method m of the file.
+       TypeScript: a default, namespace, or renamed import declares its name; a plain
+       named import (import { x }) is a use of x, so gd on x finds nothing in the file
+       and gr lists the import with the calls. A constructor parameter property
+       (private r) is a parameter in the constructor and a field for this.r.
+       gR lists candidate uses of the name in all listed files of the same language
+       (TypeScript and TSX count as one):
        the same name in code (not comments or strings), outside declarations, and not
        shadowed by a local. They are not resolved: another declaration of the same
        name matches too. The search runs in the background, shows rows as it goes,

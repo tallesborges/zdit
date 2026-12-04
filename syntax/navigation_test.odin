@@ -600,3 +600,220 @@ fun total(s: Square) = s.‹area›()
 		}
 	}
 }
+
+@(private = "file")
+TS_NAV_SRC :: `import { readFile } from "fs";
+import * as path from "path";
+import Default, { join as joinPath } from "./util";
+
+export const LIMIT = 3;
+
+interface Point {
+  label: string;
+  area(): number;
+}
+
+enum Mode { On, Off = 2 }
+
+export class Shape implements ‹Point› {
+  label = "x";
+  #cache = 0;
+  constructor(private readonly r: number, public name?: string) {
+    console.log(‹r›, ‹name›);
+  }
+  area(): number {
+    const r = this.‹r› * ‹LIMIT›;
+    return r * this.#‹cache› + ‹r›;
+  }
+}
+
+function describe<T extends Point>(p: T, ...rest: number[]): string {
+  const { label, area: size } = p;
+  for (const n of ‹rest›) { console.log(‹n›); }
+  try { ‹readFile›("x"); } catch (err) { console.log(‹err›); }
+  // label in a comment, "label" in a string
+  const show = (x: number) => ` + "`${‹label›}: ${‹x›}`" + `;
+  const o = { label: ‹size›, mode: Mode.‹Off› };
+  return show(p.‹label›.length) + ‹joinPath›(‹Default›, ‹path›.sep) + o.label;
+}
+
+const shape = new ‹Shape›(1, "a");
+shape.‹area›();
+let t: ‹T›;
+`
+
+// TypeScript: imports (a renamed, default, or namespace import declares a name; a plain
+// named import does not), parameter properties (this.r and plain r in the
+// constructor), shadowing, destructuring, rest, for-of and catch bindings, template
+// substitutions, enum members, and #private fields.
+@(test)
+test_nav_typescript :: proc(t: ^testing.T) {
+	testing.expect(t, navigation_supported(.Typescript) && navigation_supported(.Tsx))
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f, TS_NAV_SRC, .Typescript) {
+		return
+	}
+	expect_gd(t, &f, 0, .Found, "7:11 Point")
+	expect_gd(t, &f, 1, .Found, "17:32 r") // the parameter property, in the constructor
+	expect_gd(t, &f, 2, .Found, "17:50 name")
+	expect_gd(t, &f, 3, .Found, "17:32 r") // this.r: the field
+	expect_gd(t, &f, 4, .Found, "5:14 LIMIT")
+	expect_gd(t, &f, 5, .Found, "16:3 #cache")
+	expect_gd(t, &f, 6, .Found, "21:11 r") // the local shadows the field
+	expect_gd(t, &f, 7, .Found, "26:45 rest")
+	expect_gd(t, &f, 8, .Found, "28:14 n")
+	expect_gd(t, &f, 9, .Not_Found, "") // a named import: declared in another file
+	expect_gd(t, &f, 10, .Found, "29:33 err")
+	expect_gd(t, &f, 11, .Found, "27:11 label") // ${label}: the destructured local
+	expect_gd(t, &f, 12, .Found, "31:17 x")
+	expect_gd(t, &f, 13, .Found, "27:24 size")
+	expect_gd(t, &f, 14, .Found, "12:17 Off")
+	expect_gd(t, &f, 15, .Choices, "8:3 label, 15:3 label") // p.label: no types, every member
+	expect_gd(t, &f, 16, .Found, "3:27 joinPath")
+	expect_gd(t, &f, 17, .Found, "3:8 Default")
+	expect_gd(t, &f, 18, .Found, "2:13 path")
+	expect_gd(t, &f, 19, .Found, "14:14 Shape")
+	expect_gd(t, &f, 20, .Choices, "9:3 area, 20:3 area") // no types: both methods
+	expect_gd(t, &f, 21, .Out_Of_Scope, "26:19 T") // T is local to describe
+
+	testing.expect_value(t, gr(&f, 1), "18:17 r, 21:20 r") // the parameter property
+	testing.expect_value(t, gr(&f, 6), "22:12 r, 22:30 r") // the local
+	testing.expect_value(t, gr(&f, 15), "32:15 label, 33:17 label, 33:65 label") // members, keys too
+	testing.expect_value(t, gr(&f, 11), "31:34 label")
+	testing.expect_value(t, gr(&f, 0), "14:31 Point, 26:29 Point")
+}
+
+// TSX: the same query on the TSX grammar. A component tag is a use of its function, a
+// destructured prop is a parameter, and attribute names are member uses.
+@(test)
+test_nav_tsx :: proc(t: ^testing.T) {
+	src := `type Props = { title: string };
+
+function Panel({ title }: Props) {
+  const [open, setOpen] = useState(false);
+  return <div onClick={() => ‹setOpen›(!‹open›)}>{‹title›}</div>;
+}
+
+export const App = () => <‹Panel› ‹title›="a" />;
+`
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f, src, .Tsx) {
+		return
+	}
+	expect_gd(t, &f, 0, .Found, "4:16 setOpen")
+	expect_gd(t, &f, 1, .Found, "4:10 open")
+	expect_gd(t, &f, 2, .Found, "3:18 title")
+	expect_gd(t, &f, 3, .Found, "3:10 Panel")
+	expect_gd(t, &f, 4, .Found, "1:16 title") // an attribute: the prop's property
+	testing.expect_value(t, gr(&f, 3), "8:27 Panel")
+}
+
+@(private = "file")
+TS_SCOPES_SRC :: `import { area } from "./point";
+const key = 1;
+let cb: (key: number) => void;
+console.log(‹key›);
+function make(r: number) {
+  return class extends Base {
+    constructor(private r: number, protected override readonly id?: string) { console.log(‹r›); }
+    get value() { return this.‹r› + ‹r› + this.‹id›!.length; }
+  };
+}
+function a() { ‹helper›(); function helper() {} }
+function b() { function helper() {} ‹helper›(); }
+type First<T> = T extends [infer U extends ‹Base›] ? ‹U› : never;
+class Base {}
+‹area›(1);
+export declare const VERSION: string;
+‹VERSION›;
+class C {}
+function f() { class C {} return new ‹C›(); }
+function g(k: number) {
+  function ov(a: string): void;
+  function ov(a: any) {}
+  switch (k) { case 1: ‹sw›(); function sw() {} }
+}
+‹ov›(1);
+`
+
+// TypeScript scopes: function type parameters stay in the type; a parameter property is
+// a local in its constructor and a field for this.r, not a plain r elsewhere; a function
+// declared in a block belongs to that block, from its start; `infer U extends B` declares
+// U only; a plain named import is a use; `export declare const` is declared; classes
+// and overloads in a function, and functions in a switch clause, are local.
+@(test)
+test_nav_typescript_scopes :: proc(t: ^testing.T) {
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f, TS_SCOPES_SRC, .Typescript) {
+		return
+	}
+	expect_gd(t, &f, 0, .Found, "2:7 key") // not the callback type's parameter
+	expect_gd(t, &f, 1, .Found, "7:25 r") // the parameter property, in the constructor
+	expect_gd(t, &f, 2, .Found, "7:25 r") // this.r: the field
+	expect_gd(t, &f, 3, .Found, "5:15 r") // a plain r in a method: make's parameter
+	expect_gd(t, &f, 4, .Found, "7:64 id") // this.id: an optional override field
+	expect_gd(t, &f, 5, .Found, "11:35 helper") // used before its declaration in a
+	expect_gd(t, &f, 6, .Found, "12:25 helper") // b's own
+	expect_gd(t, &f, 7, .Found, "14:7 Base")
+	expect_gd(t, &f, 8, .Found, "13:34 U")
+	expect_gd(t, &f, 9, .Not_Found, "") // imported: declared in another file
+	expect_gd(t, &f, 10, .Found, "16:22 VERSION")
+	expect_gd(t, &f, 11, .Found, "19:22 C") // the class in f, not the file's
+	expect_gd(t, &f, 12, .Found, "23:39 sw") // a function in a switch clause
+	expect_gd(t, &f, 13, .Out_Of_Scope, "21:12 ov, 22:12 ov") // g's overloads only
+
+	testing.expect_value(t, gr(&f, 9), "1:10 area, 15:1 area") // the import and the call
+	testing.expect_value(t, gr(&f, 1), "7:91 r, 8:31 r") // the constructor's r and this.r
+	testing.expect_value(t, gr(&f, 2), "7:91 r, 8:31 r") // the same from this.r
+	testing.expect_value(t, gr(&f, 5), "11:16 helper")
+}
+
+// TypeScript: a field declaration's uses leave out plain uses of another class's
+// parameter property; declarations in `declare global` and a namespace's exported
+// variables stay file-level;
+// nested overloads and their implementation are one binding.
+@(test)
+test_nav_typescript_bindings :: proc(t: ^testing.T) {
+	src := `class A { ‹r› = 0; m() { return this.r; } }
+class B { constructor(private r: number) { console.log(r); } }
+export {};
+declare global { interface ‹Entity› {} }
+let x: ‹Entity›;
+namespace NS { export const k = 1; interface X {} }
+const y = NS.‹k›;
+function g() {
+  function ‹f›(x: string): void;
+  function ‹f›(x: any) {}
+  ‹f›("x");
+}
+const kk = 1;
+namespace N { const kk = 2; export const v = ‹kk›; }
+console.log(‹kk›);
+declare namespace API { export namespace V1 { interface Item {} } namespace V2 { interface I2 { n: number } } }
+let z: API.V1.‹Item› | API.V2.‹I2›;
+declare global { export var appVersion: string; }
+console.log(‹appVersion›);
+`
+	f: Fixture
+	defer fixture_destroy(&f)
+	if !fixture(t, &f, src, .Typescript) {
+		return
+	}
+	testing.expect_value(t, gr(&f, 0), "1:36 r") // not console.log(r) in B
+	expect_gd(t, &f, 2, .Found, "4:28 Entity")
+	expect_gd(t, &f, 3, .Found, "6:29 k")
+	expect_gd(t, &f, 6, .Choices, "9:12 f, 10:12 f")
+	testing.expect_value(t, gr(&f, 1), "5:8 Entity")
+	testing.expect_value(t, gr(&f, 4), "11:3 f")
+	testing.expect_value(t, gr(&f, 5), "11:3 f")
+	// A namespace's own (not exported) declaration stays local to it.
+	expect_gd(t, &f, 7, .Found, "14:21 kk")
+	expect_gd(t, &f, 8, .Found, "13:7 kk")
+	// In an ambient namespace, also a nested one, every declaration is visible outside.
+	expect_gd(t, &f, 9, .Found, "16:57 Item")
+	expect_gd(t, &f, 10, .Found, "16:92 I2")
+	expect_gd(t, &f, 11, .Found, "18:29 appVersion") // exported in `declare global`
+}

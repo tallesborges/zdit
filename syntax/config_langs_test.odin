@@ -314,6 +314,10 @@ test_yaml_make_symbols :: proc(t: ^testing.T) {
 	}
 	yaml := "name: CI\non:\n  push:\n    branches: [main]\njobs:\n  build:\n    steps:\n      - run: make\n\"quoted\": 1\nempty:\n"
 	testing.expect_value(t, list(&ctx, yaml, .Yaml), "name:Variable<- on:Module<- push:Module<on branches:Variable<push jobs:Module<- build:Module<jobs steps:Module<build run:Variable<steps \"quoted\":Variable<- empty:Variable<-")
+	// A key whose block mapping has an anchor or a tag matches the section and the value
+	// pattern: one symbol, the first match (the TypeScript variable-to-function rule in
+	// collect_symbols does not apply).
+	testing.expect_value(t, list(&ctx, "base: &b\n  x: 1\nbox: !t\n  y: 2\n", .Yaml), "base:Module<- x:Variable<base box:Module<- y:Variable<box")
 	make := "CC ?= cc\n.PHONY: all\nall build: app\n\t$(CC) main.c\n\ndefine greet\n\techo hi\nendef\n%.o: %.c\n\tcc -c $<\n"
 	testing.expect_value(t, list(&ctx, make, .Make), "CC:Variable<- all:Function<- build:Function<- greet:Macro<- %.o:Function<-")
 }

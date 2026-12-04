@@ -10,12 +10,23 @@
 //                      a gs declaration of the same node (a function in a function)
 //   @after             with @local: the local is visible from the end of this node
 //                      (`let x = x + 1` uses the outer x on the right)
+//   @local.hoisted     a local of the @scope around its innermost one, visible in all
+//                      of it: the name of a function declared in a block (TypeScript),
+//                      whose own node is a @scope too
 //   @definition[.var]  a name declared for the whole file that gs does not list
+//   @global            a name declared for the whole file, also when a @local pattern
+//                      matches it: a gs declaration if gs lists it, else @definition
+//                      (a TypeScript namespace or `declare global` body)
 //   @member            a field or variant, reached through @reference.member uses only;
 //                      right after `=` it is a value, so a use (Odin `A = LIMIT`)
 //   @member.implicit   a member that plain uses reach too (Swift and Kotlin properties:
 //                      `x` for `self.x`): see implicit_targets
+// A node that is both @local and @member (a TypeScript constructor parameter property,
+// `private r`) is a local that member uses (this.r) reach too: see Nav_Name.field.
 //   @scope             a node that limits @local names (block, function, ...)
+//   @ambient, @block   a local whose @scope is a @block inside an @ambient node is
+//                      file-level, as @global (a TypeScript `declare namespace` body,
+//                      at any depth)
 //   @reference[.var]   a name that may be a use; declaration names are dropped
 //   @reference.member  a name that is never a local: after `.`, a path segment
 //                      (a::b), or a struct literal key
@@ -45,6 +56,10 @@ Nav_Name :: struct {
 	decl:       Nav_Decl,
 	member:     bool, // a use that is never a local (@reference.member)
 	implicit:   bool, // Member: plain uses reach it too (@member.implicit)
+	field:      bool, // Local: also a @member, so member uses reach it
+	hoisted:    bool, // Local: @local.hoisted
+	listed:     bool, // in the gs list (sym is its kind), whatever won the range
+	pinned:     bool, // @global
 	ns:         u8, // 0, or 1 for `.var`
 	sym:        Symbol_Kind, // for Global: the gs kind
 	scope:      i32, // innermost @scope that holds the name, or -1
@@ -60,10 +75,14 @@ Nav_Index :: struct {
 Nav_Role :: enum u8 {
 	None,
 	Local,
+	Local_Hoisted,
+	Global,
 	Definition,
 	Member,
 	Member_Implicit,
 	Scope,
+	Ambient,
+	Block,
 	After,
 	Reference,
 	Reference_Member,
@@ -88,6 +107,13 @@ Nav_Pred :: struct {
 // Whether gd and gr support `lang`.
 navigation_supported :: proc(lang: Language) -> bool {
 	return len(LANGS[lang].navigation) > 0 && symbols_supported(lang)
+}
+
+// Whether a name in an `a` file can refer to a declaration in a `b` file (gR): the
+// same language, or TypeScript and TSX, which import from each other.
+navigation_shares_names :: proc(a, b: Language) -> bool {
+	ts :: proc(l: Language) -> bool {return l == .Typescript || l == .Tsx}
+	return a == b || (ts(a) && ts(b))
 }
 
 @(private)
@@ -119,6 +145,10 @@ nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
 		switch name {
 		case "local":
 			nl.roles[id] = .Local
+		case "local.hoisted":
+			nl.roles[id] = .Local_Hoisted
+		case "global":
+			nl.roles[id] = .Global
 		case "definition":
 			nl.roles[id] = .Definition
 		case "member":
@@ -127,6 +157,10 @@ nav_lang :: proc(ctx: ^Symbol_Context, lang: Language) -> ^Nav_Lang {
 			nl.roles[id] = .Member_Implicit
 		case "scope":
 			nl.roles[id] = .Scope
+		case "ambient":
+			nl.roles[id] = .Ambient
+		case "block":
+			nl.roles[id] = .Block
 		case "after":
 			nl.roles[id] = .After
 		case "reference":
@@ -235,9 +269,11 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 
 	raw := make([dynamic]Nav_Name, context.temp_allocator)
 	scopes := make([dynamic][2]u32, context.temp_allocator)
+	ambients := make([dynamic][2]u32, context.temp_allocator)
+	blocks := make(map[[2]u32]bool, allocator = context.temp_allocator)
 	for s in collect_symbols(ctx, sl, tree, text, lang, context.temp_allocator) {
 		if s.kind != .Impl && s.kind != .Heading {
-			append(&raw, Nav_Name{start = s.name_start, end = s.name_end, decl = .Global, sym = s.kind, scope = -1})
+			append(&raw, Nav_Name{start = s.name_start, end = s.name_end, decl = .Global, sym = s.kind, listed = true, scope = -1})
 		}
 	}
 	ts_query_cursor_set_byte_range(ctx.cursor, 0, u32(len(text)))
@@ -268,11 +304,20 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 			case .Scope:
 				append(&scopes, [2]u32{a, b})
 				continue
-			case .Local:
+			case .Ambient:
+				append(&ambients, [2]u32{a, b})
+				continue
+			case .Block:
+				blocks[{a, b}] = true
+				continue
+			case .Local, .Local_Hoisted:
 				n.decl = .Local
 				n.vis = max(a, after)
+				n.hoisted = nl.roles[c.index] == .Local_Hoisted
 			case .Definition:
 				n.decl = .Definition
+			case .Global:
+				n.pinned = true
 			case .Member, .Member_Implicit:
 				n.decl = .Member
 				n.implicit = nl.roles[c.index] == .Member_Implicit
@@ -299,24 +344,39 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 	})
 	// One name per range: a declaration wins over a use (in Nav_Decl order), and the
 	// declaration's namespace is kept. A local captured twice (with and without @after)
-	// is visible from the later offset.
+	// is visible from the later offset. A local that is a plain @member too is a field.
+	// @global wins over all: a gs declaration, else a @definition.
 	names := make([dynamic]Nav_Name, 0, len(raw), allocator)
 	for n in raw {
 		if len(names) > 0 {
 			last := &names[len(names) - 1]
 			if last.start == n.start && last.end == n.end {
 				last.member |= n.member
+				last.pinned |= n.pinned
+				if n.listed {
+					last.listed, last.sym = true, n.sym
+				}
+				field := last.field || n.field
+				field |= (n.decl == .Local && last.decl == .Member && !last.implicit) || (n.decl == .Member && !n.implicit && last.decl == .Local)
 				if n.decl != .None && (last.decl == .None || n.decl < last.decl) {
-					last.decl, last.ns, last.sym, last.vis, last.implicit = n.decl, n.ns, n.sym, n.vis, n.implicit
+					last.decl, last.ns, last.vis, last.implicit, last.hoisted = n.decl, n.ns, n.vis, n.implicit, n.hoisted
 				} else if n.decl == .Local && last.decl == .Local {
 					last.vis = max(last.vis, n.vis)
+					last.hoisted |= n.hoisted
 				} else if n.decl == .Member && last.decl == .Member {
 					last.implicit |= n.implicit
 				}
+				last.field = field && last.decl == .Local
 				continue
 			}
 		}
 		append(&names, n)
+	}
+	for &n in names {
+		if n.pinned {
+			n.decl = .Global if n.listed else .Definition
+			n.hoisted, n.field, n.implicit, n.vis = false, false, false, n.start
+		}
 	}
 	// Innermost scope of each name: scopes nest, so a stack sweep over sorted starts.
 	slice.sort_by(scopes[:], proc(x, y: [2]u32) -> bool {
@@ -342,6 +402,28 @@ navigation :: proc(ctx: ^Symbol_Context, text: []u8, lang: Language, allocator :
 		}
 		if len(stack) > 0 {
 			n.scope = stack[len(stack) - 1]
+		}
+		if n.decl == .Local && n.hoisted {
+			// The scope around the declaration's own, from its start.
+			n.scope = stack[len(stack) - 2] if len(stack) > 1 else -1
+			n.vis = out_scopes[n.scope][0] if n.scope >= 0 else 0
+		}
+	}
+	if len(ambients) > 0 {
+		// One sweep: names and ambient ranges by start; a name is inside one when it
+		// starts before the furthest end of the ranges that start at or before it.
+		slice.sort_by(ambients[:], proc(x, y: [2]u32) -> bool {return x[0] < y[0]})
+		next_amb, cover := 0, u32(0)
+		for &n in names {
+			for next_amb < len(ambients) && ambients[next_amb][0] <= n.start {
+				cover = max(cover, ambients[next_amb][1])
+				next_amb += 1
+			}
+			if n.decl != .Local || n.scope < 0 || n.start >= cover || !blocks[out_scopes[n.scope]] {
+				continue
+			}
+			n.decl = .Global if n.listed else .Definition
+			n.pinned, n.hoisted, n.field, n.vis = true, false, false, n.start
 		}
 	}
 	return {names[:], out_scopes}, true
@@ -489,6 +571,17 @@ resolve_locals :: proc(idx: Nav_Index, same: []int) -> []int {
 	return out
 }
 
+// Whether locals `a` and `b` (same text) are one binding: the same local, or hoisted
+// ones of one scope (TypeScript overloads: the signatures and the implementation).
+@(private)
+same_binding :: proc(idx: Nav_Index, a, b: int) -> bool {
+	if a < 0 || b < 0 {
+		return false
+	}
+	x, y := idx.names[a], idx.names[b]
+	return a == b || (x.decl == .Local && y.decl == .Local && x.hoisted && y.hoisted && x.scope == y.scope && x.ns == y.ns)
+}
+
 // The local declaration that the use at `i` refers to, or -1.
 nav_visible_local :: proc(idx: Nav_Index, text: []u8, i: int) -> int {
 	same := same_names(idx, text, i)
@@ -512,7 +605,7 @@ Nav_Goto :: enum u8 {
 // Declarations for the name at `i`, in file order (see Nav_Goto). A plain use looks
 // for a visible local, then file-level declarations; a member use (p.x, a::b) for
 // fields, variants, and file-level declarations other than variables (methods, types,
-// constants), never locals.
+// constants), never locals (but locals that are fields: this.r for `private r`).
 nav_declarations :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> Nav_Goto {
 	clear(out)
 	n := idx.names[i]
@@ -525,8 +618,12 @@ nav_declarations :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int)
 		res := resolve_locals(idx, same)
 		for j, k in same {
 			if j == i && res[k] >= 0 {
-				append(out, res[k])
-				return .Found
+				for l in same {
+					if same_binding(idx, l, res[k]) {
+						append(out, l)
+					}
+				}
+				return .Found if len(out) == 1 else .Choices
 			}
 		}
 		implicit_targets(idx, same, n.start, out)
@@ -549,8 +646,13 @@ nav_declarations :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int)
 			if n.member {
 				append(out, j)
 			}
+		case .Local:
+			if n.member && idx.names[j].field {
+				append(out, j)
+			}
 		case .Definition:
-			if !n.member {
+			// NS.k reaches a @global k (a namespace's).
+			if !n.member || idx.names[j].pinned {
 				append(out, j)
 			}
 		}
@@ -577,8 +679,9 @@ nav_declarations :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int)
 // uses go together: when `i` is (or refers to) a local, only the uses that refer to it
 // are listed. Otherwise the plain uses that no local shadows; member uses (p.x) when
 // `i` is a field or a member use; and both for a file-level declaration with no field
-// of that name (methods called as p.m(), items as a::m). Returns the local the list is
-// limited to, or -1.
+// of that name (methods called as p.m(), items as a::m). A local that is a field
+// (`private r`) lists its member uses (this.r) too, and a member use lists the plain
+// uses of such locals. Returns the local the list is limited to, or -1.
 nav_uses :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> (local: int) {
 	clear(out)
 	n := idx.names[i]
@@ -596,6 +699,7 @@ nav_uses :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> (loc
 			has_member = true
 			has_implicit |= idx.names[j].implicit
 		}
+		has_member |= idx.names[j].field
 	}
 	member_side := n.decl == .Member || (n.decl == .None && n.member)
 	implicit := local < 0 && has_implicit && implicit_side(idx, same, i)
@@ -608,11 +712,17 @@ nav_uses :: proc(idx: Nav_Index, text: []u8, i: int, out: ^[dynamic]int) -> (loc
 		}
 		switch {
 		case u.member:
-			if members {
+			if members || (local >= 0 && idx.names[local].field) {
 				append(out, j)
 			}
 		case local >= 0:
-			if res[k] == local {
+			if same_binding(idx, res[k], local) {
+				append(out, j)
+			}
+		case res[k] >= 0 && idx.names[res[k]].field:
+			// A plain use of a field local (r in its constructor) goes with the member
+			// uses of that field (this.r), not with a field declaration (r = 0).
+			if n.decl == .None && n.member {
 				append(out, j)
 			}
 		case res[k] < 0:
@@ -708,7 +818,7 @@ nav_name_uses :: proc(idx: Nav_Index, text: []u8, name: string, ns: u8, member_s
 	res := resolve_locals(idx, same[:])
 	has_member := false
 	for j in same {
-		if idx.names[j].decl == .Member {
+		if idx.names[j].decl == .Member || idx.names[j].field {
 			has_member = true
 		}
 	}

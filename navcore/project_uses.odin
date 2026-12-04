@@ -22,7 +22,8 @@ import "../syntax"
 // - The search runs on worker threads; rows show while it runs. Files without the name
 //   as a whole word are not parsed.
 // - Scope: the files of the file list (git ls-files or the folder walk, so ignored files
-//   are never read) whose language is the current file's. Files over syntax.MAX_BYTES,
+//   are never read) whose language is the current file's (TypeScript and TSX count as
+//   one, see syntax.navigation_shares_names). Files over syntax.MAX_BYTES,
 //   binary files, and files whose queries run longer than PSYM_PARSE_BUDGET are skipped
 //   and counted.
 // - While the list is open, a changed file is read again and a file added to or removed
@@ -179,7 +180,7 @@ puses_start :: proc(app: ^App, name: string, lang: syntax.Language, ns: u8, memb
 puses_candidate :: proc(pu: ^Project_Uses, path: string) -> bool {
 	lang := syntax.language_for_path(path)
 	if lang != .None {
-		return lang == pu.lang
+		return syntax.navigation_shares_names(lang, pu.lang)
 	}
 	base := path[strings.last_index_byte(path, '/') + 1:]
 	return strings.last_index_byte(base, '.') <= 0
@@ -810,13 +811,14 @@ puses_read :: proc(ctx: ^syntax.Symbol_Context, root, path, name: string, lang: 
 	if bytes.index_byte(data[:min(len(data), 8192)], 0) >= 0 {
 		return .Binary, nil
 	}
-	if syntax.language_for_file(path, data) != lang {
+	file_lang := syntax.language_for_file(path, data)
+	if !syntax.navigation_shares_names(file_lang, lang) {
 		return .Other_Language, nil
 	}
 	if len(word_offsets(data, name, context.temp_allocator)) == 0 {
 		return .Read, nil
 	}
-	idx, ok := syntax.navigation(ctx, data, lang, context.temp_allocator)
+	idx, ok := syntax.navigation(ctx, data, file_lang, context.temp_allocator)
 	if !ok {
 		return .Too_Slow, nil
 	}
