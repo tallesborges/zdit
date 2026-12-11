@@ -389,6 +389,7 @@ plan_clone :: proc(p: Review_Plan, a: runtime.Allocator) -> Review_Plan {
 	q.head = strings.clone(p.head, a)
 	q.pinned = strings.clone(p.pinned, a)
 	q.base = strings.clone(p.base, a)
+	q.repo_id = strings.clone(p.repo_id, a)
 	q.why = strings.clone(p.why, a)
 	return q
 }
@@ -1138,7 +1139,11 @@ prs_review_create :: proc(app: ^App, r: Prs_Request) {
 	j.oid = strings.clone(r.head, a)
 	j.base = strings.clone(r.base, a)
 	j.repo = gh_repo_clone(r.repo, a)
-	j.plan = plan_clone({number = r.number, main = r.main, path = r.path, remote = r.remote, at = .Absent}, a)
+	repo_id := ""
+	if len(r.repo.owner) > 0 && len(r.repo.name) > 0 {
+		repo_id = strings.to_lower(fmt.tprintf("%s/%s/%s", r.repo.host if len(r.repo.host) > 0 else "github.com", r.repo.owner, r.repo.name), context.temp_allocator)
+	}
+	j.plan = plan_clone({number = r.number, main = r.main, path = r.path, remote = r.remote, at = .Absent, repo_id = repo_id}, a)
 	j.title = strings.clone(r.title, a)
 	j.url = strings.clone(r.url, a)
 	app.prs.busy = "fetching the PR and making its worktree"
@@ -1270,7 +1275,7 @@ prs_take_head :: proc(app: ^App, j: ^Prs_Job) {
 			set_message(app, "PR #%d: up to date at %s", j.number, prs_short(j.oid))
 		}
 	case j.asked:
-		prs_ask(app, {kind = .Move, number = rv.number, title = strings.clone(rv.title), main = strings.clone(rv.main), path = strings.clone(rv.path), remote = strings.clone(rv.remote), head = strings.clone(j.oid), old = strings.clone(rv.pinned), base = strings.clone(prr_base_now(app))})
+		prs_ask(app, {kind = .Move, number = rv.number, title = strings.clone(rv.title), main = strings.clone(rv.main), path = strings.clone(rv.path), remote = strings.clone(rv.remote), head = strings.clone(j.oid), old = strings.clone(rv.pinned), base = strings.clone(prr_base_github(app))})
 	case:
 		set_message(app, "PR #%d has a newer head %s on GitHub (this review: %s). Cmd-P \"newer head\" moves to it", j.number, prs_short(j.oid), prs_short(rv.pinned))
 	}
@@ -1305,6 +1310,10 @@ prs_take_move :: proc(app: ^App, j: ^Prs_Job) {
 			delete(rv.base)
 			rv.base = strings.clone(j.base)
 		}
+		rs := &app.prs.rs
+		delete(rs.base_ref)
+		delete(rs.retarget)
+		rs.base_ref, rs.retarget = "", ""
 		prr_load(app) // the files and the drafts of the new head
 	}
 	set_message(app, "PR #%d: the review is at the new head %s", j.number, prs_short(j.oid))

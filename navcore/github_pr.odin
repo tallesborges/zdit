@@ -1017,8 +1017,10 @@ pr_discard_pending :: proc(g: ^Gh, number: int, pending_id: string, allocator: r
 	return
 }
 
-// Sets or clears the viewer's viewed mark of one file on GitHub.
-pr_set_viewed :: proc(g: ^Gh, pr_id, path: string, viewed: bool, allocator: runtime.Allocator) -> (err: Gh_Error) {
+// Sets or clears the viewer's viewed mark of one file on GitHub. With `number` and
+// `head`: only while the PR head is `head` (the mark is for the file at the head; a
+// newer head has content the user did not see).
+pr_set_viewed :: proc(g: ^Gh, pr_id, path: string, viewed: bool, allocator: runtime.Allocator, number := 0, head := "") -> (err: Gh_Error) {
 	if len(pr_id) == 0 || len(path) == 0 {
 		return gh_error(.Refused, "no PR or file", allocator)
 	}
@@ -1031,6 +1033,15 @@ pr_set_viewed :: proc(g: ^Gh, pr_id, path: string, viewed: bool, allocator: runt
 	}
 	if err = gh_repo_resolve(g, scratch, allocator); err.kind != .None {
 		return
+	}
+	if number > 0 && len(head) > 0 {
+		st: Pr_State
+		if st, err = pr_state(g, number, scratch, allocator); err.kind != .None {
+			return
+		}
+		if st.head != head {
+			return gh_error(.Stale, fmt.tprintf("The PR has newer commits (%s) than the reviewed %s: the viewed mark would be for content you did not read.", short_oid(st.head), short_oid(head)), allocator)
+		}
 	}
 	_, err = gh_graphql(g, PR_MARK_VIEWED if viewed else PR_UNMARK_VIEWED, {{"pr", pr_id}, {"path", path}}, scratch, allocator)
 	return
@@ -1142,6 +1153,8 @@ Pr_Viewed_Request :: struct {
 	pr_id:  string,
 	path:   string,
 	viewed: bool,
+	number: int, // with head: refused (Stale) when the PR head is not `head`
+	head:   string,
 }
 
 Pr_Discard_Request :: struct {
@@ -1208,7 +1221,7 @@ pr_job_start :: proc(dir: string, repo: Gh_Repo, req: Pr_Request, gen: int, noti
 	case Pr_List_Request, Pr_Detail_Request:
 		j.req = r
 	case Pr_Viewed_Request:
-		j.req = Pr_Viewed_Request{strings.clone(r.pr_id, a), strings.clone(r.path, a), r.viewed}
+		j.req = Pr_Viewed_Request{strings.clone(r.pr_id, a), strings.clone(r.path, a), r.viewed, r.number, strings.clone(r.head, a)}
 	case Pr_Comment_Request:
 		c := r
 		c.head, c.body, c.patch = strings.clone(r.head, a), strings.clone(r.body, a), strings.clone(r.patch, a)
@@ -1242,7 +1255,7 @@ pr_job_run :: proc(j: ^Pr_Job) {
 	case Pr_Detail_Request:
 		j.result, j.err = pr_detail(g, r.number, a)
 	case Pr_Viewed_Request:
-		j.err = pr_set_viewed(g, r.pr_id, r.path, r.viewed, a)
+		j.err = pr_set_viewed(g, r.pr_id, r.path, r.viewed, a, r.number, r.head)
 	case Pr_Comment_Request:
 		j.result, j.err = pr_add_comment(g, r, a)
 	case Pr_Reply_Request:

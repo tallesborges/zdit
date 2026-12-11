@@ -112,6 +112,11 @@ test_review_worktree :: proc(t: ^testing.T) {
 	data, _ = os.read_entire_file(fmt.tprintf("%s/a.txt", work), context.temp_allocator)
 	testing.expect_value(t, string(data), "base\nlocal edit\n")
 
+	// Made by zdit for #7 of example/widgets: another repository's #7 is not it.
+	fork := review_plan(work, 7, {host = "github.example", owner = "fork", name = "widgets"})
+	testing.expectf(t, fork.at == .Foreign && strings.contains(fork.why, "github.example/example/widgets"), "fork: %v %s", fork.at, fork.why)
+	testing.expect_value(t, review_plan(work, 7, WT_REPO).at, Review_Where.Ours)
+
 	// Made by zdit for #7: reused, not made again.
 	p = review_plan(work, 7, {})
 	testing.expect_value(t, p.at, Review_Where.Ours)

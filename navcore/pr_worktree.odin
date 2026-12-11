@@ -40,6 +40,7 @@ Review_Plan :: struct {
 	head:     string, // Ours: the commit its HEAD is at
 	pinned:   string, // Ours: the PR head it was made for or last moved to (its marker)
 	base:     string, // Ours: the PR's base commit then (its marker; "" for an older marker)
+	repo_id:  string, // host/owner/name of the PR's repository (Absent: the one asked for; Ours: its marker's)
 	detached: bool, // Ours: HEAD is not on a branch
 	why:      string, // when it cannot go on: what is wrong
 }
@@ -179,6 +180,7 @@ Review_Marker :: struct {
 	head:   string,
 	remote: string,
 	base:   string, // the PR's base commit when the review was made or moved ("" unknown)
+	repo:   string, // host/owner/name of the PR's base repository ("" an older marker)
 }
 
 @(private)
@@ -213,6 +215,8 @@ review_marker_read :: proc(path: string) -> (m: Review_Marker, ok: bool) {
 			if review_oid_ok(val) {
 				m.base = strings.clone(val)
 			}
+		case "repo":
+			m.repo = strings.clone(val)
 		}
 	}
 	return m, m.number > 0 && review_oid_ok(m.head)
@@ -224,7 +228,7 @@ review_marker_write :: proc(path: string, m: Review_Marker) -> (why: string) {
 	if !ok {
 		return w
 	}
-	text := fmt.tprintf("zdit review worktree\npr %d\nhead %s\nremote %s\nbase %s\n", m.number, m.head, m.remote, m.base)
+	text := fmt.tprintf("zdit review worktree\npr %d\nhead %s\nremote %s\nbase %s\nrepo %s\n", m.number, m.head, m.remote, m.base, m.repo)
 	file := fmt.tprintf("%s/%s", gd, REVIEW_MARKER)
 	tmp := fmt.tprintf("%s.tmp", file)
 	if err := os.write_entire_file(tmp, transmute([]u8)text); err != nil {
@@ -252,6 +256,9 @@ review_plan :: proc(root: string, number: int, repo: Gh_Repo) -> (p: Review_Plan
 	p.main = list[0].path
 	p.path = review_path(p.main, number)
 	p.remote, p.why = review_pick_remote(p.main, repo)
+	if len(repo.owner) > 0 && len(repo.name) > 0 {
+		p.repo_id = strings.to_lower(fmt.tprintf("%s/%s/%s", repo.host if len(repo.host) > 0 else "github.com", repo.owner, repo.name))
+	}
 	entry: ^Worktree_Entry
 	for &e in list {
 		if e.path == p.path {
@@ -269,6 +276,21 @@ review_plan :: proc(root: string, number: int, repo: Gh_Repo) -> (p: Review_Plan
 			p.at = .Foreign
 			p.why = fmt.aprintf("%s is a worktree that zdit did not make for PR #%d; zdit leaves it alone", p.path, number)
 			return
+		}
+		// The same number on another repository (a fork's PR #7 and upstream's) is not
+		// this PR: its marker says which repository it is of.
+		if len(p.repo_id) > 0 && len(m.repo) > 0 && !strings.equal_fold(m.repo, p.repo_id) {
+			p.at = .Foreign
+			p.why = fmt.aprintf("%s is the review of PR #%d of %s, not of %s; zdit leaves it alone", p.path, number, m.repo, p.repo_id)
+			return
+		}
+		if len(p.repo_id) > 0 && len(m.repo) == 0 && p.remote != m.remote {
+			p.at = .Foreign
+			p.why = fmt.aprintf("%s was made from the remote %s, which does not point at %s; zdit leaves it alone", p.path, m.remote, p.repo_id)
+			return
+		}
+		if len(m.repo) > 0 {
+			p.repo_id = m.repo
 		}
 		p.at = .Ours
 		p.head = entry.head
@@ -373,7 +395,7 @@ review_create :: proc(p: Review_Plan, oid: string, base := "", pid: ^i32 = nil) 
 	if _, w, ok := review_git(p.main, {"worktree", "add", "--quiet", "--detach", p.path, oid}, pid); !ok {
 		return w
 	}
-	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote, base = base})
+	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote, base = base, repo = p.repo_id})
 }
 
 // What makes the worktree at `path` not clean: tracked changes, untracked files, and
@@ -473,7 +495,7 @@ review_move :: proc(p: Review_Plan, oid: string, base := "", pid: ^i32 = nil) ->
 	if _, w, ok := review_git(p.path, {"checkout", "--quiet", "--detach", oid}, pid); !ok {
 		return w
 	}
-	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote, base = new_base})
+	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote, base = new_base, repo = p.repo_id})
 }
 
 // Removes the review worktree of `p` (Ours), only when nothing would be lost: no

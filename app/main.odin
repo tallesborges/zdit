@@ -1372,6 +1372,10 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		nav.prs_review_check(&st.app, true)
 	case .PR_Remove:
 		nav.prs_review_remove_check(&st.app)
+	case .PR_Viewed:
+		nav.prr_toggle_viewed_shown(&st.app)
+	case .PR_File_Next, .PR_File_Prev:
+		nav.prr_file_step(&st.app, act == .PR_File_Next)
 	case .PR_Submit:
 		if st.app.prs.review.on {
 			nav.prr_submit_open(&st.app)
@@ -1538,6 +1542,9 @@ handle_key :: proc(st: ^State, ev: ^NS.Event) {
 		nav.handle_event(app, nav.Key.Escape)
 	case 36, 76:
 		if .Control in flags && app.mode == .Normal {
+			if ev->isARepeat() {
+				return // held down: one Ctrl-Enter opens a box; only a new press saves it
+			}
 			nav.handle_event(app, nav.Key.Assist) // Ctrl-Enter in the code: the inline assistant
 		} else {
 			nav.handle_event(app, nav.Key.Enter)

@@ -495,6 +495,11 @@ git push -q origin HEAD:main`); !testing.expectf(t, ok, "fixture: %s", out) {
 	// Leaving the review keeps the box's text; nothing is sent.
 	run_global(st, .PR_Leave, false)
 	testing.expect(t, st.sess == origin)
+	// Closing the review would drop it: asked first; No keeps the review open.
+	answer = false
+	testing.expect(t, !project_close(st, review_path))
+	testing.expect_value(t, asked[len(asked) - 1], "Close pr-7 and drop 1 unsent review box?")
+	answer = true
 	session_activate(st, review)
 	testing.expect_value(t, string(st.app.prs.rs.compose.text[:]), "Please add a test.")
 	testing.expect_value(t, len(fake_mutations(&gh)), 0)
@@ -599,11 +604,22 @@ git push -q origin HEAD:main`); !testing.expectf(t, ok, "fixture: %s", out) {
 	}
 	answer = false
 	ctrl_enter(st)
-	testing.expect(t, tick(st, proc(st: ^State) -> bool {return len(asked) == 2}))
-	testing.expect_value(t, asked[1], "Submit your review of PR #7 as Approve?")
+	testing.expect(t, tick(st, proc(st: ^State) -> bool {return len(asked) == 3}))
+	testing.expect_value(t, asked[2], "Submit your review of PR #7 as Approve?")
 	testing.expect_value(t, len(fake_mutations(&gh)), 3)
 	testing.expect_value(t, string(rs.compose.text[:]), "Thanks!")
+	// A key between Ctrl-Enter and the question (Tab: Request changes): the yes is for
+	// what the question showed, which is not the box any more. Nothing is sent.
 	answer = true
+	ctrl_enter(st)
+	tab(st)
+	testing.expect(t, tick(st, proc(st: ^State) -> bool {return len(asked) == 4}))
+	testing.expect_value(t, asked[3], "Submit your review of PR #7 as Approve?")
+	testing.expectf(t, strings.contains(rs.compose.error, "changed after the question"), "error: %s", rs.compose.error)
+	testing.expect_value(t, len(fake_mutations(&gh)), 3)
+	tab(st)
+	tab(st)
+	testing.expect_value(t, rs.compose.event, nav.Pr_Event.Approve)
 	ctrl_enter(st)
 	if !testing.expect(t, tick(st, proc(st: ^State) -> bool {return st.app.prs.rs.compose.kind == .None && st.app.prs.rs.write == nil})) {
 		return

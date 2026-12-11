@@ -123,6 +123,8 @@ Prr :: struct {
 	rows:         [dynamic]Prr_Row,
 	rows_rev:     int,
 	sel:          int,
+	sel_kind:     Prr_Row_Kind, // the selection, kept across reads of the files
+	sel_path:     string, // owned
 	scroll:       int,
 	view_rows:    int,
 	closed:       map[string]bool, // closed folders (owned keys)
@@ -131,7 +133,21 @@ Prr :: struct {
 	write_path:   string, // owned: Viewed's file
 	write_viewed: bool,
 	drafts:       map[string]string, // unsent box texts by where they go (owned)
+	unclear:      map[string]bool, // of them, the ones whose last save had no clear answer (owned keys)
 	compose:      Prr_Compose,
+	asked:        Prr_Asked, // what the last submit question showed
+	submit_unclear: bool, // a submit had no clear answer: check GitHub before another
+	base_ref:     string, // owned: the PR's base branch when its files were first read
+	retarget:     string, // owned: "" or how the base branch changed since (old → new)
+}
+
+// The submission a submit question showed: only that is sent after the yes.
+Prr_Asked :: struct {
+	on:      bool,
+	event:   Pr_Event,
+	body:    string, // owned
+	pending: string, // owned: the pending review's id then
+	head:    string, // owned
 }
 
 // One block of a thread in a diff view (diff_view.odin's comments): its lines, where it
@@ -148,6 +164,7 @@ Diff_Comment :: struct {
 // ---------------------------------------------------------------- reading
 
 // The PR's base commit the diff starts from: the review's (its marker), else GitHub's.
+// (Moving to a newer head takes GitHub's: prr_base_github.)
 prr_base_now :: proc(app: ^App) -> string {
 	rv := &app.prs.review
 	if review_oid_ok(rv.base) {
@@ -157,6 +174,14 @@ prr_base_now :: proc(app: ^App) -> string {
 		return app.prs.rs.detail.base_oid
 	}
 	return ""
+}
+
+// GitHub's base commit of the PR when it is read, else the review's.
+prr_base_github :: proc(app: ^App) -> string {
+	if app.prs.rs.loaded && review_oid_ok(app.prs.rs.detail.base_oid) {
+		return app.prs.rs.detail.base_oid
+	}
+	return app.prs.review.base
 }
 
 // Reads the PR (GitHub) and its changed files (Git) again. Reads only.
@@ -325,6 +350,12 @@ prr_detail_check :: proc(app: ^App) {
 		rs.loaded = false
 		return
 	}
+	if len(rs.base_ref) == 0 {
+		rs.base_ref = strings.clone(rs.detail.base_ref)
+	} else if rs.base_ref != rs.detail.base_ref {
+		delete(rs.retarget)
+		rs.retarget = fmt.aprintf("the PR's base branch changed from %s to %s, so its diff on GitHub is not the one here: F fetches the new base and reads the files again", prs_clean_line(rs.base_ref, context.temp_allocator), prs_clean_line(rs.detail.base_ref, context.temp_allocator))
+	}
 	if review_oid_ok(rs.detail.head_oid) {
 		// GitHub's answer is the newest one: the badge and Approve follow it.
 		delete(rv.remote_head)
@@ -375,15 +406,10 @@ prr_hidden :: proc(rs: ^Prr, path: string) -> bool {
 @(private)
 prr_build_rows :: proc(app: ^App) {
 	rs := &app.prs.rs
-	keep: Prr_Row
-	keep_ok := rs.sel >= 0 && rs.sel < len(rs.rows)
-	if keep_ok {
-		keep = rs.rows[rs.sel]
-		if keep.kind == .File && keep.file < len(rs.files) {
-			keep.path = rs.files[keep.file].path
-		}
-	}
-	keep_path := strings.clone(keep.path, context.temp_allocator)
+	// The selection by kind and path (heap: the files' arena may be new now).
+	keep := Prr_Row{kind = rs.sel_kind}
+	keep_ok := len(rs.rows) > 0
+	keep_path := strings.clone(rs.sel_path, context.temp_allocator)
 	rs.rows_rev += 1
 	clear(&rs.rows)
 	append(&rs.rows, Prr_Row{kind = .Overview}, Prr_Row{kind = .Submit})
@@ -455,6 +481,9 @@ prr_move :: proc(app: ^App, delta: int) {
 		sel -= 1
 	}
 	rs.sel = sel
+	rs.sel_kind = rs.rows[sel].kind
+	delete(rs.sel_path)
+	rs.sel_path = strings.clone(rs.rows[sel].path)
 	rows := max(rs.view_rows, 1)
 	if sel < rs.scroll {
 		rs.scroll = sel
@@ -911,13 +940,16 @@ prr_toggle_viewed :: proc(app: ^App, path: string) {
 	case rs.detail.head_oid != rv.pinned:
 		set_message(app, "viewed: GitHub's PR head %s is newer than this review (%s); the mark would be for files you did not read. Move the review first (Cmd-P \"newer head\")", prs_short(rs.detail.head_oid), prs_short(rv.pinned))
 		return
+	case len(rs.retarget) > 0:
+		set_message(app, "viewed: %s", rs.retarget)
+		return
 	case rs.write != nil:
 		set_message(app, "viewed: another change is being sent to GitHub; wait for it")
 		return
 	}
 	f := rs.files[idx]
 	want := f.viewed != .Viewed
-	rs.write = pr_job_start(app.root, rv.repo, Pr_Viewed_Request{pr_id = rs.detail.id, path = f.path, viewed = want}, rs.gen, app.hl.notify, app.prs.source.gh_exec, app.prs.source.gh_data)
+	rs.write = pr_job_start(app.root, rv.repo, Pr_Viewed_Request{pr_id = rs.detail.id, path = f.path, viewed = want, number = rv.number, head = rv.pinned}, rs.gen, app.hl.notify, app.prs.source.gh_exec, app.prs.source.gh_data)
 	rs.write_kind = .Viewed
 	delete(rs.write_path)
 	rs.write_path = strings.clone(f.path)
@@ -930,6 +962,10 @@ prr_toggle_viewed_shown :: proc(app: ^App) {
 	v := diff_view_shown(app)
 	if v == nil || !v.src.pr || !app.prs.review.on {
 		set_message(app, "d v: in a PR review's diff, marks the file viewed")
+		return
+	}
+	if v.src.head != app.prs.review.pinned {
+		set_message(app, "d v: this diff is of %s, the review is at %s now: open the file again", prs_short(v.src.head), prs_short(app.prs.review.pinned))
 		return
 	}
 	prr_toggle_viewed(app, v.src.path)
@@ -960,6 +996,18 @@ prr_compose_stash :: proc(rs: ^Prr) {
 	if len(text) > 0 {
 		rs.drafts[strings.clone(c.key)] = strings.clone(string(c.text[:]))
 	}
+	if c.retry {
+		// Kept even without text: the next save of this place looks for it first.
+		rs.unclear[strings.clone(c.key)] = true
+	}
+}
+
+@(private)
+prr_asked_clear :: proc(a: ^Prr_Asked) {
+	delete(a.body)
+	delete(a.pending)
+	delete(a.head)
+	a^ = {}
 }
 
 @(private)
@@ -968,6 +1016,10 @@ prr_draft_forget :: proc(rs: ^Prr, key: string) {
 		k, v := delete_key(&rs.drafts, key)
 		delete(k)
 		delete(v)
+	}
+	if _, has := rs.unclear[key]; has {
+		k, _ := delete_key(&rs.unclear, key)
+		delete(k)
 	}
 }
 
@@ -1007,6 +1059,7 @@ prr_compose_begin :: proc(app: ^App, kind: Prr_Box, key, label: string) -> ^Prr_
 		append(&c.text, ..transmute([]u8)text)
 		c.cur = len(c.text)
 	}
+	c.retry = rs.unclear[key]
 	app.mode = .Normal
 	visual_cancel(app)
 	return c
@@ -1272,15 +1325,34 @@ prr_compose_send :: proc(app: ^App) {
 		return
 	}
 	if c.kind == .Submit {
+		if rs.submit_unclear {
+			if rs.read != nil {
+				prr_compose_error(c, "reading the PR again to see whether the last submit arrived…")
+				return
+			}
+			rs.submit_unclear = false
+			for post in rs.detail.conversation {
+				if post.kind == .Review && post.mine && post.commit == rv.pinned {
+					prr_compose_error(c, fmt.tprintf("GitHub has a review of yours on this commit (%s, %s): the last submit may have arrived. Check the PR; Ctrl-Enter again submits anyway", strings.to_lower(post.state, context.temp_allocator), prs_date(post.at)))
+					return
+				}
+			}
+		}
 		if why := prr_submit_check(app, c.event, body); len(why) > 0 {
 			prr_compose_error(c, why)
 			return
 		}
+		prr_asked_clear(&rs.asked)
+		rs.asked = {on = true, event = c.event, body = strings.clone(body), pending = strings.clone(rs.detail.pending.id), head = strings.clone(rv.pinned)}
 		prs_ask(app, {kind = .Submit, number = rv.number, head = strings.clone(rv.pinned), info = strings.clone(prr_submit_info(app)), yes = strings.clone(PRR_EVENT_NAMES[c.event])})
 		return
 	}
 	if len(strings.trim_space(body)) == 0 {
 		prr_compose_error(c, "the comment is empty")
+		return
+	}
+	if len(rs.retarget) > 0 {
+		prr_compose_error(c, rs.retarget)
 		return
 	}
 	if p := rs.detail.pending; len(p.id) > 0 && p.commit != rv.pinned {
@@ -1318,6 +1390,8 @@ prr_submit_check :: proc(app: ^App, event: Pr_Event, body: string) -> string {
 	switch {
 	case !rs.loaded:
 		return "the PR is not read from GitHub yet"
+	case len(rs.retarget) > 0:
+		return rs.retarget
 	case d.state != "OPEN":
 		return fmt.tprintf("the PR is %s", strings.to_lower(d.state, context.temp_allocator))
 	case event != .Comment && d.mine:
@@ -1355,8 +1429,15 @@ prr_submit_confirmed :: proc(app: ^App) {
 	if c.kind != .Submit {
 		return
 	}
+	asked := rs.asked
+	rs.asked = {}
+	defer prr_asked_clear(&asked)
 	body := string(c.text[:])
-	if why := prr_submit_check(app, c.event, body); len(why) > 0 {
+	if !asked.on || asked.event != c.event || asked.body != body || asked.pending != rs.detail.pending.id || asked.head != rv.pinned {
+		prr_compose_error(c, "the review changed after the question (its kind, text, or drafts): nothing sent; Ctrl-Enter asks again")
+		return
+	}
+	if why := prr_submit_check(app, asked.event, asked.body); len(why) > 0 {
 		prr_compose_error(c, why)
 		return
 	}
@@ -1364,7 +1445,7 @@ prr_submit_confirmed :: proc(app: ^App) {
 		prr_compose_error(c, "another change is being sent to GitHub; wait for it")
 		return
 	}
-	rs.write = pr_job_start(app.root, rv.repo, Pr_Submit_Request{number = rv.number, head = rv.pinned, event = c.event, body = body, pending_id = rs.detail.pending.id}, rs.gen, app.hl.notify, app.prs.source.gh_exec, app.prs.source.gh_data)
+	rs.write = pr_job_start(app.root, rv.repo, Pr_Submit_Request{number = rv.number, head = asked.head, event = asked.event, body = asked.body, pending_id = asked.pending}, rs.gen, app.hl.notify, app.prs.source.gh_exec, app.prs.source.gh_data)
 	rs.write_kind = .Submit
 	c.saving = true
 	prr_compose_error(c, "")
@@ -1409,10 +1490,17 @@ prr_take_write :: proc(app: ^App, j: ^Pr_Job) {
 		}
 		n, total := prr_progress(app)
 		set_message(app, "%s %s on GitHub (%d of %d viewed)", rs.write_path, "marked viewed" if rs.write_viewed else "no longer viewed", n, total)
+		if j.gen != rs.gen {
+			prr_load(app) // the PR was read again meanwhile: GitHub's marks are the ones that count
+		}
 	case .Comment, .Reply, .Submit:
 		c.saving = false
 		if j.err.kind != .None {
 			c.retry = kind != .Submit && prr_unclear(j.err.kind)
+			if kind == .Submit && prr_unclear(j.err.kind) {
+				rs.submit_unclear = true
+				prr_load(app) // what GitHub has now: the next Ctrl-Enter checks it
+			}
 			prr_compose_error(c, prs_clean_line(msg, context.temp_allocator))
 			set_message(app, "not saved: %s", prs_clean_line(msg, context.temp_allocator))
 			if j.err.kind == .Stale {
@@ -1453,7 +1541,7 @@ prr_fetch_base_request :: proc(app: ^App) {
 	case !review_oid_ok(base):
 		set_message(app, "F: GitHub gave no base commit for PR #%d yet (r reads it again)", rv.number)
 		return
-	case rs.files_loaded && rs.files_base == base:
+	case rs.files_loaded && rs.files_base == base && len(rs.retarget) == 0:
 		set_message(app, "F: the base commit %s is here already", prs_short(base))
 		return
 	case len(app.prs.busy) > 0:
@@ -1488,6 +1576,10 @@ prr_take_fetch_base :: proc(app: ^App, j: ^Prs_Job) {
 	if rv.on && rv.number == j.number {
 		delete(rv.base)
 		rv.base = strings.clone(j.base)
+		rs := &app.prs.rs
+		delete(rs.base_ref) // the next read of the PR is the new start
+		delete(rs.retarget)
+		rs.base_ref, rs.retarget = "", ""
 		prr_load(app)
 	}
 	set_message(app, "PR #%d: the base commit %s is here; reading the files", j.number, prs_short(j.base))
@@ -1528,9 +1620,17 @@ prr_stop :: proc(app: ^App) {
 		delete(v)
 	}
 	delete(rs.drafts)
+	for k in rs.unclear {
+		delete(k)
+	}
+	delete(rs.unclear)
 	prr_compose_clear(&rs.compose)
+	prr_asked_clear(&rs.asked)
 	delete(rs.error)
 	delete(rs.files_base)
 	delete(rs.write_path)
+	delete(rs.sel_path)
+	delete(rs.base_ref)
+	delete(rs.retarget)
 	rs^ = {}
 }

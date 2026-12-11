@@ -98,16 +98,30 @@ confirm_drop_all :: proc(st: ^State, what: string, sessions: []^Session) -> bool
 			append(&files, p)
 		}
 	}
-	if len(files) == 0 {
+	boxes := 0
+	for s in sessions {
+		boxes += nav.prr_unsent(&s.app)
+	}
+	if len(files) == 0 && boxes == 0 {
 		return true
 	}
 	ask := st.ask if st.ask != nil else ask_alert
+	if len(files) == 0 {
+		// Only a PR review's unsent comment, reply, or summary text (never sent to GitHub).
+		title := fmt.tprintf("%s and drop %d unsent review %s?", what, boxes, "box" if boxes == 1 else "boxes")
+		info := "A PR review has comment, reply, or summary text that was not saved to GitHub. It is dropped. Cancel keeps it (Ctrl-Enter in its box saves it as a draft)."
+		if !ask(title, info, "Drop Text") {
+			nav.set_message(&st.app, "not closed: a PR review has unsent text")
+			return false
+		}
+		return true
+	}
 	list := strings.join(files[:min(len(files), 5)], ", ", context.temp_allocator)
 	if len(files) > 5 {
 		list = fmt.tprintf("%s, and %d more", list, len(files) - 5)
 	}
 	title := fmt.tprintf("%s without saving %d %s?", what, len(files), "file" if len(files) == 1 else "files")
-	info := fmt.tprintf("Unsaved edits: %s. They are dropped. Cancel keeps them (Cmd-S saves).", list)
+	info := fmt.tprintf("Unsaved edits: %s. They are dropped. Cancel keeps them (Cmd-S saves).%s", list, " Unsent PR review text is dropped too." if boxes > 0 else "")
 	verb := what[:max(strings.index_byte(what, ' '), 0)] if strings.index_byte(what, ' ') > 0 else what
 	if !ask(title, info, fmt.tprintf("%s Without Saving", verb)) {
 		nav.set_message(&st.app, "not closed: %d %s with unsaved edits", len(files), "file" if len(files) == 1 else "files")

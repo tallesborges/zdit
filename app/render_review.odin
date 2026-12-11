@@ -149,6 +149,8 @@ prr_status_text :: proc(app: ^nav.App) -> string {
 		return rs.error
 	case !rs.loaded:
 		return "Reading the PR from GitHub…"
+	case len(rs.retarget) > 0:
+		return "The base branch changed: F reads the new base"
 	case rs.detail.head_oid != rv.pinned:
 		return fmt.tprintf("Newer head %s: Cmd-P \"newer head\"", nav.prs_short(rs.detail.head_oid))
 	case len(rs.detail.pending.id) > 0:
@@ -166,6 +168,8 @@ prr_status_color :: proc(app: ^nav.App) -> Color {
 		return C_ERROR
 	case !rs.loaded:
 		return C_DIM
+	case len(rs.retarget) > 0:
+		return C_ERROR
 	case rs.detail.head_oid != app.prs.review.pinned:
 		return C_ACCENT
 	case len(rs.detail.pending.id) > 0:
