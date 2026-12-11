@@ -268,7 +268,7 @@ test_history :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(v.data.old.text), "one\ntwo\n")
 	testing.expect_value(t, string(v.data.new.text), "one\ntwo\nthree\n") // not the later "four"
 	testing.expect_value(t, v.data.pr.status, Pr_Diff_Status.Renamed)
-	testing.expect_value(t, view_rows(v), fmt.tprintf("Header %s rename and delete\nHeader Me <me@example.com>, 2027-01-15 · compared with its parent %s\nHeader file 1 of 2, renamed from a.txt · ] f / [ f: next / previous file · Enter on a line: the file here, which may differ\nContext one\nContext two\nAdded three\n", rename.short, rename.parent[:len(rename.short)]))
+	testing.expect_value(t, view_rows(v), fmt.tprintf("Header %s rename and delete\nHeader Me <me@example.com>, 2027-01-15 03:00:01 -05:00 · compared with its parent %s\nHeader file 1 of 2, renamed from a.txt · ] f / [ f: next / previous file · Enter on a line: the file here, which may differ\nContext one\nContext two\nAdded three\n", rename.short, rename.parent[:len(rename.short)]))
 	title := string(v.doc.text[:line_end(v.doc, 0)])
 	testing.expect(t, strings.has_prefix(title, fmt.tprintf("a.txt → b.txt  commit %s  +1 −0   [Inline]  Split  ", rename.short)), title)
 	testing.expect(t, len(doc_spans(v.doc)) > 0)

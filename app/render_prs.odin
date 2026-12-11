@@ -23,6 +23,7 @@ build_prs :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 		build_review_files(r, app, l, pt) // a review session: the PR's files (render_review.odin)
 		return
 	}
+	today := nav.date_today(app)
 	gc := &r.gc
 	p := &app.prs
 	cw, lh := gc.cell_w, gc.line_h
@@ -141,7 +142,7 @@ build_prs :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 				owner_name := it.head_repo[:strings.index_byte(it.head_repo, '/')] if strings.index_byte(it.head_repo, '/') > 0 else "fork"
 				head = fmt.tprintf("%s:%s", nav.prs_clean_line(owner_name, context.temp_allocator), head)
 			}
-			text := fmt.tprintf("%s · %s → %s · %s", who, head, nav.prs_clean_line(it.base_ref, context.temp_allocator), nav.prs_date(it.updated_at))
+			text := fmt.tprintf("%s · %s → %s · %s", who, head, nav.prs_clean_line(it.base_ref, context.temp_allocator), nav.date_list(it.day, today, nav.prs_date(it.updated_at)))
 			push_ui_clipped(r, text, text_x, y, C_FG if selected else C_DIM, max(right - text_x, cw))
 		}
 	}

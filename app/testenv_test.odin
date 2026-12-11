@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 
 // The test program's environment, set before any test starts (setenv is not safe while
 // other threads read the environment). navcore/testenv_test.odin does the same for the
@@ -15,6 +16,9 @@ import "core:strings"
 // them a test shell took 0.5-3 s to start instead of 0.04 s (measured 2026-11, slower
 // under load), which also made shells come up after a test's deadline. libghostty's
 // shell integration still runs. The shells keep their history in that folder.
+//
+// TZ is fixed (a zone with daylight saving time), so dates and their local calendar days
+// (dates.odin) are the same on every machine; git's commits in fixtures take it too.
 
 @(init, private = "file")
 test_env_init :: proc "contextless" () {
@@ -28,6 +32,7 @@ test_env_init :: proc "contextless" () {
 			_ = os.set_env("ZDOTDIR", zdotdir)
 		}
 		git_without_shim()
+		fixed_tz()
 	}
 }
 
@@ -63,4 +68,10 @@ git_without_shim :: proc() {
 	if target, err := os.read_link(link, context.temp_allocator); err == nil && target == git {
 		_ = os.set_env("PATH", fmt.tprintf("%s:%s", dir, path))
 	}
+}
+
+@(private = "file")
+fixed_tz :: proc() {
+	_ = os.set_env("TZ", "America/New_York")
+	posix.tzset()
 }

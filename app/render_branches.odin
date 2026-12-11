@@ -5,7 +5,8 @@ import "core:fmt"
 import nav "../navcore"
 
 // The Branches tab of the sidebar (navcore/branches.odin): under "Worktrees", one row
-// per worktree, under "Local branches" one per branch: the name and a few short marks.
+// per worktree, under "Local branches" one per branch: the name and a few short marks
+// (a branch: its tip's age too, when the whole name fits).
 // The current worktree and branch have the accent mark. The selected item's details are
 // in the status bar (nav.branches_describe), not in the list.
 
@@ -191,5 +192,11 @@ build_branches_branch :: proc(r: ^Renderer, app: ^nav.App, row: nav.Branches_Row
 		append(&marks, Branches_Mark{nav.branches_worktree_label(b, br.worktree), C_RENAME})
 	}
 	end := branches_marks(r, marks[:], text_x, right, y, selected)
-	push_ui_clipped(r, br.name, text_x, y, C_FG if selected || !current else C_ACCENT, max(end - text_x, cw))
+	nw := push_ui_clipped(r, br.name, text_x, y, C_FG if selected || !current else C_ACCENT, max(end - text_x, cw))
+	// The tip's age, quietly, when the whole name and it fit.
+	if ago := nav.date_relative(br.day, nav.date_today(app)); len(ago) > 0 && ui_width(gc, br.name) <= end - text_x {
+		if x := text_x + nw + cw; x + ui_width(gc, ago) <= end {
+			push_ui_str(r, ago, x, y, C_FG if selected else C_DIM)
+		}
+	}
 }

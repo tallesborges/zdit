@@ -141,6 +141,10 @@ test_prs_tab :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, len(got) == 4 && got[0] == 7 && got[1] == 5 && got[2] == 3 && got[3] == 9, "order")
 	testing.expect(t, len(heads) == 3 && heads[0] == .Current_Branch && heads[1] == .Review_Requested && heads[2] == .Other, "groups")
+	// Each PR's update day, read once with the list (10:00 UTC is the same day here).
+	for it in app.prs.list.prs {
+		testing.expectf(t, it.day == date_day(it.updated_at[:10]), "PR #%d: day of %s", it.number, it.updated_at)
+	}
 	testing.expect_value(t, prs_sel_number(&app), 7)
 	handle_event(&app, 'j')
 	testing.expect_value(t, prs_sel_number(&app), 5)
@@ -163,7 +167,7 @@ test_prs_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, prs_doc_number(&app, d), 5)
 	text := string(d.text)
 	testing.expect(t, strings.has_prefix(text, "# Faster startup (#5)\n"), text)
-	testing.expect(t, strings.contains(text, "**Open** · by @bob · `fast` → `main`\n\n- Head `5555555` · 2 files, +12 −3\n- Opened 2026-11-30 · updated 2026-12-02\n- Review decision (GitHub's, for the whole PR): review required\n- Latest reviews: @carol approved\n"), text)
+	testing.expect(t, strings.contains(text, "**Open** · by @bob · `fast` → `main`\n\n- Head `5555555` · 2 files, +12 −3\n- Opened 2026-11-30 09:00:00 UTC · updated 2026-12-02 10:00:00 UTC\n- Review decision (GitHub's, for the whole PR): review required\n- Latest reviews: @carol approved\n"), text)
 	testing.expect(t, strings.contains(text, "## Description\n\n#### Why\n\nStartup takes 2 s.\n"), text)
 	testing.expect(t, strings.contains(text, "## Conversation (1 comment, 2 reviews)\n\n### @bob commented · 2026-12-01\n\nLooks good"), text)
 	testing.expect(t, strings.contains(text, "### @carol approved · 2026-12-02\n\nShip it."), text)

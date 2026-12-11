@@ -4,6 +4,9 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
+
+TEST_TZ :: "America/New_York"
 
 // The test program's environment, set before any test starts (setenv is not safe while
 // other threads read the environment). app/testenv_test.odin does the same for the app
@@ -16,6 +19,9 @@ import "core:strings"
 // tests waited on each other: the navcore tests took 33 s instead of 17-22 s (measured
 // 2026-11). When the first git on PATH is that shim, a folder with a link to the same
 // git goes first on PATH.
+//
+// TZ is fixed (a zone with daylight saving time), so dates and their local calendar days
+// (dates.odin) are the same on every machine; git's commits in fixtures take it too.
 
 @(init, private = "file")
 test_env_init :: proc "contextless" () {
@@ -23,6 +29,7 @@ test_env_init :: proc "contextless" () {
 	// `odin build` compiles _test files too: without this, the app would set these.
 	when ODIN_TEST {
 		git_without_shim()
+		fixed_tz()
 	}
 }
 
@@ -58,4 +65,10 @@ git_without_shim :: proc() {
 	if target, err := os.read_link(link, context.temp_allocator); err == nil && target == git {
 		_ = os.set_env("PATH", fmt.tprintf("%s:%s", dir, path))
 	}
+}
+
+@(private = "file")
+fixed_tz :: proc() {
+	_ = os.set_env("TZ", TEST_TZ)
+	posix.tzset()
 }

@@ -574,6 +574,7 @@ build_chat_threads :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 	c := &app.chat
 	cw, lh := gc.cell_w, gc.line_h
 	y := g.body_y
+	today := nav.date_today(app)
 	for i in 0 ..= len(c.threads) {
 		if (y - g.body_y) / lh >= g.body_rows {
 			break
@@ -594,9 +595,12 @@ build_chat_threads :: proc(r: ^Renderer, app: ^nav.App, g: Chat_Geom) {
 			continue
 		}
 		t := c.threads[i - 1]
-		date := t.modified
-		if len(date) >= 16 {
-			date = fmt.tprintf("%s %s", date[:10], date[11:16])
+		date := nav.date_relative(t.day, today)
+		if len(date) == 0 {
+			date = t.modified
+			if len(date) >= 16 {
+				date = fmt.tprintf("%s %s", date[:10], date[11:16])
+			}
 		}
 		dw := utf8.rune_count(date)
 		title := t.title if len(t.title) > 0 else t.id

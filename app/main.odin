@@ -464,7 +464,10 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        when the Git changes do, keeping the cursor on its line.
 History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        commits reachable from HEAD, newest first, unpushed ones too: the subject, then
-       the short hash, author, and date. Cmd-9 shows it and gives it the keyboard
+       the short hash, age, and author. An age counts local calendar days: today,
+       yesterday, 3 days ago, 2 weeks ago, 5 months ago, 1 year ago (Branches, PRs,
+       and the chat's threads too); the exact time is in the details (a commit's
+       diff, a PR's overview, a branch in the status bar). Cmd-9 shows it and gives it the keyboard
        (again: hides the sidebar); Cmd-0 shows Changes. It reads 200 commits; the last
        row reads 200 more. l/Right or Enter opens a commit to list the files it changed
        (+added -removed, binary, renamed); on a file it shows that commit's change of
@@ -535,10 +538,11 @@ Branches: the sidebar's fourth tab (Cmd-7; Tab goes Changes, History, PRs, Branc
        "@commit" when detached, and short marks: missing, bare, PR #N (a review
        worktree zdit made), changes (local changes; "…" until read, "?" when git
        failed; nothing when clean), open (a project of this window). A branch row has
-       its name (accent: this worktree's, listed first) and the worktree that has it
-       checked out. The status bar describes the selected item: a worktree's branch
-       or detached commit, review, status, and path; a branch's tip, date, subject,
-       upstream, and worktree. Enter on a
+       its name (accent: this worktree's, listed first), its tip commit's age when the
+       whole name fits, and the worktree that has it checked out. The status bar
+       describes the selected item: a worktree's branch or detached commit, review,
+       status, and path; a branch's tip, its commit time, subject, upstream, and
+       worktree. Enter on a
        worktree reads it again (it must still be that worktree, as listed), then shows
        it as its own project of this window at the worktree's top folder, or the
        project already here in that worktree (a subfolder project too, not one of a

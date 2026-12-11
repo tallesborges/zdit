@@ -873,7 +873,7 @@ history_start_filter :: proc(app: ^App, skip: int) {
 	if h.only_mine && len(h.email) > 0 {
 		job.mine = strings.clone(h.email)
 	}
-	job_args(job, "log", "--no-color", "-z", "--date=short", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s")
+	job_args(job, "log", "--no-color", "-z", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s")
 	if skip > 0 {
 		job_args(job, fmt.tprintf("--skip=%d", skip))
 	}

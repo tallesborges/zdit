@@ -34,6 +34,7 @@ Chat_Tab :: enum u8 {
 // A thread of this project the engine lists (catalog resumable): newest first.
 Chat_Thread :: struct {
 	id, title, modified: string, // owned
+	day:                 Day, // modified's local calendar day
 }
 
 Chat_Item_Kind :: enum u8 {
@@ -896,7 +897,8 @@ chat_apply :: proc(app: ^App, m: Chat_Msg) {
 		c.threads_error = ""
 		chat_threads_clear(c)
 		for t in jarr(jget(v, "body"), "threads") {
-			append(&c.threads, Chat_Thread{strings.clone(jstr(t, "id")), strings.clone(jstr(t, "title")), strings.clone(jstr(t, "modified"))})
+			modified := jstr(t, "modified")
+			append(&c.threads, Chat_Thread{id = strings.clone(jstr(t, "id")), title = strings.clone(jstr(t, "title")), modified = strings.clone(modified), day = date_day(modified)})
 		}
 		c.threads_sel = clamp(c.threads_sel, 0, len(c.threads))
 	case .Reopen:

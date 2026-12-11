@@ -14,7 +14,7 @@ import "core:time"
 // The History tab of the Git sidebar (beside Changes): the commits reachable from HEAD,
 // newest first, unpushed ones too, read with `git log` in pages of HISTORY_PAGE (a
 // "Load more" row reads the next page). No branch graph. Each commit is two rows: its
-// subject, then its short hash, author, and date. Opening a commit lists the files it
+// subject, then its short hash, age (dates.odin), and author. Opening a commit lists the files it
 // changed with +added −removed lines (read when first opened); opening a file shows
 // that commit's change of it in the diff view (diff_view.odin: Inline or Split, from Git
 // objects, read-only), read when first opened. A commit is compared with its first
@@ -51,7 +51,8 @@ History_Commit :: struct {
 	parents:     int,
 	author:      string,
 	email:       string,
-	date:        string, // author date, YYYY-MM-DD
+	date:        string, // author date, RFC 3339 in the author's zone (git %aI)
+	day:         Day, // its local calendar day, for the list
 	subject:     string,
 }
 
@@ -82,7 +83,7 @@ Commit_Stats :: struct {
 
 History_Row_Kind :: enum u8 {
 	Commit,
-	Info, // the commit's hash, author, and date (not selectable)
+	Info, // the commit's hash, age, and author (not selectable)
 	Note, // a line about the opened commit (not selectable)
 	File,
 	More, // load the next page
@@ -299,7 +300,7 @@ history_start_log :: proc(app: ^App, skip, n: int) {
 	if h.only_mine && len(h.email) > 0 {
 		job.mine = strings.clone(h.email)
 	}
-	job_args(job, "log", "--no-color", "-z", "--date=short", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s", fmt.tprintf("-n%d", job.limit), fmt.tprintf("--skip=%d", skip))
+	job_args(job, "log", "--no-color", "-z", "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s", fmt.tprintf("-n%d", job.limit), fmt.tprintf("--skip=%d", skip))
 	if len(job.mine) > 0 {
 		job_args(job, "-i", "-F", fmt.tprintf("--author=<%s>", job.mine))
 	}
@@ -752,6 +753,7 @@ history_parse_log :: proc(h: ^History, out: string, limit: int) {
 			author  = strings.clone(f[3]),
 			email   = strings.clone(f[4]),
 			date    = strings.clone(f[5]),
+			day     = date_day(f[5]),
 			subject = strings.clone(f[6]),
 		}
 		if len(parents) > 0 {
@@ -1070,7 +1072,7 @@ history_diff_header :: proc(v: ^Diff_View, c: History_Commit, f: Commit_File, i,
 	}
 	count := fmt.tprintf("file %d of %d%s", i + 1, n, "+" if cut else "")
 	append(&v.header, fmt.aprintf("%s %s", c.short, c.subject))
-	append(&v.header, fmt.aprintf("%s <%s>, %s · %s", c.author, c.email, c.date, vs))
+	append(&v.header, fmt.aprintf("%s <%s>, %s · %s", c.author, c.email, date_exact(c.date), vs))
 	append(&v.header, fmt.aprintf("%s, %s · ] f / [ f: next / previous file · Enter on a line: the file here, which may differ", count, what))
 }
 

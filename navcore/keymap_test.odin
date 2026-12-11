@@ -693,7 +693,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			history_clear_list(h)
 			a := virtual.arena_allocator(&h.arena)
 			for c in saved_alpha {
-				append(&h.commits, History_Commit{hash = strings.clone(c.hash, a), short = strings.clone(c.short, a), parent = strings.clone(c.parent, a), parents = c.parents, author = strings.clone(c.author, a), email = strings.clone(c.email, a), date = strings.clone(c.date, a), subject = strings.clone(c.subject, a)})
+				append(&h.commits, History_Commit{hash = strings.clone(c.hash, a), short = strings.clone(c.short, a), parent = strings.clone(c.parent, a), parents = c.parents, author = strings.clone(c.author, a), email = strings.clone(c.email, a), date = strings.clone(c.date, a), day = c.day, subject = strings.clone(c.subject, a)})
 			}
 		}
 		reuse := h.saved.on && string(h.q.text[:]) == "alpha" && len(h.commits) == 3 && !history_searching(app) && app.mode == .Changes && h.q.kind == .Filter
@@ -709,7 +709,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 			}
 			if len(saved_alpha) == 0 {
 				for c in h.commits {
-					append(&saved_alpha, History_Commit{hash = strings.clone(c.hash), short = strings.clone(c.short), parent = strings.clone(c.parent), parents = c.parents, author = strings.clone(c.author), email = strings.clone(c.email), date = strings.clone(c.date), subject = strings.clone(c.subject)})
+					append(&saved_alpha, History_Commit{hash = strings.clone(c.hash), short = strings.clone(c.short), parent = strings.clone(c.parent), parents = c.parents, author = strings.clone(c.author), email = strings.clone(c.email), date = strings.clone(c.date), day = c.day, subject = strings.clone(c.subject)})
 				}
 			}
 		}

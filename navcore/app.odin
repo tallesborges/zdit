@@ -136,6 +136,7 @@ App :: struct {
 	history:      History, // the History tab of the Git sidebar (history.odin)
 	prs:          Prs, // the PRs tab, and this session's PR review (prs.odin)
 	branches:     Branches, // the Branches tab: worktrees and local branches (branches.odin)
+	dates:        Dates, // today, for the lists' relative dates (dates.odin)
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	review:       Review, // [ and ] motions (review.odin)
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none

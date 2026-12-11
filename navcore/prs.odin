@@ -50,6 +50,7 @@ Prs_Item :: struct {
 	state:           string, // OPEN, CLOSED, MERGED
 	draft:           bool,
 	updated_at:      string, // ISO 8601
+	day:             Day, // updated_at's local calendar day, for the list (prs_take_list)
 	head_ref:        string,
 	head_oid:        string,
 	base_ref:        string,
@@ -566,6 +567,9 @@ prs_take_list :: proc(app: ^App, j: ^Prs_Job) {
 		p.list = j.list
 		// Grouped as the tab shows them, the source's order in a group.
 		items := p.list.prs
+		for &it in items {
+			it.day = date_day(it.updated_at)
+		}
 		for k := 1; k < len(items); k += 1 {
 			for m := k; m > 0 && items[m].group < items[m - 1].group; m -= 1 {
 				items[m], items[m - 1] = items[m - 1], items[m]
@@ -873,7 +877,7 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail, in_review := false
 	}
 	strings.write_string(b, "\n\n")
 	fmt.sbprintf(b, "- Head `%s` · %d %s, +%d −%d\n", prs_short(d.head_oid), d.changed_files, "file" if d.changed_files == 1 else "files", d.additions, d.deletions)
-	fmt.sbprintf(b, "- Opened %s · updated %s\n", prs_date(d.created_at), prs_date(d.updated_at))
+	fmt.sbprintf(b, "- Opened %s · updated %s\n", date_exact(d.created_at), date_exact(d.updated_at))
 	prs_overview_reviews(b, d)
 	if len(d.url) > 0 {
 		fmt.sbprintf(b, "- <%s>\n", prs_clean_line(d.url, ta))

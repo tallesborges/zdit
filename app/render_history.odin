@@ -6,7 +6,7 @@ import "core:strings"
 import nav "../navcore"
 
 // The sidebar's title row (its tabs) and the History tab (navcore/history.odin):
-// per commit its subject, then a dim row with its short hash, author, and date; under an
+// per commit its subject, then a dim row with its short hash, age, and author; under an
 // opened commit, notes (merge, root) and the files it changed with their counts.
 
 // The tabs and, on the History tab, the "mine" box. Returns where they are.
@@ -64,6 +64,7 @@ build_pane_title :: proc(r: ^Renderer, app: ^nav.App, l: Layout) -> Pane_Title {
 build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 	gc := &r.gc
 	h := &app.history
+	today := nav.date_today(app)
 	cw, lh := gc.cell_w, gc.line_h
 	px, pw := l.pane[0], l.pane[2]
 	bw := pane_edge(gc)
@@ -179,7 +180,8 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 					avail -= sw + cw
 				}
 			}
-			rest := fmt.tprintf("  %s · %s", c.author, c.date)
+			// The age before the author: a long name is cut, not the age.
+			rest := fmt.tprintf("  %s · %s", nav.date_list(c.day, today, c.date), c.author)
 			push_ui_clipped(r, rest, text_x + w, y, C_FG if selected else C_DIM, max(avail, cw))
 		case .Note:
 			text := nav.history_note_text(app, row)

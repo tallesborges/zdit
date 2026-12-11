@@ -214,6 +214,13 @@ test_branches_tab :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, len(names), 4)
 	testing.expect_value(t, names[1], "feat-b")
+	// A branch's tip date: a calendar day for the list, the exact time in its details.
+	app.dates.now = proc() -> time.Time {return time.unix(1800000200 + 86400, 0)}
+	testing.expect_value(t, b.branches[0].day, date_day("2027-01-15"))
+	testing.expect(t, br_select(&app, "feat-b", true))
+	handle_event(&app, 'k')
+	handle_event(&app, 'j')
+	testing.expect(t, strings.contains(app.message, "feat-b ") && strings.contains(app.message, " · committed 2027-01-15 03:01:40 -05:00 (yesterday) · Feature B work"), app.message)
 
 	// Enter on this worktree, on the missing one, on wt-a, on the marker-less pr-9, and
 	// on the review: only wt-a and pr-9 ask the app for a folder; the review asks for

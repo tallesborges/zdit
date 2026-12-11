@@ -12,9 +12,10 @@ import "core:unicode/utf8"
 
 // The Branches tab of the Git sidebar (beside Changes, History, and PRs): the worktrees
 // of the folder's repository, then its local branches, one row each: the name and a few
-// short marks (current, local changes, PR review, missing). The selected item's details
-// (path, branch or detached commit, status; a branch's tip, date, subject, and where it
-// is checked out) show in the status bar (branches_describe).
+// short marks (current, local changes, PR review, missing); a branch also its tip
+// commit's age (dates.odin). The selected item's details (path, branch or detached
+// commit, status; a branch's tip, exact commit time, subject, and where it is checked
+// out) show in the status bar (branches_describe). A worktree has no date of its own.
 //
 // Enter on a worktree reads it again (the list can be old), then shows it as its own
 // project session in this window at its top folder (or the project already here in
@@ -63,7 +64,8 @@ Branches_Branch :: struct {
 	short:    string,
 	upstream: string,
 	track:    string, // "ahead 1, behind 2", "gone", or ""
-	date:     string,
+	date:     string, // the tip's committer date, RFC 3339 (the list's order)
+	day:      Day, // its local calendar day
 	subject:  string,
 	worktree: int, // the worktree that has it checked out (index), or -1
 }
@@ -445,7 +447,7 @@ branches_read_list :: proc(j: ^Branches_Job) {
 		append(&j.worktrees, branches_worktree_of(j, list[0].path, e, real_top))
 	}
 	out: string
-	out, j.why, ok = branches_git(j, {"for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(objectname:short)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(committerdate:short)%1f%(contents:subject)%00", "refs/heads/"})
+	out, j.why, ok = branches_git(j, {"for-each-ref", "--sort=-committerdate", "--format=%(refname)%1f%(objectname)%1f%(objectname:short)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(committerdate:iso-strict)%1f%(contents:subject)%00", "refs/heads/"})
 	if !ok {
 		return
 	}
@@ -470,6 +472,7 @@ branches_read_list :: proc(j: ^Branches_Job) {
 			upstream = f[3],
 			track    = f[4],
 			date     = f[5],
+			day      = date_day(f[5]),
 			subject  = f[6],
 			worktree = -1,
 		}
@@ -1133,7 +1136,11 @@ branches_describe :: proc(app: ^App) {
 		if len(br.upstream) > 0 {
 			up = fmt.tprintf(" · %s%s%s", br.upstream, " " if len(br.track) > 0 else "", br.track)
 		}
-		set_message(app, "%s %s · %s · %s%s%s", br.name, br.short, br.date, br.subject, up, where_)
+		when_ := date_exact(br.date)
+		if ago := date_relative(br.day, date_today(app)); len(ago) > 0 {
+			when_ = fmt.tprintf("%s (%s)", when_, ago)
+		}
+		set_message(app, "%s %s · committed %s · %s%s%s", br.name, br.short, when_, br.subject, up, where_)
 	}
 }
 

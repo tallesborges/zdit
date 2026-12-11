@@ -357,6 +357,7 @@ test_chat_engine :: proc(t: ^testing.T) {
 	testing.expect(t, chat_wait(&app, proc(app: ^App) -> bool {return app.chat.caps_ok && !app.chat.threads_loading && app.chat.sub_ready}))
 	testing.expect_value(t, len(c.threads), 2)
 	testing.expect_value(t, c.threads[0].title, "An old talk")
+	testing.expect_value(t, date_relative(c.threads[0].day, date_day("2026-11-28")), "yesterday") // 14:18 in New York
 	testing.expect(t, len(c.thread_id) == 36 && !c.saved)
 	first_id := strings.clone(c.thread_id, context.temp_allocator)
 
