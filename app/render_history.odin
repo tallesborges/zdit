@@ -5,7 +5,7 @@ import "core:strings"
 
 import nav "../navcore"
 
-// The sidebar's title row (its two tabs) and the History tab (navcore/history.odin):
+// The sidebar's title row (its tabs) and the History tab (navcore/history.odin):
 // per commit its subject, then a dim row with its short hash, author, and date; under an
 // opened commit, notes (merge, root) and the files it changed with their counts.
 
@@ -40,7 +40,7 @@ build_pane_title :: proc(r: ^Renderer, app: ^nav.App, l: Layout) -> Pane_Title {
 		// A check box and its label, as the tree's "ignored" box.
 		h := &app.history
 		on := h.only_mine
-		hover := pane_mouse.title == 3
+		hover := pane_mouse.title == PANE_TITLE_MINE
 		inset := max(2, lh / 8)
 		if hover {
 			push_rect(r, pt.mine_x, inset, pt.mine_w, lh - 2 * inset, C_TREE_HOVER)
@@ -77,7 +77,7 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 	if h.loaded && len(h.commits) > 0 {
 		info := fmt.tprintf("%d%s%s", len(h.commits), "+" if h.more else "", " …" if nav.history_reading(app) else "")
 		iw := ui_width(gc, info)
-		if pt.right - iw >= pt.tab_x[.History] + pt.tab_w[.History] + cw {
+		if pt.right - iw >= pt.tab_x[.PRs] + pt.tab_w[.PRs] + cw {
 			push_ui_str(r, info, pt.right - iw, 0, C_DIM)
 		}
 	}

@@ -107,6 +107,8 @@ show_changes :: proc(app: ^App) {
 	}
 	if c.tab == .History {
 		history_wanted(app)
+	} else if c.tab == .PRs {
+		prs_wanted(app)
 	}
 }
 
@@ -167,6 +169,7 @@ changes_set_rows :: proc(app: ^App, rows: int) {
 		changes_move(app, 0)
 	}
 	history_set_rows(app, rows)
+	prs_set_rows(app, rows)
 }
 
 // ---------------------------------------------------------------- rows
@@ -536,11 +539,15 @@ changes_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok && k == .Tab {
 		app.message = ""
-		sidebar_show_tab(app, .Changes if c.tab == .History else .History)
+		sidebar_show_tab(app, Sidebar_Tab((int(c.tab) + 1) % len(Sidebar_Tab))) // Changes, History, PRs
 		return
 	}
 	if c.tab == .History {
 		history_event(app, ev)
+		return
+	}
+	if c.tab == .PRs {
+		prs_event(app, ev)
 		return
 	}
 	page := max(c.view_rows - 1, 1)

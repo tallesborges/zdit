@@ -43,6 +43,7 @@ MAX_HISTORY_OUT :: 16 * 1024 * 1024 // bytes of a log page or a file list
 Sidebar_Tab :: enum u8 {
 	Changes,
 	History,
+	PRs, // prs.odin
 }
 
 History_Commit :: struct {
@@ -198,14 +199,19 @@ open_history :: proc(app: ^App) {
 	focus_changes(app)
 }
 
-// Tab in the sidebar, or a click on a tab: shows the other tab; the sidebar keeps the
+// Tab in the sidebar, or a click on a tab: shows that tab; the sidebar keeps the
 // keyboard.
 sidebar_show_tab :: proc(app: ^App, tab: Sidebar_Tab) {
 	app.changes.tab = tab
-	if tab == .History {
+	switch tab {
+	case .History:
 		history_wanted(app)
-	} else if app.changes.dirty {
-		changes_refresh(app)
+	case .PRs:
+		prs_wanted(app)
+	case .Changes:
+		if app.changes.dirty {
+			changes_refresh(app)
+		}
 	}
 }
 

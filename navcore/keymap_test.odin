@@ -251,6 +251,10 @@ Probe_State :: struct {
 	hq_typing:     bool,
 	hq_text:       string,
 	hist_filtered: bool,
+	prs_sel:       int,
+	prs_reads:     int,
+	prs_want:      int,
+	prs_jobs:      int,
 }
 
 @(private = "file")
@@ -315,6 +319,10 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		hq_typing = app.history.q.typing,
 		hq_text = strings.clone(string(app.history.q.text[:]), a),
 		hist_filtered = app.history.saved.on,
+		prs_sel = app.prs.sel,
+		prs_reads = app.prs.reads,
+		prs_want = app.prs.want,
+		prs_jobs = len(app.prs.jobs),
 	}
 }
 
@@ -494,6 +502,37 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		}
 		history_move(app, 0)
 		h.scroll = 0
+	case .PRs:
+		// Four PRs, the second selected (#5): every move has room. Jobs a key started
+		// (an overview, a review's read) end first; their results are dropped.
+		keys_close(app)
+		side_query_cancel(app, .Changes, true)
+		side_query_cancel(app, .History, true)
+		if app.prs.source.list == nil {
+			app.prs.source = prs_fixture_source(&keys_prs_fixture)
+			prs_refresh(app) // Tab from History read it without a source
+		}
+		app.prs.want = 0 // an overview a key asked for opens no more
+		if !tick_until(app, proc(app: ^App) -> bool {return app.prs.loaded && len(app.prs.jobs) == 0 && len(app.prs.busy) == 0}) {
+			return false
+		}
+		prs_request_free(&app.prs.request)
+		if app.mode != .Changes || app.changes.tab != .PRs {
+			close_all(app)
+			if app.doc == nil {
+				open_path(app, "src/main.rs")
+			}
+			app.mode = .Normal
+			open_prs(app)
+		}
+		prefix_clear(app)
+		for row, i in app.prs.rows {
+			if row.kind == .PR && app.prs.list.prs[row.index].number == 5 {
+				app.prs.sel = i
+			}
+		}
+		prs_move(app, 0)
+		app.prs.scroll = 0
 	case .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input:
 		// Find "d": docs and new.md, away from main.rs where it starts. Filter "s":
 		// every file (both sections), main.rs selected inside src.
@@ -715,6 +754,10 @@ saved_hits: [dynamic]Grep_Hit
 @(private = "file")
 saved_alpha: [dynamic]History_Commit
 
+// The PRs the PRs tab lists in these tests.
+@(private = "file")
+keys_prs_fixture := Prs_Fixture{repo = "example/widgets", prs = PRS_FIXTURE_ITEMS[:]}
+
 // The table's name for an event.
 @(private = "file")
 event_spec :: proc(ev: Event) -> string {
@@ -828,7 +871,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .PRs, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	for k in Key {
 		if k not_in GLOBAL {
 			append(&events, k)
@@ -839,7 +882,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
+	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .PRs, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {

@@ -56,6 +56,9 @@ pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
 	if app.changes.tab == .History {
 		return app.history.rows_rev, app.history.scroll
 	}
+	if app.changes.tab == .PRs {
+		return app.prs.rows_rev, app.prs.scroll
+	}
 	return app.changes.rows_rev, app.changes.scroll
 }
 
@@ -64,6 +67,9 @@ pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
 pane_count :: proc(app: ^nav.App) -> (rows, view: int) {
 	if app.changes.tab == .History {
 		return len(app.history.rows), app.history.view_rows
+	}
+	if app.changes.tab == .PRs {
+		return len(app.prs.rows), app.prs.view_rows
 	}
 	return len(app.changes.rows), app.changes.view_rows
 }
@@ -83,8 +89,8 @@ changes_row_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) ->
 	return row
 }
 
-// Where the title row's parts are: the two tabs, and the History tab's "mine" box (w 0
-// when it does not fit or the Changes tab is shown). x and w in device pixels.
+// Where the title row's parts are: the tabs, and the History tab's "mine" box (w 0
+// when it does not fit or another tab is shown). x and w in device pixels.
 Pane_Title :: struct {
 	tab_x, tab_w: [nav.Sidebar_Tab]int,
 	mine_x:       int,
@@ -95,7 +101,11 @@ Pane_Title :: struct {
 PANE_TAB_NAMES := [nav.Sidebar_Tab]string {
 	.Changes = "Changes",
 	.History = "History",
+	.PRs     = "PRs",
 }
+
+// pane_title_at's part for the "mine" box (1 + a tab for the tabs).
+PANE_TITLE_MINE :: 1 + len(nav.Sidebar_Tab)
 
 MINE_LABEL :: "mine"
 
@@ -119,7 +129,7 @@ pane_title :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (t: Pane_Title
 	return
 }
 
-// The title part at a point: 0 none, 1 + a tab, or 3 for the mine box.
+// The title part at a point: 0 none, 1 + a tab, or PANE_TITLE_MINE.
 pane_title_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> int {
 	if !in_changes_pane(l, x, y) || y >= gc.line_h {
 		return 0
@@ -131,7 +141,7 @@ pane_title_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) -> 
 		}
 	}
 	if t.mine_w > 0 && x >= t.mine_x && x < t.mine_x + t.mine_w {
-		return 3
+		return PANE_TITLE_MINE
 	}
 	return 0
 }
@@ -152,6 +162,9 @@ pane_edge :: proc(gc: ^Glyph_Cache) -> int {
 // Whether x is on the open/close mark of folder or file row `row`.
 changes_on_mark :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, row, x: int) -> bool {
 	c := &app.changes
+	if c.tab == .PRs {
+		return false
+	}
 	if c.tab == .History {
 		h := &app.history
 		if row < 0 || row >= len(h.rows) || h.rows[row].kind != .Commit {
@@ -249,7 +262,10 @@ changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 		case part == 1 + int(nav.Sidebar_Tab.History):
 			nav.sidebar_show_tab(app, .History)
 			nav.focus_changes(app)
-		case part == 3:
+		case part == 1 + int(nav.Sidebar_Tab.PRs):
+			nav.sidebar_show_tab(app, .PRs)
+			nav.focus_changes(app)
+		case part == PANE_TITLE_MINE:
 			nav.focus_changes(app)
 			nav.history_toggle_mine(app)
 		case row >= 0 && (pane_mouse.laid_rev != rev || pane_mouse.laid_scroll != scroll || pane_mouse.laid_tab != app.changes.tab):
@@ -258,6 +274,8 @@ changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 			nav.focus_changes(app)
 		case row >= 0 && app.changes.tab == .History:
 			nav.history_click(app, row, changes_on_mark(app, gc, l, row, x))
+		case row >= 0 && app.changes.tab == .PRs:
+			nav.prs_click(app, row)
 		case row >= 0:
 			nav.changes_click(app, row, changes_on_mark(app, gc, l, row, x))
 		case:
@@ -284,6 +302,8 @@ changes_pane_scroll :: proc(st: ^State, x, y: int, lines: f64) -> bool {
 		pane_mouse.scroll_acc -= f64(n)
 		if app.changes.tab == .History {
 			nav.history_scroll(app, n)
+		} else if app.changes.tab == .PRs {
+			nav.prs_scroll(app, n)
 		} else {
 			nav.changes_scroll(app, n)
 		}
@@ -343,6 +363,10 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		build_history(r, app, l, pt)
 		return
 	}
+	if c.tab == .PRs {
+		build_prs(r, app, l, pt)
+		return
+	}
 	info: string
 	info_color := C_DIM
 	switch {
@@ -360,7 +384,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			info = fmt.tprintf("%s …", info)
 		}
 	}
-	if k := utf8.rune_count(info); k > 0 && pt.right - k * cw >= pt.tab_x[.History] + pt.tab_w[.History] + cw {
+	if k := utf8.rune_count(info); k > 0 && pt.right - k * cw >= pt.tab_x[.PRs] + pt.tab_w[.PRs] + cw {
 		push_str(r, info, right - k * cw, 0, info_color)
 	}
 
@@ -579,9 +603,25 @@ build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string
 	}
 	end := bx - gc.cell_w / 2 if bw > 0 else l.w
 	start := end - (len(right) + 1) * gc.cell_w if len(right) > 0 else end
-	if bw > 0 || len(right) > 0 {
-		cover := max(start - gc.cell_w, 0)
+	// A PR review session: which PR, at which head, and whether GitHub has a newer one.
+	badge, newer := review_badge(app)
+	badge_w := ui_width(gc, badge) if len(badge) > 0 else 0
+	newer_w := ui_width(gc, newer) if len(newer) > 0 else 0
+	bstart := start - badge_w - newer_w - (2 * gc.cell_w if badge_w > 0 else 0)
+	if badge_w == 0 || bstart < l.w / 3 {
+		badge, newer, bstart = "", "", start
+	}
+	if bw > 0 || len(right) > 0 || len(badge) > 0 {
+		cover := max(bstart - gc.cell_w, 0)
 		push_rect(r, cover, y, l.w - cover, l.h - y, C_STATUS)
+	}
+	if len(badge) > 0 {
+		pad := gc.cell_w / 2
+		push_rect(r, bstart - pad, y + max(2, gc.line_h / 8), badge_w + 2 * pad, gc.line_h - 2 * max(2, gc.line_h / 8), C_SELECT)
+		push_ui_str(r, badge, bstart, y, C_FG)
+		if len(newer) > 0 {
+			push_ui_str(r, newer, bstart + badge_w + gc.cell_w, y, C_ACCENT)
+		}
 	}
 	if len(right) > 0 {
 		push_str(r, right, start, y, C_DIM)
@@ -638,4 +678,18 @@ build_changes_tooltip :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	top := ty + (th - gc.line_h) / 2
 	n := push_str(r, label, tx + pad, top, C_FG)
 	push_str(r, CHANGES_SHORTCUT, tx + pad + (n + 2) * gc.cell_w, top, C_DIM)
+}
+
+// The status bar's review badge ("PR #12 @abc1234") and, when GitHub has a newer head,
+// a note; "" outside a review.
+review_badge :: proc(app: ^nav.App) -> (badge, newer: string) {
+	rv := &app.prs.review
+	if !rv.on {
+		return
+	}
+	badge = fmt.tprintf("PR #%d @%s", rv.number, nav.prs_short(rv.pinned))
+	if len(rv.remote_head) > 0 && rv.remote_head != rv.pinned {
+		newer = fmt.tprintf("newer head %s", nav.prs_short(rv.remote_head))
+	}
+	return
 }

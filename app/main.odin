@@ -1181,6 +1181,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		palette_after(st)
 		projects_after(st)
 		tabs_after(st)
+		prs_after(st)
 		pane_track(st) // the pane the keyboard was in before (Ctrl-B p)
 		chrome_tick(st)
 		terminal_loop(st)
@@ -1325,6 +1326,14 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		}
 	case .Save:
 		edit_save_key(st)
+	case .PR_Review:
+		nav.prs_review_request(&st.app, 0)
+	case .PR_Leave:
+		review_leave(st)
+	case .PR_Update:
+		nav.prs_review_check(&st.app, true)
+	case .PR_Remove:
+		nav.prs_review_remove_check(&st.app)
 	case .Paste:
 		nav.edit_paste(&st.app)
 	case .Chat_Toggle:

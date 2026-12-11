@@ -636,7 +636,7 @@ switcher_update :: proc(st: ^State) {
 		return
 	}
 	delete(switcher.name)
-	switcher.name = strings.clone(nav.project_name(st.app.root))
+	switcher.name = strings.clone(nav.prs_session_title(&st.app))
 	img := switcher_badge(st.app.root)
 	msgSend(nil, b, "setImage:", img)
 	img->release()

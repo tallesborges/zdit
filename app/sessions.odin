@@ -143,6 +143,20 @@ project_open_here :: proc(st: ^State, dir: string, file := "") {
 	}
 }
 
+// Opens `dir` in this window without recording it in the recent list (a PR review
+// worktree is not one of the user's projects), or finds it when it is open here. Not
+// shown yet: the caller sets it up, then session_activate.
+project_open_unrecorded :: proc(st: ^State, dir: string) -> ^Session {
+	if !project_launchable(st, dir) {
+		return nil
+	}
+	root := strings.trim_right(dir, "/") if len(dir) > 1 else dir
+	if s := session_of(st, root); s != nil {
+		return s
+	}
+	return session_new(st, root, readme = false)
+}
+
 // Shows `rel` (a file of the shown project) in the code, with the keyboard there.
 project_show_file :: proc(st: ^State, rel: string) {
 	app := &st.app

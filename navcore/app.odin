@@ -41,6 +41,7 @@ Key :: enum {
 	Grep, // open project-wide search
 	Changes, // open the Git changes view
 	History, // Cmd-9: the History tab of the Git sidebar
+	PRs, // Cmd-8: the PRs tab of the Git sidebar (prs.odin)
 	Ctrl_I, // jump forward
 	Tab, // jump forward in the reader
 	Files, // toggle the file picker (the palette's Space f command)
@@ -132,6 +133,7 @@ App :: struct {
 	grep:         Grep,
 	changes:      Changes,
 	history:      History, // the History tab of the Git sidebar (history.odin)
+	prs:          Prs, // the PRs tab, and this session's PR review (prs.odin)
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	review:       Review, // [ and ] motions (review.odin)
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
@@ -241,6 +243,7 @@ app_tick :: proc(app: ^App) -> bool {
 	gutter_tick(app)
 	hl_changed |= changes_poll(app)
 	hl_changed |= history_poll(app)
+	hl_changed |= prs_poll(app)
 	hl_changed |= review_poll(app)
 	hl_changed |= symbols_poll(app)
 	hl_changed |= psym_poll(app)
@@ -327,7 +330,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	before := app.view
 	defer md_reader_settle(app, before)
 	ev := ev
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .PRs, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	if app.projects.open {
 		// The project list has the keyboard. A global shortcut closes it, then runs (its
 		// own key only closes it).
@@ -387,12 +390,12 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok {
 		#partial switch k {
-		case .Grep, .Changes, .History, .Files, .Reveal:
+		case .Grep, .Changes, .History, .PRs, .Files, .Reveal:
 			// From a symbol list: back to its origin before the other panel uses app.doc.
 			preview_end(app, true)
 		}
 		#partial switch k {
-		case .Toggle_Tree, .Grep, .Changes, .History, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
+		case .Toggle_Tree, .Grep, .Changes, .History, .PRs, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
 			prefix_clear(app)
 		}
 	}
@@ -414,6 +417,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok && k == .History {
 		open_history(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .PRs {
+		open_prs(app)
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Symbols {
@@ -570,7 +577,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			if app.visual.kind == .None {
 				reader_open_link(app)
 			}
-		case .Ctrl_N, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
+		case .Ctrl_N, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .PRs, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {
@@ -1289,6 +1296,7 @@ app_destroy :: proc(app: ^App) {
 		free(app.rescan)
 	}
 	chat_stop(app) // before the highlighter: it may still hold the transcript
+	prs_stop(app) // its overviews too
 	highlight_stop(&app.hl)
 	for _, d in app.docs {
 		doc_destroy(d)

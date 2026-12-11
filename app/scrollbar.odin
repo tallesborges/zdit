@@ -144,6 +144,8 @@ bar_scroll_to :: proc(app: ^nav.App, kind: Bar_Kind, pos: int) {
 		// read only from its last row, as before.
 		if app.changes.tab == .History {
 			nav.history_scroll(app, pos - app.history.scroll)
+		} else if app.changes.tab == .PRs {
+			nav.prs_scroll(app, pos - app.prs.scroll)
 		} else {
 			nav.changes_scroll(app, pos - app.changes.scroll)
 		}

@@ -146,7 +146,7 @@ Changes :: struct {
 	again:     bool, // refresh once more when `job` is done
 	dirty:     bool, // files or the Git index changed since the last refresh
 	shown:     bool, // the right sidebar is visible
-	tab:       Sidebar_Tab, // Changes or History (history.odin)
+	tab:       Sidebar_Tab, // Changes, History (history.odin), or PRs (prs.odin)
 	cols:      int, // width in cells set by dragging the left edge (both tabs); 0: automatic
 	rows:      [dynamic]Change_Row,
 	sel:       int,

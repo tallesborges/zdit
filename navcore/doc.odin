@@ -28,7 +28,8 @@ Document :: struct {
 	stale:       bool, // changed on disk; reload before it is shown again
 	missing:     bool, // deleted on disk; the last version stays on screen
 	max_cols:    int, // widest line in cells plus one; 0 until doc_max_cols (main thread)
-	git_view:    bool, // a commit's diff (history.odin): not a file on disk, never re-read
+	git_view:    bool, // a commit's diff (history.odin), a PR overview (prs.odin): not a file on disk, never re-read
+	view_note:   string, // static: why a git_view cannot be edited ("": a commit's diff)
 	born:        time.Tick, // when this version was read
 	reloaded:    bool, // it replaced an older version that changed on disk (refresh.odin)
 	// Closed folds (fold.odin): [first, last] lines; the first stays shown. `hidden` are

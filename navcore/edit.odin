@@ -101,7 +101,7 @@ edit_refused :: proc(app: ^App) -> string {
 	case d == nil:
 		return "open a file to edit it"
 	case d.git_view:
-		return "a commit's diff is read-only"
+		return d.view_note if len(d.view_note) > 0 else "a commit's diff is read-only"
 	case d.binary:
 		return "a binary file is read-only"
 	case d.missing:

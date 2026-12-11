@@ -36,6 +36,7 @@ Key_Context :: enum u8 {
 	History_Find_Input,
 	History_Filter,
 	History_Filter_Input,
+	PRs, // the PRs tab of the Git sidebar (prs.odin)
 	Files, // Ctrl-P, Space f
 	Search, // the / input
 	Line_Jump, // the : input
@@ -71,6 +72,7 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.History_Find_Input = "history find: typing",
 	.History_Filter  = "history filter",
 	.History_Filter_Input = "history filter: typing",
+	.PRs             = "pull requests",
 	.Files           = "find files",
 	.Search          = "/ search",
 	.Line_Jump       = ": go to line",
@@ -96,15 +98,17 @@ CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
 // Views without text entry, where Space is a prefix: Space e, Space f, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
-SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .Locations, .Project_Uses}
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .PRs, .Locations, .Project_Uses}
 // Each tab of the Git sidebar, also while a find goes on (n / N).
 @(private)
 CHANGES_TAB :: Key_Contexts{.Changes, .Changes_Find}
 @(private)
 HISTORY_TAB :: Key_Contexts{.History, .History_Find}
-// The Git sidebar, either tab.
 @(private)
-SIDEBAR :: CHANGES_TAB + HISTORY_TAB
+PRS_TAB :: Key_Contexts{.PRs}
+// The Git sidebar, any tab.
+@(private)
+SIDEBAR :: CHANGES_TAB + HISTORY_TAB + PRS_TAB
 // Either tab filtered by /, after the typing.
 @(private)
 SIDEBAR_FILTER :: Key_Contexts{.Changes_Filter, .History_Filter}
@@ -196,6 +200,11 @@ Key_Action :: enum u8 {
 	Save, // Cmd-S: write the open file's edits (app)
 	Paste, // Cmd-V: the clipboard at the cursor in the code (app)
 	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
+	PRs_Open, // Cmd-8: the PRs tab
+	PR_Review, // the palette: review the PR's files in its review worktree (app; prs.odin)
+	PR_Leave, // back from a PR review to its project; the worktree stays (app)
+	PR_Update, // a PR review: read the PR head, offer to move to a newer one (app)
+	PR_Remove, // remove a clean review worktree (app)
 	// Text objects: inner then outer, in syntax.Text_Object order (key_run counts on it).
 	Select_Function_Inner, // i f with a selection: the function's body (syntax_select.odin)
 	Select_Function_Outer, // a f: the whole function
@@ -474,22 +483,27 @@ BINDINGS := [?]Binding {
 	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = CHANGES_TAB, also = "open hunk", group = .Git},
 	{keys = {"] c"}, does = "next hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Next, also = "change diff review preview Vim", group = .Git},
 	{keys = {"[ c"}, does = "previous hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Prev, also = "change diff review preview Vim", group = .Git},
-	{keys = {"r"}, does = "read Git again", ctx = SIDEBAR, also = "refresh reload", group = .Git},
+	{keys = {"r"}, does = "read Git again", ctx = CHANGES_TAB + HISTORY_TAB, also = "refresh reload", group = .Git},
 	{keys = {"q"}, does = "hide the sidebar", ctx = SIDEBAR, also = "close", group = .Git},
-	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History}, group = .Git},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History, .PRs}, group = .Git},
 	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"Tab"}, does = "the History tab", ctx = CHANGES_TAB, also = "commits log switch", group = .Git},
 	{keys = {"/"}, does = "filter: only changed files whose path has the text", ctx = CHANGES_TAB, also = "search narrow changes filter", group = .Search},
 	{keys = {"f"}, does = "find: select a shown folder or file that has the text", ctx = CHANGES_TAB, also = "search jump changes find", group = .Search},
 	// The History tab of the Git sidebar.
-	{keys = {"Tab"}, does = "the Changes tab", ctx = HISTORY_TAB, also = "switch", group = .Git},
+	{keys = {"Tab"}, does = "the PRs tab", ctx = HISTORY_TAB, also = "switch pull requests", group = .Git},
 	{keys = {"l", "Right"}, does = "show the commit's files, or the file's diff", ctx = HISTORY_TAB + {.History_Filter}, also = "expand open", group = .Git},
 	{keys = {"h", "Left"}, does = "hide the commit's files, or go to the commit", ctx = HISTORY_TAB + {.History_Filter}, also = "collapse", group = .Git},
 	{keys = {"o", "Enter"}, does = "show or hide the files; on a file, its diff", ctx = HISTORY_TAB + {.History_Filter}, also = "open commit diff load more", group = .Git},
 	{keys = {"m"}, does = "only my commits (again: all authors)", ctx = HISTORY_TAB + {.History_Filter}, also = "mine author filter user.email", group = .Git},
 	{keys = {"/"}, does = "filter: commits whose subject, author, or hash has the text (all history)", ctx = HISTORY_TAB, also = "search narrow history log grep filter", group = .Search},
 	{keys = {"f"}, does = "find: select a loaded commit or file that has the text", ctx = HISTORY_TAB, also = "search jump history find", group = .Search},
+	// The PRs tab of the Git sidebar.
+	{keys = {"Tab"}, does = "the Changes tab", ctx = PRS_TAB, also = "switch", group = .Git},
+	{keys = {"o", "l", "Enter", "Right"}, does = "show the PR's overview: description and conversation", ctx = PRS_TAB, also = "open pull request body comments reviews", group = .Git},
+	{keys = {"w"}, does = "review the PR's files in its own worktree (asks before it fetches)", ctx = PRS_TAB, also = "pull request checkout worktree review files", group = .Git},
+	{keys = {"r"}, does = "read the pull requests from GitHub again", ctx = PRS_TAB, also = "refresh reload", group = .Git},
 	// The sidebar: f, then typing.
 	{label = "type", does = "the text to find (every letter, n and Space too)", ctx = SIDEBAR_FIND_INPUT, text = .Letters_And_Space, group = .Search},
 	{keys = {"Down", "Ctrl-N"}, does = "next match", ctx = SIDEBAR_FIND_INPUT, group = .Search},
@@ -579,6 +593,11 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-Shift-F", "Ctrl-Shift-F"}, does = "find text in files", ctx = EVERYWHERE, act = .Grep_Open, also = "grep search", group = .Search},
 	{keys = {"Cmd-0", "Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
 	{keys = {"Cmd-9"}, does = "Git history: the commits", ctx = EVERYWHERE, act = .History_Open, also = "log commits sidebar", group = .Git},
+	{keys = {"Cmd-8"}, does = "pull requests of the GitHub repository", ctx = EVERYWHERE, act = .PRs_Open, also = "PR GitHub review sidebar", group = .Git},
+	{label = "palette", palette = true, does = "review the PR's files in its own worktree (asks before it fetches)", ctx = EVERYWHERE, act = .PR_Review, also = "pull request checkout worktree review files", group = .Git},
+	{label = "palette", palette = true, does = "PR review: back to the project (the review worktree stays)", ctx = EVERYWHERE, act = .PR_Leave, also = "pull request leave exit", group = .Git},
+	{label = "palette", palette = true, does = "PR review: check for a newer head and move to it (asks first)", ctx = EVERYWHERE, act = .PR_Update, also = "pull request update pull fetch new commits", group = .Git},
+	{label = "palette", palette = true, does = "PR review: remove the review worktree (asks; only when nothing would be lost)", ctx = EVERYWHERE, act = .PR_Remove, also = "pull request delete clean worktree", group = .Git},
 	{keys = {"Cmd-B", "Cmd-1"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar files explorer project JetBrains", group = .Files},
 	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
@@ -742,6 +761,9 @@ key_context :: proc(app: ^App) -> Key_Context {
 		}
 		return .Tree
 	case .Changes:
+		if app.changes.tab == .PRs {
+			return .PRs
+		}
 		hist := app.changes.tab == .History
 		q := &app.history.q if hist else &app.changes.q
 		switch q.kind {
@@ -851,6 +873,8 @@ global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 		return .Changes, true
 	case .History_Open:
 		return .History, true
+	case .PRs_Open:
+		return .PRs, true
 	case .Tree_Toggle:
 		return .Toggle_Tree, true
 	case .Reveal_Toggle:
@@ -900,6 +924,8 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		case .Changes:
 			if app.changes.tab == .History {
 				history_move(app, -len(app.history.rows))
+			} else if app.changes.tab == .PRs {
+				prs_move(app, -len(app.prs.rows))
 			} else {
 				changes_move_peek(app, -len(app.changes.rows))
 			}
