@@ -537,11 +537,13 @@ Branches: the sidebar's fourth tab (Cmd-7; Tab goes Changes, History, PRs, Branc
        gone), or bare. A branch shows its tip, date, and subject, and "in <worktree>"
        when a worktree has it checked out; this worktree's branch is first. Enter on a
        worktree reads it again (it must still be that worktree, as listed), then shows
-       it as its own project of this window (the same subfolder as this
-       project when it has it; the project already here when there is one); the
-       project shown before keeps its tabs, edits, and shell. A PR review worktree
-       resumes its review at its own pinned head (the marker is checked as the PRs tab
-       does; a newer head is only offered there). A missing or bare worktree, or this
+       it as its own project of this window at the worktree's top folder, or the
+       project already here in that worktree (a subfolder project too, not one of a
+       worktree nested in it); the project shown before keeps its tabs, edits, and
+       shell. A PR review worktree resumes its review at its own pinned head (the
+       marker is checked as the PRs tab does; a newer head is only offered there); a
+       review open here for another repository's or PR's worktree is left as it is,
+       and only an overview read for the same repository is shown in it. A missing or bare worktree, or this
        one, is not opened. Enter on a branch shows its commits in History, read from
        Git objects (nothing is checked out), with its commits' files and diffs as
        usual; History's first row names the branch, and b (or Enter on that row) goes

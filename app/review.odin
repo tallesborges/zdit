@@ -89,23 +89,31 @@ review_session_busy :: proc(s: ^Session, shell: bool) -> string {
 	return ""
 }
 
-// Shows the review worktree of `r` as a session (made now, or shown again).
+// Shows the review worktree of `r` as a session (made now, or shown again). A review is
+// one PR of one repository at one worktree: a session there that reviews another PR
+// (another number or repository) is left as it is, and only an overview read for the
+// same repository is copied, never one of another repository's PR with that number.
 review_open :: proc(st: ^State, r: nav.Prs_Request) {
 	origin := st.app.root
 	if st.app.prs.review.on {
 		origin = st.app.prs.review.origin
 	}
 	overview := ""
-	for n, d in st.app.prs.docs {
-		if n == r.number {
-			overview = string(d.text)
+	if d := nav.prs_overview_for(&st.app, r.repo, r.number); d != nil {
+		overview = string(d.text)
+	}
+	if s := session_of(st, r.path); s != nil && s.app.prs.review.on {
+		rv := &s.app.prs.review
+		if rv.number != r.number || !nav.gh_repo_same(rv.repo, r.repo) || rv.path != r.path {
+			nav.set_message(&st.app, "PR #%d: %s is open here as the review of PR #%d of %s/%s; it stays as it is (close that project to open this one)", r.number, nav.project_name(r.path), rv.number, rv.repo.owner, rv.repo.name)
+			return
 		}
 	}
 	s := project_open_unrecorded(st, r.path)
 	if s == nil {
 		return // the reason is in the message
 	}
-	if !s.app.prs.review.on || s.app.prs.review.number != r.number {
+	if !s.app.prs.review.on {
 		nav.prs_review_begin(&s.app, r, origin)
 		nav.prs_review_show_overview(&s.app, r.number, overview)
 	}

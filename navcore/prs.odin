@@ -454,6 +454,26 @@ gh_repo_free :: proc(r: ^Gh_Repo) {
 	r^ = {}
 }
 
+// Whether `a` and `b` name the same repository: host (none: github.com), owner, and
+// name, without ASCII case. An unknown one (no owner or name) is never the same.
+gh_repo_same :: proc(a, b: Gh_Repo) -> bool {
+	if len(a.owner) == 0 || len(a.name) == 0 || len(b.owner) == 0 || len(b.name) == 0 {
+		return false
+	}
+	ah := a.host if len(a.host) > 0 else "github.com"
+	bh := b.host if len(b.host) > 0 else "github.com"
+	return strings.equal_fold(ah, bh) && strings.equal_fold(a.owner, b.owner) && strings.equal_fold(a.name, b.name)
+}
+
+// The overview of PR `number` of `repo` read in this session's PRs tab, or nil: only
+// when the tab lists that repository (an overview is kept by number for the listed one).
+prs_overview_for :: proc(app: ^App, repo: Gh_Repo, number: int) -> ^Document {
+	if !app.prs.loaded || !gh_repo_same(prs_list_repo(app), repo) {
+		return nil
+	}
+	return app.prs.docs[number] or_else nil
+}
+
 // The listed PRs' base repository: the GitHub service's, else owner/name of a fixture's
 // list (no host: github.com).
 prs_list_repo :: proc(app: ^App) -> Gh_Repo {

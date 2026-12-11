@@ -16,7 +16,8 @@ import "core:unicode/utf8"
 // branch's name, then its tip, date, and subject.
 //
 // Enter on a worktree reads it again (the list can be old), then shows it as its own
-// project session in this window (made, or the one already here; the shown project keeps
+// project session in this window at its top folder (or the project already here in
+// that worktree, a subfolder project too; the shown project keeps
 // its tabs, edits, and shell). A worktree that zdit made for a PR review (its marker at
 // its PR's path, the marker's remote still pointing at its repository) resumes that
 // review at its own pinned head. A missing or bare worktree is not opened, nor a review
@@ -41,7 +42,6 @@ Branches_Status :: enum u8 {
 
 Branches_Worktree :: struct {
 	path:       string,
-	target:     string, // the folder Enter opens: the project's subfolder there when it has it, else path
 	head:       string, // its HEAD commit ("" or zeros: no commits)
 	branch:     string, // the checked-out branch's short name; "" when detached
 	detached:   bool,
@@ -85,11 +85,10 @@ Branches_Row :: struct {
 	index:   int, // into worktrees or branches
 }
 
-// What the app does next: show worktree `root` as a project session of this window, at
-// `dir` (root, or the project's subfolder there). Owned.
+// What the app does next: show `dir` as a project of this window: a worktree's own
+// folder, or a project of this window already in that worktree (branches_session). Owned.
 Branches_Open :: struct {
 	dir:  string,
-	root: string,
 	note: string,
 }
 
@@ -112,6 +111,8 @@ Branches_Job :: struct {
 	seq:       int, // Open: which Enter it is for (Branches.opening)
 	want_branch: string, // Open: the branch w was pressed on ("" a worktree row)
 	want_review: int, // Open: the PR review number the list showed (0 none)
+	roots:     []string, // Open: the projects of this window when Enter was pressed
+	session:   string, // Open: the one of them in that worktree (branches_session), or ""
 	worktrees: [dynamic]Branches_Worktree,
 	branches:  [dynamic]Branches_Branch,
 	prefix:    string, // List: the project's folder in its worktree ("sub/" or "")
@@ -313,7 +314,6 @@ branches_worktrees :: proc(j: ^Branches_Job) -> (list: [dynamic]Worktree_Entry, 
 branches_worktree_of :: proc(j: ^Branches_Job, main: string, e: Worktree_Entry, real_top: string) -> Branches_Worktree {
 	w := Branches_Worktree {
 		path     = e.path,
-		target   = e.path,
 		head     = e.head,
 		detached = e.detached,
 		bare     = e.bare,
@@ -329,14 +329,7 @@ branches_worktree_of :: proc(j: ^Branches_Job, main: string, e: Worktree_Entry, 
 	if w.missing {
 		return w
 	}
-	real := branches_real(e.path)
-	w.current = real == real_top
-	if sub := strings.trim_right(j.prefix, "/"); len(sub) > 0 {
-		t := fmt.aprintf("%s/%s", e.path, sub)
-		if os.is_dir(t) && strings.has_prefix(branches_real(t), fmt.tprintf("%s/", real)) {
-			w.target = t
-		}
-	}
+	w.current = branches_real(e.path) == real_top
 	branches_review(j, main, &w)
 	return w
 }
@@ -382,10 +375,53 @@ branches_read_open :: proc(j: ^Branches_Job) {
 			j.why = fmt.aprintf("%s changed since the list was read (its PR review marker); r reads the list again", project_name(w.path))
 		case:
 			append(&j.worktrees, w)
+			j.session = branches_session(w.path, list[:], j.roots, j.prefix)
 		}
 		return
 	}
 	j.why = fmt.aprintf("%s is not a worktree of this repository now; r reads the list again", j.path)
+}
+
+// The project of this window (`roots`) that worktree `path` holds: the one at its folder;
+// else one in a subfolder of it, not inside another worktree nested in it (`list`), the
+// one at the same subfolder as this project (`prefix`) first; else "". Paths compare by
+// their real paths, so a project opened through a link is found.
+@(private)
+branches_session :: proc(path: string, list: []Worktree_Entry, roots: []string, prefix: string) -> string {
+	context.allocator = context.temp_allocator
+	real := branches_real(path)
+	same := fmt.tprintf("%s/%s", real, strings.trim_right(prefix, "/"))
+	best, score := "", 0
+	for root in roots {
+		r := branches_real(root)
+		s := 0
+		switch {
+		case r == real:
+			s = 3
+		case r == same:
+			s = 2
+		case strings.has_prefix(r, fmt.tprintf("%s/", real)):
+			s = 1
+		}
+		if s == 0 || s <= score {
+			continue
+		}
+		if s < 3 {
+			// A subfolder inside a nested worktree is that worktree's project.
+			nested := false
+			for e in list {
+				o := branches_real(e.path)
+				if !e.bare && len(o) > len(real) && (r == o || strings.has_prefix(r, fmt.tprintf("%s/", o))) {
+					nested = true
+				}
+			}
+			if nested {
+				continue
+			}
+		}
+		best, score = root, s
+	}
+	return best
 }
 
 // The worktrees (git worktree list), the project's place in them, review markers, and
@@ -578,7 +614,6 @@ branches_stop :: proc(app: ^App) {
 
 branches_open_free :: proc(o: ^Branches_Open) {
 	delete(o.dir)
-	delete(o.root)
 	delete(o.note)
 	o^ = {}
 }
@@ -892,10 +927,11 @@ branches_click :: proc(app: ^App, row: int) {
 	branches_activate(app)
 }
 
-// Whether worktree `w` is a project of this window (its folder, or the one Enter opens).
+// Whether worktree `w` has a project of this window: its folder, or a folder in it (the
+// tag; Enter checks nested worktrees and links: branches_session).
 branches_worktree_open :: proc(app: ^App, w: Branches_Worktree) -> bool {
 	for root in app.projects.window {
-		if root == w.path || root == w.target {
+		if root == w.path || strings.has_prefix(root, fmt.tprintf("%s/", w.path)) {
 			return true
 		}
 	}
@@ -968,6 +1004,11 @@ branches_open_worktree :: proc(app: ^App, i: int, branch := "") {
 	j.path = strings.clone(w.path, a)
 	j.want_branch = strings.clone(branch, a)
 	j.want_review = w.review
+	roots := make([]string, len(app.projects.window), a)
+	for root, k in app.projects.window {
+		roots[k] = strings.clone(root, a)
+	}
+	j.roots = roots
 	b.open_seq += 1
 	j.seq = b.open_seq
 	b.opening = j.seq
@@ -994,14 +1035,15 @@ branches_take_open :: proc(app: ^App, j: ^Branches_Job) {
 			b.rows_rev += 1
 		}
 	}
-	branches_open_checked(app, w, j.main)
+	branches_open_checked(app, w, j.main, j.session)
 }
 
-// Opens worktree `w` as read just now (`main`: the main worktree): an ordinary folder as
-// its own project session (the app does it: Branches.open), a PR review worktree zdit
-// made through the review's own open path, at its pinned head.
+// Opens worktree `w` as read just now (`main`: the main worktree): an ordinary folder at
+// its own top folder, or `session`, the project of this window already in it (the app
+// does it: Branches.open); a PR review worktree zdit made through the review's own open
+// path, at its pinned head.
 @(private)
-branches_open_checked :: proc(app: ^App, w: Branches_Worktree, main: string) {
+branches_open_checked :: proc(app: ^App, w: Branches_Worktree, main: string, session := "") {
 	b := &app.branches
 	name := project_name(w.path)
 	switch {
@@ -1020,18 +1062,14 @@ branches_open_checked :: proc(app: ^App, w: Branches_Worktree, main: string) {
 		// The PR's title and address when the PRs tab lists it for the same repository;
 		// else the review opens without them and reads GitHub itself.
 		title, url: string
-		if it, ok := prs_find(app, w.review); ok && app.prs.loaded {
-			lr := prs_list_repo(app)
-			host := lr.host if len(lr.host) > 0 else "github.com"
-			if strings.equal_fold(host, repo.host) && strings.equal_fold(lr.owner, repo.owner) && strings.equal_fold(lr.name, repo.name) {
-				title, url = it.title, it.url
-			}
+		if it, ok := prs_find(app, w.review); ok && app.prs.loaded && gh_repo_same(prs_list_repo(app), repo) {
+			title, url = it.title, it.url
 		}
 		prs_ask(app, {kind = .Open, number = w.review, title = prs_clean_line(title), url = strings.clone(url), main = strings.clone(main), path = strings.clone(w.path), remote = strings.clone(m.remote), head = strings.clone(m.head), base = strings.clone(m.base), repo = gh_repo_clone(repo)})
 	case:
 		what := fmt.tprintf("branch %s", w.branch) if len(w.branch) > 0 else fmt.tprintf("detached at %s", prs_short(w.head))
 		branches_open_free(&b.open)
-		b.open = {dir = strings.clone(w.target), root = strings.clone(w.path), note = fmt.aprintf("worktree %s (%s): Cmd-Shift-O switches projects, Cmd-7 lists the worktrees", name, what)}
+		b.open = {dir = strings.clone(session if len(session) > 0 else w.path), note = fmt.aprintf("worktree %s (%s): Cmd-Shift-O switches projects, Cmd-7 lists the worktrees", name, what)}
 	}
 }
 

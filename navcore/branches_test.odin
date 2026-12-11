@@ -190,7 +190,6 @@ test_branches_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, wt[main_i].status, Branches_Status.Clean)
 	testing.expect_value(t, wt[a_i].branch, "feat-a")
 	testing.expect_value(t, wt[a_i].status, Branches_Status.Changes)
-	testing.expect_value(t, wt[a_i].target, fmt.tprintf("%s/wt-a/sub", wts))
 	testing.expect(t, wt[det_i].detached && len(wt[det_i].branch) == 0)
 	testing.expect(t, wt[gone_i].missing, "the missing worktree")
 	testing.expect_value(t, wt[gone_i].status, Branches_Status.Unknown) // never read, never clean
@@ -237,13 +236,21 @@ test_branches_tab :: proc(t: ^testing.T) {
 	handle_event(&app, Key.Enter)
 	testing.expect(t, br_wait(&app, br_opened))
 	o := branches_open_take(&app)
+	testing.expect_value(t, o.dir, fmt.tprintf("%s/wt-a", wts)) // the worktree's own folder
+	branches_open_free(&o)
+	// With a project of this window in a subfolder of wt-a, Enter goes back to it.
+	projects_set_window(&app, {fmt.tprintf("%s/sub", repo), fmt.tprintf("%s/wt-a/sub", wts)}, 0)
+	handle_event(&app, Key.Enter)
+	testing.expect(t, br_wait(&app, br_opened))
+	o = branches_open_take(&app)
 	testing.expect_value(t, o.dir, fmt.tprintf("%s/wt-a/sub", wts))
 	branches_open_free(&o)
+	projects_set_window(&app, {}, 0)
 	testing.expect(t, br_select(&app, "pr-9"))
 	handle_event(&app, 'w')
 	testing.expect(t, br_wait(&app, br_opened))
 	o = branches_open_take(&app)
-	testing.expect_value(t, o.dir, fmt.tprintf("%s/pr-9/sub", wts))
+	testing.expect_value(t, o.dir, fmt.tprintf("%s/pr-9", wts))
 	branches_open_free(&o)
 	testing.expect(t, br_select(&app, "pr-7"))
 	handle_event(&app, Key.Enter)
@@ -266,7 +273,7 @@ test_branches_tab :: proc(t: ^testing.T) {
 	handle_event(&app, 'w')
 	testing.expect(t, br_wait(&app, br_opened))
 	o = branches_open_take(&app)
-	testing.expect_value(t, o.dir, fmt.tprintf("%s/wt-a/sub", wts))
+	testing.expect_value(t, o.dir, fmt.tprintf("%s/wt-a", wts))
 	branches_open_free(&o)
 
 	// The filter: names and paths, both parts.
@@ -410,4 +417,19 @@ test_branches_gone_and_stale :: proc(t: ^testing.T) {
 	handle_event(&app, Key.Enter)
 	testing.expect_value(t, app.changes.tab, Sidebar_Tab.Branches)
 	testing.expect_value(t, len(app.history.ref), 0)
+}
+
+// Which project of the window a worktree holds: its own folder first, then one at the
+// same subfolder as this project, then another subfolder; never one inside a worktree
+// nested in it.
+@(test)
+test_branches_session_pick :: proc(t: ^testing.T) {
+	list := []Worktree_Entry{{path = "/x/repo"}, {path = "/x/repo/nested"}, {path = "/x/other"}}
+	testing.expect_value(t, branches_session("/x/repo", list, {"/x/repo/nested", "/x/repo/nested/sub"}, ""), "")
+	testing.expect_value(t, branches_session("/x/repo", list, {"/x/repo/nested", "/x/repo/docs", "/x/repo/sub"}, "sub/"), "/x/repo/sub")
+	testing.expect_value(t, branches_session("/x/repo", list, {"/x/repo/sub", "/x/repo"}, "sub/"), "/x/repo")
+	testing.expect_value(t, branches_session("/x/repo", list, {"/x/repo/docs"}, ""), "/x/repo/docs")
+	testing.expect_value(t, branches_session("/x/repo", list, {"/x/repository", "/x/other"}, ""), "")
+	testing.expect_value(t, branches_session("/x/repo/nested", list, {"/x/repo/sub", "/x/repo/nested/a"}, ""), "/x/repo/nested/a")
+	free_all(context.temp_allocator)
 }
