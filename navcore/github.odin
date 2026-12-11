@@ -21,10 +21,11 @@ GH_PAGE :: 100 // nodes per page, GitHub's most
 GH_PAGES_MAX :: 50 // pages of one list; a longer list is cut, and said so
 
 Gh_Reply :: struct {
-	started:   bool, // false: gh could not start (not installed or not on PATH)
-	exit_code: int,
-	stdout:    string,
-	stderr:    string,
+	started:     bool, // false: gh did not run
+	start_error: string, // when it did not run: why, "" when gh was not found
+	exit_code:   int,
+	stdout:      string,
+	stderr:      string,
 }
 
 // `args` come after the program name; `input`, when not empty, is the request body.
@@ -38,17 +39,19 @@ Gh_Repo :: struct {
 }
 
 Gh :: struct {
-	dir:  string, // the project's folder: gh finds the repository from it
-	repo: Gh_Repo, // empty: gh_repo_resolve fills it
-	exec: Gh_Exec, // nil: the real gh
-	data: rawptr, // for exec
-	pid:  ^i32, // optional: the running gh's pid (atomic), so another thread can stop it
-	stop: ^bool, // optional (atomic): when set, the next request is not sent
+	dir:     string, // the project's folder: gh finds the repository from it
+	repo:    Gh_Repo, // empty: gh_repo_resolve fills it
+	exec:    Gh_Exec, // nil: the real gh
+	data:    rawptr, // for exec
+	program: string, // the real gh's path; "": find_gh
+	pid:     ^i32, // optional: the running gh's pid (atomic), so another thread can stop it
+	stop:    ^bool, // optional (atomic): when set, the next request is not sent
 }
 
 Gh_Error_Kind :: enum u8 {
 	None,
 	No_Gh, // gh is not installed
+	Start, // gh is there but did not start
 	Auth, // not logged in, or the login is no longer valid
 	Scopes, // the login lacks a scope the request needs
 	Sso, // the organization needs SAML SSO authorization for the token
@@ -85,10 +88,19 @@ gh_run :: proc(g: ^Gh, args: []string, input: string, allocator: runtime.Allocat
 	return gh_exec_real(g, args, input, allocator)
 }
 
+// $ZDIT_GH, else gh in PATH, else the Homebrew folders (find_program).
+find_gh :: proc(allocator := context.allocator) -> string {
+	return find_program("gh", "ZDIT_GH", allocator)
+}
+
 @(private = "file")
 gh_exec_real :: proc(g: ^Gh, args: []string, input: string, allocator: runtime.Allocator) -> Gh_Reply {
+	program := g.program if len(g.program) > 0 else find_gh(context.temp_allocator)
+	if len(program) == 0 {
+		return {}
+	}
 	argv := make([dynamic]string, context.temp_allocator)
-	append(&argv, "gh")
+	append(&argv, program)
 	append(&argv, ..args)
 	if len(input) > 0 {
 		tmp, _ := os.temp_directory(context.temp_allocator)
@@ -125,7 +137,10 @@ gh_spawn :: proc(g: ^Gh, argv: []string, allocator: runtime.Allocator) -> Gh_Rep
 	if err != nil {
 		delete(out, allocator)
 		delete(errb, allocator)
-		return {}
+		if err == .Not_Exist {
+			return {}
+		}
+		return {start_error = fmt.aprintf("%s: %s", argv[0], os.error_string(err), allocator = allocator)}
 	}
 	return {started = true, exit_code = state.exit_code if state.exited else -1, stdout = string(out), stderr = string(errb)}
 }
@@ -177,8 +192,11 @@ gh_classify :: proc(g: ^Gh, text: string, type: string, allocator: runtime.Alloc
 }
 
 gh_reply_error :: proc(g: ^Gh, r: Gh_Reply, allocator: runtime.Allocator) -> Gh_Error {
+	if !r.started && len(r.start_error) > 0 {
+		return {.Start, fmt.aprintf("The GitHub CLI (gh) did not start: %s", r.start_error, allocator = allocator)}
+	}
 	if !r.started {
-		return gh_error(.No_Gh, "The GitHub CLI (gh) is not installed. Install it (brew install gh), then run: gh auth login", allocator)
+		return gh_error(.No_Gh, "The GitHub CLI (gh) is not installed: zdit looked in PATH, /opt/homebrew/bin, and /usr/local/bin. Install it (brew install gh) or set ZDIT_GH to its path, then run: gh auth login", allocator)
 	}
 	if gh_stopped(g) {
 		return gh_error(.Stopped, "stopped", allocator)

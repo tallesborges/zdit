@@ -31,6 +31,43 @@ foreign libc {
 	posix_spawn_file_actions_destroy :: proc(fa: ^rawptr) -> posix.Errno ---
 }
 
+// The full path of program `name`: $<env_var> when set ("" when that is not a file),
+// else the first executable `name` in $PATH, else the Homebrew folders. An app started
+// from Finder, the Dock, or a launcher gets launchd's short PATH, without
+// /opt/homebrew/bin, so a plain name that works in a terminal is not found there.
+find_program :: proc(name, env_var: string, allocator := context.allocator) -> string {
+	override, has_override := os.lookup_env(env_var, context.temp_allocator)
+	path, _ := os.lookup_env("PATH", context.temp_allocator)
+	return find_program_in(name, override if has_override else "", has_override, path, PROGRAM_FALLBACK_DIRS, allocator)
+}
+
+PROGRAM_FALLBACK_DIRS :: []string{"/opt/homebrew/bin", "/usr/local/bin"}
+
+find_program_in :: proc(name, override: string, has_override: bool, path: string, fallback_dirs: []string, allocator := context.allocator) -> string {
+	if has_override {
+		return strings.clone(override, allocator) if os.exists(override) && !os.is_dir(override) else ""
+	}
+	try :: proc(dir, name: string) -> (string, bool) {
+		if len(dir) == 0 {
+			return "", false
+		}
+		p := strings.concatenate({dir, "/", name}, context.temp_allocator)
+		cp := strings.clone_to_cstring(p, context.temp_allocator)
+		return p, os.exists(p) && !os.is_dir(p) && posix.access(cp, {.X_OK}) == .OK
+	}
+	for dir in strings.split(path, ":", context.temp_allocator) {
+		if p, ok := try(dir, name); ok {
+			return strings.clone(p, allocator)
+		}
+	}
+	for dir in fallback_dirs {
+		if p, ok := try(dir, name); ok {
+			return strings.clone(p, allocator)
+		}
+	}
+	return ""
+}
+
 // Like os.process_start: command[0] is looked up in PATH when it has no slash, a nil
 // stdin, stdout, or stderr is /dev/null, and a nil env is this process's environment.
 // Unlike it, the child gets only those three files.

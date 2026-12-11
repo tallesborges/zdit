@@ -478,7 +478,7 @@ pr_current_number :: proc(g: ^Gh, scratch, allocator: runtime.Allocator) -> (int
 	if !r.started || r.exit_code != 0 {
 		e := gh_reply_error(g, r, allocator)
 		#partial switch e.kind {
-		case .No_Gh, .Auth, .Scopes, .Sso, .Network, .Rate_Limit, .Stopped:
+		case .No_Gh, .Start, .Auth, .Scopes, .Sso, .Network, .Rate_Limit, .Stopped:
 			return 0, e
 		}
 		return 0, {} // no PR for this branch, or no branch (a detached HEAD)

@@ -73,34 +73,9 @@ grep_set_rg :: proc(app: ^App, path: string) {
 	app.grep.w.resolved = true
 }
 
-// $ZDIT_RG, else rg on $PATH, else the Homebrew locations (a Finder launch has a
-// minimal PATH).
+// $ZDIT_RG, else rg on $PATH, else the Homebrew folders (find_program).
 find_rg :: proc(allocator := context.allocator) -> string {
-	if p, ok := os.lookup_env("ZDIT_RG", context.temp_allocator); ok {
-		return strings.clone(p, allocator) if is_file(p) else ""
-	}
-	if path, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for dir in strings.split(path, ":", context.temp_allocator) {
-			if len(dir) == 0 {
-				continue
-			}
-			p := strings.concatenate({dir, "/rg"}, context.temp_allocator)
-			if is_file(p) {
-				return strings.clone(p, allocator)
-			}
-		}
-	}
-	for p in ([]string{"/opt/homebrew/bin/rg", "/usr/local/bin/rg"}) {
-		if is_file(p) {
-			return strings.clone(p, allocator)
-		}
-	}
-	return ""
-}
-
-@(private)
-is_file :: proc(p: string) -> bool {
-	return os.exists(p) && !os.is_dir(p)
+	return find_program("rg", "ZDIT_RG", allocator)
 }
 
 open_grep :: proc(app: ^App) {

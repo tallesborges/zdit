@@ -880,7 +880,8 @@ Terminal: Cmd-J (or the >_ button in the status bar) shows a shell in a panel un
   --bench     headless: file list, fuzzy match, tree build, project symbol index, and
               file load timings
 Env: ZDIT_FONT_SIZE (points), ZDIT_GHOSTTY_CONFIG (terminal settings file),
-     ZDIT_RECENT_PROJECTS (the recent projects file),
+     ZDIT_RECENT_PROJECTS (the recent projects file), ZDIT_GH (the gh program for the
+     PRs tab; default: gh in PATH, else /opt/homebrew/bin, else /usr/local/bin),
      ZDIT_FONTS (jetbrains-sf, the default: JetBrains Mono for code, SF Pro for names,
      paths, and labels in the tree and the lists; system: SF Mono everywhere, the
      earlier look. JetBrains Mono is built in; if it cannot be read, SF Mono is used).`)
