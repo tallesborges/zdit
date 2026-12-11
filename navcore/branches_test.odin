@@ -1,8 +1,10 @@
 package navcore
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -439,6 +441,188 @@ test_branches_session_pick :: proc(t: ^testing.T) {
 	testing.expect_value(t, branches_session("/x/repo", list, {"/x/repository", "/x/other"}, ""), "")
 	testing.expect_value(t, branches_session("/x/repo/nested", list, {"/x/repo/sub", "/x/repo/nested/a"}, ""), "/x/repo/nested/a")
 	free_all(context.temp_allocator)
+}
+
+@(private = "file")
+BR_SMALL_SCRIPT :: `set -e
+git init -q -b main repo
+cd repo
+git config user.email me@example.com
+git config user.name Me
+git config commit.gpgsign false
+mkdir -p sub
+printf 'one\n' > sub/a.txt
+git add -A
+git commit -q -m 'Start'
+git worktree add -q -b feat-a ../repo-worktrees/wt-a
+`
+
+// Every listed worktree's status is read, and no job runs.
+@(private = "file")
+br_statuses_read :: proc(app: ^App) -> bool {
+	if !br_idle(app) {
+		return false
+	}
+	for w in app.branches.worktrees {
+		if !w.missing && !w.bare && (w.status == .Unknown || w.status == .Reading) {
+			return false
+		}
+	}
+	return true
+}
+
+// A file change as the watcher records it (the test stops the real watcher).
+@(private = "file")
+br_file_event :: proc(app: ^App, rel: string) {
+	w := &app.watcher
+	sync.mutex_lock(&w.mutex)
+	append(&w.pending, Change{strings.clone(rel, runtime.heap_allocator()), 0})
+	sync.mutex_unlock(&w.mutex)
+}
+
+// This project's worktree.
+@(private = "file")
+br_current :: proc(app: ^App) -> ^Branches_Worktree {
+	for &w in app.branches.worktrees {
+		if w.current {
+			return &w
+		}
+	}
+	return nil
+}
+
+// While the Branches tab is not shown (never opened, another sidebar tab, the sidebar
+// hidden), file and Git changes start no Git read: the list and this worktree's status
+// are only marked old, and showing the tab reads them once. A read that runs when the
+// tab is hidden finishes, and a change during it is read on the next show. The tab
+// shown without the keyboard still reads.
+@(test)
+test_branches_hidden_reads :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	made, derr := os.make_directory_temp(tmp, "zdit-branches-hidden-*", context.allocator)
+	if !testing.expect(t, derr == nil) {
+		return
+	}
+	defer {
+		_ = os.remove_all(made)
+		delete(made)
+	}
+	real, _ := br_sh(made, "pwd -P")
+	top := strings.trim_space(real)
+	if out, ok := br_sh(top, BR_SMALL_SCRIPT); !testing.expectf(t, ok, "fixture: %s", out) {
+		return
+	}
+	repo := fmt.tprintf("%s/repo", top)
+	app: App
+	app_init(&app, repo)
+	defer app_destroy(&app)
+	set_viewport(&app, 40, 100, 40)
+	changes_set_rows(&app, 60)
+	if !testing.expect(t, br_wait(&app, proc(app: ^App) -> bool {return app.files_done && app.watch_started})) {
+		return
+	}
+	watcher_stop(&app.watcher) // only the events below
+	b := &app.branches
+	changes_and_git :: proc(app: ^App) {
+		for _ in 0 ..< 3 {
+			br_file_event(app, "sub/a.txt")
+			sync.atomic_store(&app.watcher.git_changed, true)
+			app_tick(app)
+		}
+	}
+
+	// Never shown, with the Changes tab shown: Changes reads again, Branches does not.
+	handle_event(&app, Key.Changes)
+	before := app.changes.refreshes
+	testing.expect(t, br_wait(&app, proc(app: ^App) -> bool {return app.changes.job == nil}))
+	changes_and_git(&app)
+	testing.expect(t, app.changes.refreshes > before, "Changes reads again")
+	testing.expect_value(t, b.reads, 0)
+	testing.expect_value(t, b.stat_reads, 0)
+	testing.expect_value(t, len(b.jobs), 0)
+
+	// Shown: the list and both statuses.
+	handle_event(&app, Key.Branches)
+	if !testing.expect(t, br_wait(&app, br_statuses_read)) {
+		return
+	}
+	testing.expect_value(t, b.reads, 1)
+	testing.expect_value(t, b.stat_reads, 2)
+	if cur := br_current(&app); testing.expect(t, cur != nil) {
+		testing.expect_value(t, cur.status, Branches_Status.Clean)
+	}
+
+	// Another tab: this worktree gets a local change, and many events come; none reads.
+	handle_event(&app, Key.Tab)
+	testing.expect(t, app.changes.shown && app.changes.tab == .Changes)
+	_, wok := br_sh(repo, "printf 'two\\n' >> sub/a.txt")
+	testing.expect(t, wok)
+	changes_and_git(&app)
+	testing.expect_value(t, b.reads, 1)
+	testing.expect_value(t, b.stat_reads, 2)
+	testing.expect_value(t, len(b.jobs), 0)
+	testing.expect(t, b.dirty, "the list is marked old")
+	testing.expect_value(t, br_current(&app).status, Branches_Status.Unknown)
+
+	// Shown again: one list read, then each status once (not this one twice).
+	handle_event(&app, Key.Branches)
+	if !testing.expect(t, br_wait(&app, br_statuses_read)) {
+		return
+	}
+	testing.expect_value(t, b.reads, 2)
+	testing.expect_value(t, b.stat_reads, 4)
+	testing.expect_value(t, br_current(&app).status, Branches_Status.Changes)
+
+	// Hidden and shown with nothing changed: nothing is read.
+	handle_event(&app, Key.Branches)
+	testing.expect(t, !app.changes.shown)
+	for _ in 0 ..< 5 {
+		app_tick(&app)
+	}
+	handle_event(&app, Key.Branches)
+	testing.expect(t, branches_shown(&app))
+	for _ in 0 ..< 5 {
+		app_tick(&app)
+	}
+	testing.expect_value(t, b.reads, 2)
+	testing.expect_value(t, b.stat_reads, 4)
+	testing.expect_value(t, len(b.jobs), 0)
+
+	// A status read runs when the sidebar is hidden, and a file changes then: the read
+	// finishes, its result is old, and no read starts until the tab is shown.
+	_, cok := br_sh(repo, "printf 'one\\n' > sub/a.txt")
+	testing.expect(t, cok)
+	br_file_event(&app, "sub/a.txt")
+	app_tick(&app)
+	testing.expect_value(t, b.stat_reads, 5)
+	testing.expect_value(t, br_current(&app).status, Branches_Status.Reading)
+	handle_event(&app, Key.Branches)
+	testing.expect(t, !app.changes.shown)
+	br_file_event(&app, "sub/a.txt")
+	app_tick(&app)
+	testing.expect(t, br_wait(&app, proc(app: ^App) -> bool {return len(app.branches.jobs) == 0}))
+	for _ in 0 ..< 5 {
+		app_tick(&app)
+	}
+	testing.expect_value(t, b.stat_reads, 5)
+	testing.expect_value(t, br_current(&app).status, Branches_Status.Unknown)
+	handle_event(&app, Key.Branches)
+	if !testing.expect(t, br_wait(&app, br_statuses_read)) {
+		return
+	}
+	testing.expect_value(t, b.reads, 2)
+	testing.expect_value(t, b.stat_reads, 6)
+	testing.expect_value(t, br_current(&app).status, Branches_Status.Clean)
+
+	// Shown without the keyboard: a change is read.
+	handle_event(&app, Key.Escape)
+	testing.expect(t, branches_shown(&app) && app.mode != .Changes)
+	br_file_event(&app, "sub/a.txt")
+	app_tick(&app)
+	testing.expect_value(t, b.stat_reads, 7)
+	testing.expect(t, br_wait(&app, br_statuses_read))
+	testing.expect_value(t, br_current(&app).status, Branches_Status.Clean)
+	testing.expect_value(t, b.reads, 2)
 }
 
 // Two worktrees with the same folder name are told apart by the folder above them.

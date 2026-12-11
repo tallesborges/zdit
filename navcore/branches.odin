@@ -31,6 +31,8 @@ import "core:unicode/utf8"
 // removes, checks out, prunes, or fetches. Every read runs on a worker thread; a result
 // applies only to the read it belongs to (gen), and a worktree's status only to the same
 // worktree of that read. A status that was not read is shown as not known, never clean.
+// While the tab is not shown, no read starts: a change only marks the list or this
+// worktree's status old, and showing the tab reads what is old once.
 
 BRANCHES_STATUS_JOBS :: 2 // worktree status reads at a time
 
@@ -145,6 +147,7 @@ Branches :: struct {
 	opening:   int, // the Open read the last Enter or w asked for (its seq); 0 none
 	open_seq:  int,
 	reads:     int, // list reads started (tests and diagnostics)
+	stat_reads: int, // worktree status reads started (tests and diagnostics)
 	dirty:     bool, // HEAD, refs, or the index changed since the last read
 	q:         Side_Query, // the filter (/): kind .Filter or .None; kept while the tab is hidden
 	open:      Branches_Open,
@@ -628,8 +631,8 @@ branches_open_take :: proc(app: ^App) -> Branches_Open {
 	return o
 }
 
-// Takes finished jobs; starts a read when the list is old and the tab is shown, and the
-// status reads that wait. Returns true when the screen may change.
+// Takes finished jobs; while the tab is shown, starts a read when the list is old, and
+// the status reads that wait. Returns true when the screen may change.
 @(private)
 branches_poll :: proc(app: ^App) -> bool {
 	b := &app.branches
@@ -729,10 +732,14 @@ branches_status_stale :: proc(app: ^App) {
 	}
 }
 
-// Starts the status reads that wait, BRANCHES_STATUS_JOBS at a time, in list order.
+// Starts the status reads that wait, BRANCHES_STATUS_JOBS at a time, in list order,
+// while the tab is shown; not while a list read runs (its list is read again).
 @(private)
 branches_status_tick :: proc(app: ^App) {
 	b := &app.branches
+	if !branches_shown(app) || branches_reading(app) {
+		return
+	}
 	running := 0
 	for j in b.jobs {
 		running += 1 if j.kind == .Status else 0
@@ -752,6 +759,7 @@ branches_status_tick :: proc(app: ^App) {
 		j.index = i
 		j.path = strings.clone(w.path, virtual.arena_allocator(&j.arena))
 		w.status = .Reading
+		b.stat_reads += 1
 		branches_job_start(app, j)
 		running += 1
 	}
