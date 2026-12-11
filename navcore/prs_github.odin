@@ -117,6 +117,8 @@ prs_detail_of :: proc(d: Pr_Detail, a: runtime.Allocator) -> Prs_Detail {
 			body      = p.body,
 			at        = p.at,
 			state     = p.state,
+			commit    = p.commit,
+			inline    = p.inline,
 			minimized = p.minimized,
 		}
 	}

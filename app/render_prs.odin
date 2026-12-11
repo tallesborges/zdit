@@ -117,15 +117,19 @@ build_prs :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 			num := fmt.tprintf("#%d", it.number)
 			w := push_ui_str(r, num, x0, y, C_FG if selected else C_ACCENT)
 			avail := right - x0 - w - cw / 2
-			tag, tcolor := prs_tag(it)
+			lead, tag, tcolor := prs_tag(it)
 			if p.review.on && p.review.number == it.number {
-				tag, tcolor = "reviewing", C_ACCENT
+				lead, tag, tcolor = "", "reviewing", C_ACCENT
 			}
 			if len(tag) > 0 {
 				tw := ui_width(gc, tag)
-				if avail - tw - cw >= 8 * cw {
+				lw := ui_width(gc, lead) if len(lead) > 0 else 0
+				if avail - lw - tw - cw >= 8 * cw {
+					if lw > 0 {
+						push_ui_str(r, lead, right - tw - lw, y, C_FG if selected else C_DIM)
+					}
 					push_ui_str(r, tag, right - tw, y, C_FG if selected else tcolor)
-					avail -= tw + cw
+					avail -= lw + tw + cw
 				}
 			}
 			push_ui_clipped(r, nav.prs_clean_line(it.title, context.temp_allocator), x0 + w + cw / 2, y, C_FG, max(avail, cw))
@@ -144,15 +148,21 @@ build_prs :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 	build_pane_bar(r, app, l)
 }
 
-// The short state at a PR row's right: draft, approved, changes, or "".
-prs_tag :: proc(it: nav.Prs_Item) -> (string, Color) {
-	switch {
-	case it.draft:
-		return "draft", C_DIM
-	case it.review_decision == "APPROVED":
-		return "approved", C_PR_APPROVED
-	case it.review_decision == "CHANGES_REQUESTED":
-		return "changes", C_PR_CHANGES
+// The short state at a PR row's right: GitHub's review decision (approved, changes) and,
+// apart from it, whether the PR is a draft: "draft · " as `lead`, or "draft" alone.
+prs_tag :: proc(it: nav.Prs_Item) -> (lead, tag: string, color: Color) {
+	switch it.review_decision {
+	case "APPROVED":
+		tag, color = "approved", C_PR_APPROVED
+	case "CHANGES_REQUESTED":
+		tag, color = "changes", C_PR_CHANGES
 	}
-	return "", C_DIM
+	switch {
+	case !it.draft:
+	case len(tag) > 0:
+		lead = "draft · "
+	case:
+		tag, color = "draft", C_DIM
+	}
+	return
 }

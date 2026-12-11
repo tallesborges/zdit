@@ -287,7 +287,7 @@ gh_detail_overview_threads_files :: proc(t: ^testing.T) {
 	detail := fmt.aprintf(`{{"data":{{"repository":{{"pullRequest":%s}}}}}}`, pr_node(4, fmt.tprintf(`,"body":"PR text","createdAt":"2026-01-01T00:00:00Z","viewerDidAuthor":false,"maintainerCanModify":true,"additions":5,"deletions":2,"changedFiles":3,` +
 		`"files":{{"pageInfo":{{"hasNextPage":true,"endCursor":"f1"}},"nodes":[{{"path":"a.odin","changeType":"MODIFIED","additions":4,"deletions":1,"viewerViewedState":"VIEWED"}},{{"path":"b.odin","changeType":"DELETED","additions":0,"deletions":1,"viewerViewedState":"DISMISSED"}}]}},` +
 		`"comments":{{"pageInfo":{{"hasNextPage":false,"endCursor":"x"}},"nodes":[{{"id":"IC2","body":"later","createdAt":"2026-01-04T00:00:00Z","url":"u","author":null,"viewerDidAuthor":false,"isMinimized":true}},{{"id":"IC1","body":"hello","createdAt":"2026-01-02T00:00:00Z","url":"u","author":{{"login":"bob"}},"viewerDidAuthor":false,"isMinimized":false}}]}},` +
-		`"reviews":{{"pageInfo":{{"hasNextPage":false,"endCursor":"x"}},"nodes":[{{"id":"R1","state":"APPROVED","body":"","submittedAt":"2026-01-03T00:00:00Z","createdAt":"2026-01-03T00:00:00Z","url":"u","author":{{"login":"bob"}},"viewerDidAuthor":false,"commit":{{"oid":"%s"}}}},{{"id":"RP","state":"PENDING","body":"","submittedAt":null,"createdAt":"2026-01-05T00:00:00Z","url":"u","author":{{"login":"me"}},"viewerDidAuthor":true,"commit":{{"oid":"%s"}}}}]}},` +
+		`"reviews":{{"pageInfo":{{"hasNextPage":false,"endCursor":"x"}},"nodes":[{{"id":"R1","state":"APPROVED","body":"","submittedAt":"2026-01-03T00:00:00Z","createdAt":"2026-01-03T00:00:00Z","url":"u","author":{{"login":"bob"}},"viewerDidAuthor":false,"commit":{{"oid":"%s"}},"comments":{{"totalCount":2}}}},{{"id":"RP","state":"PENDING","body":"","submittedAt":null,"createdAt":"2026-01-05T00:00:00Z","url":"u","author":{{"login":"me"}},"viewerDidAuthor":true,"commit":{{"oid":"%s"}}}}]}},` +
 		`"reviewThreads":{{"pageInfo":{{"hasNextPage":false,"endCursor":"x"}},"nodes":[%s,%s]}},` +
 		`"pending":{{"nodes":[%s]}}`, HEAD, HEAD, t1, t2, pending_node_json("RP", HEAD, `{"id":"C9","path":"b.odin","line":null,"startLine":null,"body":"draft","replyTo":null}`))))
 	f: Fake
@@ -316,6 +316,8 @@ gh_detail_overview_threads_files :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.conversation[1].id, "R1")
 	testing.expect_value(t, d.conversation[1].kind, Pr_Post_Kind.Review)
 	testing.expect_value(t, d.conversation[1].state, "APPROVED")
+	testing.expect_value(t, d.conversation[1].body, "") // an approval without a comment is kept
+	testing.expect_value(t, d.conversation[1].inline, 2)
 	testing.expect_value(t, d.conversation[2].author, "")
 	testing.expect(t, d.conversation[2].minimized)
 

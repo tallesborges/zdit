@@ -73,6 +73,8 @@ Prs_Post :: struct {
 	body:      string, // Markdown
 	at:        string, // ISO 8601
 	state:     string, // a review's: APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
+	commit:    string, // a review's commit
+	inline:    int, // a review's inline comments (they are in the inline threads)
 	minimized: bool,
 }
 
@@ -845,17 +847,14 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail, in_review := false
 	fmt.sbprintf(b, "# %s (#%d)\n\n", prs_clean_line(d.title, ta), d.number)
 	state := prs_state_name(d.summary)
 	author := prs_clean_line(d.author, ta)
-	fmt.sbprintf(b, "**%s** · %s · `%s` → `%s`", state, fmt.tprintf("@%s", author) if len(author) > 0 else "a deleted account", prs_code(d.head_ref), prs_code(d.base_ref))
+	fmt.sbprintf(b, "**%s** · by %s · `%s` → `%s`", state, fmt.tprintf("@%s", author) if len(author) > 0 else "a deleted account", prs_code(d.head_ref), prs_code(d.base_ref))
 	if d.cross_repo {
 		fmt.sbprintf(b, " (fork `%s`)", prs_code(d.head_repo) if len(d.head_repo) > 0 else "deleted")
 	}
 	strings.write_string(b, "\n\n")
 	fmt.sbprintf(b, "- Head `%s` · %d %s, +%d −%d\n", prs_short(d.head_oid), d.changed_files, "file" if d.changed_files == 1 else "files", d.additions, d.deletions)
-	strings.write_string(b, "- ")
-	if dec := prs_decision_name(d.review_decision); len(dec) > 0 {
-		fmt.sbprintf(b, "%s · ", dec)
-	}
-	fmt.sbprintf(b, "opened %s · updated %s\n", prs_date(d.created_at), prs_date(d.updated_at))
+	fmt.sbprintf(b, "- Opened %s · updated %s\n", prs_date(d.created_at), prs_date(d.updated_at))
+	prs_overview_reviews(b, d)
 	if len(d.url) > 0 {
 		fmt.sbprintf(b, "- <%s>\n", prs_clean_line(d.url, ta))
 	}
@@ -870,9 +869,18 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail, in_review := false
 	} else {
 		prs_untrusted(b, d.body)
 	}
-	fmt.sbprintf(b, "## Conversation (%d)\n\n", len(d.conversation))
+	comments, reviews := 0, 0
+	for post in d.conversation {
+		if post.review {
+			reviews += 1
+		} else {
+			comments += 1
+		}
+	}
 	if len(d.conversation) == 0 {
-		strings.write_string(b, "_No comments or reviews yet._\n\n")
+		strings.write_string(b, "## Conversation\n\n_No comments or reviews yet._\n\n")
+	} else {
+		fmt.sbprintf(b, "## Conversation (%d %s, %d %s)\n\n", comments, "comment" if comments == 1 else "comments", reviews, "review" if reviews == 1 else "reviews")
 	}
 	for post in d.conversation {
 		who := prs_clean_line(post.author, ta)
@@ -883,35 +891,102 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail, in_review := false
 		}
 		what := "commented"
 		if post.review {
-			switch post.state {
-			case "APPROVED":
-				what = "approved"
-			case "CHANGES_REQUESTED":
-				what = "requested changes"
-			case "DISMISSED":
-				what = "reviewed (dismissed)"
-			case:
-				what = "reviewed"
-			}
+			what = prs_review_verb(post.state)
 		}
-		fmt.sbprintf(b, "### %s %s · %s\n\n", who, what, prs_date(post.at))
+		fmt.sbprintf(b, "### %s %s%s · %s\n\n", who, what, prs_review_older(d, post), prs_date(post.at))
 		switch {
 		case post.minimized:
 			strings.write_string(b, "_Hidden on GitHub._\n\n")
 		case len(strings.trim_space(post.body)) == 0:
 			if !post.review {
 				strings.write_string(b, "_Empty._\n\n")
+			} else if post.inline == 0 {
+				strings.write_string(b, "_No comment._\n\n")
 			}
 		case:
 			prs_untrusted(b, post.body)
 		}
+		if post.review && post.inline > 0 && !post.minimized {
+			fmt.sbprintf(b, "_%d inline %s: with the files in the review._\n\n", post.inline, "comment" if post.inline == 1 else "comments")
+		}
 	}
 	if d.threads > 0 && !in_review {
-		fmt.sbprintf(b, "---\n\nInline review threads: %d (%d open). They show with the files in the review.\n", d.threads, d.open_threads)
+		fmt.sbprintf(b, "---\n\nInline review threads: %d (%d open), on lines of the files. They are not in the conversation count; they show with the files in the review.\n", d.threads, d.open_threads)
 	}
 	if d.cut {
 		strings.write_string(b, "\nSome lists were longer than zdit reads; GitHub shows all of them.\n")
 	}
+}
+
+// The review state, apart from the lifecycle (Draft, Open) above it: GitHub's decision
+// for the whole PR, then each reviewer's latest approval or change request. As on
+// GitHub, a later review that only comments does not replace it.
+@(private)
+prs_overview_reviews :: proc(b: ^strings.Builder, d: Prs_Detail) {
+	latest := make([dynamic]Prs_Post, context.temp_allocator)
+	outer: for post in d.conversation {
+		if !post.review {
+			continue
+		}
+		switch post.state {
+		case "APPROVED", "CHANGES_REQUESTED", "DISMISSED":
+		case:
+			continue
+		}
+		for &l in latest {
+			if l.author == post.author {
+				l = post
+				continue outer
+			}
+		}
+		append(&latest, post)
+	}
+	dec := prs_decision_name(d.review_decision)
+	if len(dec) == 0 && len(latest) == 0 {
+		return
+	}
+	if len(dec) > 0 {
+		fmt.sbprintf(b, "- Review decision (GitHub's, for the whole PR): %s", dec)
+		if d.draft && d.state == "OPEN" {
+			strings.write_string(b, "; the PR is still a draft")
+		}
+		strings.write_string(b, "\n")
+	}
+	strings.write_string(b, "- Latest reviews: ")
+	if len(latest) == 0 {
+		strings.write_string(b, "no approvals or change requests")
+	}
+	for l, i in latest {
+		who := prs_clean_line(l.author, context.temp_allocator)
+		fmt.sbprintf(b, "%s%s %s%s", " · " if i > 0 else "", fmt.tprintf("@%s", who) if len(who) > 0 else "a deleted account", prs_review_verb(l.state), prs_review_older(d, l))
+	}
+	strings.write_string(b, "\n")
+}
+
+@(private)
+prs_review_verb :: proc(state: string) -> string {
+	switch state {
+	case "APPROVED":
+		return "approved"
+	case "CHANGES_REQUESTED":
+		return "requested changes"
+	case "DISMISSED":
+		return "reviewed (dismissed)"
+	}
+	return "reviewed"
+}
+
+// " (on an older commit `abc1234`)" for an approval or change request that is not on the
+// PR's head, or "".
+@(private)
+prs_review_older :: proc(d: Prs_Detail, post: Prs_Post) -> string {
+	if !post.review || (post.state != "APPROVED" && post.state != "CHANGES_REQUESTED") {
+		return ""
+	}
+	if !review_oid_ok(post.commit) || !review_oid_ok(d.head_oid) || post.commit == d.head_oid {
+		return ""
+	}
+	return fmt.tprintf(" (on an older commit `%s`)", prs_short(post.commit))
 }
 
 @(private)

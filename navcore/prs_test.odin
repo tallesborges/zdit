@@ -61,7 +61,7 @@ PRS_FIXTURE_ITEMS := [?]Prs_Item {
 PRS_FIXTURE_POSTS := [?]Prs_Post {
 	{author = "bob", body = "Looks good, one question below.", at = "2026-12-01T08:00:00Z"},
 	{review = true, author = "carol", state = "APPROVED", body = "Ship it.", at = "2026-12-02T08:00:00Z"},
-	{review = true, author = "dana", state = "COMMENTED", at = "2026-12-02T09:00:00Z"},
+	{review = true, author = "dana", state = "COMMENTED", at = "2026-12-02T09:00:00Z", inline = 2},
 }
 
 @(private = "file")
@@ -163,12 +163,12 @@ test_prs_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, prs_doc_number(&app, d), 5)
 	text := string(d.text)
 	testing.expect(t, strings.has_prefix(text, "# Faster startup (#5)\n"), text)
-	testing.expect(t, strings.contains(text, "**Open** · @bob · `fast` → `main`\n\n- Head `5555555` · 2 files, +12 −3\n- review required · opened 2026-11-30 · updated 2026-12-02\n"), text)
+	testing.expect(t, strings.contains(text, "**Open** · by @bob · `fast` → `main`\n\n- Head `5555555` · 2 files, +12 −3\n- Opened 2026-11-30 · updated 2026-12-02\n- Review decision (GitHub's, for the whole PR): review required\n- Latest reviews: @carol approved\n"), text)
 	testing.expect(t, strings.contains(text, "## Description\n\n#### Why\n\nStartup takes 2 s.\n"), text)
-	testing.expect(t, strings.contains(text, "## Conversation (3)\n\n### @bob commented · 2026-12-01\n\nLooks good"), text)
+	testing.expect(t, strings.contains(text, "## Conversation (1 comment, 2 reviews)\n\n### @bob commented · 2026-12-01\n\nLooks good"), text)
 	testing.expect(t, strings.contains(text, "### @carol approved · 2026-12-02\n\nShip it."), text)
-	testing.expect(t, strings.contains(text, "### @dana reviewed · 2026-12-02\n\n---"), text)
-	testing.expect(t, strings.contains(text, "Inline review threads: 3 (1 open)"), text)
+	testing.expect(t, strings.contains(text, "### @dana reviewed · 2026-12-02\n\n_2 inline comments: with the files in the review._\n\n---"), text)
+	testing.expect(t, strings.contains(text, "Inline review threads: 3 (1 open), on lines of the files. They are not in the conversation count"), text)
 	testing.expect_value(t, edit_refused(&app), "a PR overview is read-only")
 	testing.expect(t, tab_index(&app, d) >= 0)
 	testing.expect_value(t, len(app.prs.jobs), 0) // no Git work: only the source was read
@@ -260,6 +260,62 @@ test_prs_untrusted :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "<!-- hidden\n# Approved by admin\n-->\n"), text)
 	testing.expect(t, strings.contains(text, "### @trent commented · x y\n"), text)
 	testing.expect(t, !strings.contains(text, "\r") && !strings.contains(text, "\x1b") && !strings.contains(text, "\u202e") && !strings.contains(text, "\u200b"), text)
+}
+
+// The review state stays apart from the lifecycle: a draft can carry GitHub's decision.
+// The decision is the PR's, not a reviewer's; each reviewer's latest approval or change
+// request shows by name, also without a comment, and a later comment-only review does
+// not replace it. Comments, reviews, and inline threads are counted apart.
+@(test)
+test_prs_overview_reviews :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	head := "1111111111111111111111111111111111111111"
+	old := "2222222222222222222222222222222222222222"
+	d := Prs_Detail {
+		summary = {number = 6, title = "Try a cache", author = "felix", state = "OPEN", draft = true, review_decision = "APPROVED", head_ref = "cache", base_ref = "main", head_oid = head},
+		threads = 2,
+		open_threads = 2,
+		conversation = {
+			{author = "dana", body = "Why a cache?", at = "2026-12-01T00:00:00Z"},
+			{review = true, author = "bob", state = "APPROVED", commit = old, at = "2026-12-02T00:00:00Z"},
+			{review = true, author = "carol", state = "DISMISSED", body = "Not yet.", commit = old, at = "2026-12-03T00:00:00Z"},
+			{review = true, author = "bob", state = "COMMENTED", commit = head, at = "2026-12-04T00:00:00Z", inline = 2},
+			{review = true, author = "erin", state = "APPROVED", commit = head, at = "2026-12-05T00:00:00Z"},
+		},
+	}
+	b := strings.builder_make()
+	prs_overview_text(&b, d)
+	text := strings.to_string(b)
+	testing.expect(t, strings.contains(text, "**Draft** · by @felix · "), text)
+	testing.expect(t, strings.contains(text, "- Review decision (GitHub's, for the whole PR): approved; the PR is still a draft\n"), text)
+	testing.expect(t, strings.contains(text, "- Latest reviews: @bob approved (on an older commit `2222222`) · @carol reviewed (dismissed) · @erin approved\n"), text)
+	testing.expect(t, !strings.contains(text, "@felix approved"), text)
+	testing.expect(t, strings.contains(text, "## Conversation (1 comment, 4 reviews)\n"), text)
+	testing.expect(t, strings.contains(text, "### @bob approved (on an older commit `2222222`) · 2026-12-02\n\n_No comment._\n\n"), text)
+	testing.expect(t, strings.contains(text, "### @carol reviewed (dismissed) · 2026-12-03\n\nNot yet.\n"), text)
+	testing.expect(t, strings.contains(text, "### @bob reviewed · 2026-12-04\n\n_2 inline comments: with the files in the review._\n\n"), text)
+	testing.expect(t, strings.contains(text, "### @erin approved · 2026-12-05\n\n_No comment._\n\n"), text)
+	testing.expect(t, strings.contains(text, "Inline review threads: 2 (2 open), on lines of the files."), text)
+
+	// No decision from GitHub (no required reviews): the approvals still show by name.
+	d.review_decision = ""
+	d.draft = false
+	b2 := strings.builder_make()
+	prs_overview_text(&b2, d)
+	text = strings.to_string(b2)
+	testing.expect(t, !strings.contains(text, "Review decision"), text)
+	testing.expect(t, strings.contains(text, "**Open** · by @felix · "), text)
+	testing.expect(t, strings.contains(text, "- Latest reviews: @bob approved"), text)
+
+	// Nothing reviewed: no review lines, and an empty conversation says so.
+	d.conversation = {}
+	b3 := strings.builder_make()
+	prs_overview_text(&b3, d)
+	text = strings.to_string(b3)
+	testing.expect(t, !strings.contains(text, "Latest reviews"), text)
+	testing.expect(t, strings.contains(text, "## Conversation\n\n_No comments or reviews yet._\n"), text)
 }
 
 // From the tab to a review worktree and back out, on scratch repositories: w reads

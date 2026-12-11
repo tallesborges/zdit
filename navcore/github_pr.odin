@@ -101,6 +101,7 @@ Pr_Post :: struct {
 	url:       string,
 	state:     string, // a review's: APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED
 	commit:    string, // a review's commit
+	inline:    int, // a review's inline comments (they are in Pr_Detail.threads)
 	mine:      bool,
 	minimized: bool,
 }
@@ -240,7 +241,7 @@ PR_FILE_FIELDS :: `path changeType additions deletions viewerViewedState`
 PR_ISSUE_COMMENT_FIELDS :: `id body createdAt url author{login} viewerDidAuthor isMinimized`
 
 @(private = "file")
-PR_REVIEW_FIELDS :: `id state body submittedAt createdAt url author{login} viewerDidAuthor commit{oid}`
+PR_REVIEW_FIELDS :: `id state body submittedAt createdAt url author{login} viewerDidAuthor commit{oid} comments{totalCount}`
 
 @(private = "file")
 PR_REVIEW_COMMENT_FIELDS :: `id body createdAt url state author{login} viewerDidAuthor pullRequestReview{id} replyTo{id} commit{oid} originalCommit{oid}`
@@ -601,6 +602,7 @@ pr_detail :: proc(g: ^Gh, number: int, allocator: runtime.Allocator) -> (d: Pr_D
 			url = strings.clone(jstr(v, "url"), a),
 			state = strings.clone(state, a),
 			commit = strings.clone(jstr(jget(v, "commit"), "oid"), a),
+			inline = int(jint(jget(v, "comments"), "totalCount")),
 			mine = jbool(v, "viewerDidAuthor"),
 		})
 	}
