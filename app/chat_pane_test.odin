@@ -237,6 +237,13 @@ test_chat_pane :: proc(t: ^testing.T) {
 	testing.expect(t, c.keys)
 	handle_key(st, key_event("\t", "\t", 48, {}))
 	testing.expect_value(t, c.tab, nav.Chat_Tab.Threads)
+	// The list row says how many days ago; the selected thread's exact time is in the
+	// status line.
+	testing.expect_value(t, nav.chat_threads_status(c), "Enter opens · n new · r reload · Tab chat") // New conversation
+	handle_key(st, key_event("j", "j", 38, {}))
+	testing.expect_value(t, c.threads_sel, 1)
+	testing.expect_value(t, nav.chat_threads_status(c), "updated 2026-11-27 19:18:23 UTC · Enter opens · n new · r reload · Tab chat")
+	handle_key(st, key_event("k", "k", 40, {}))
 	relayout(st)
 	g = chat_geom(app, gc, st.layout)
 	mouse_down(st, g.text_x + CW, g.body_y + LH + LH / 2, 1, false) // row 1: the thread

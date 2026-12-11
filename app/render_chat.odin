@@ -249,8 +249,8 @@ build_chat_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		status, color = fmt.tprintf("read-only here: %s", c.refused), C_DIM
 	case len(status) == 0 && c.working:
 		status, color = "ZDX is working… (Ctrl-C stops)", C_ACCENT
-	case len(status) == 0 && c.keys && c.tab == .Threads:
-		status = "Enter opens · n new · r reload · Tab chat"
+	case len(status) == 0 && c.tab == .Threads && len(nav.chat_threads_status(c)) > 0:
+		status = nav.chat_threads_status(c)
 	case c.peek > 0 && c.peek <= len(c.draft):
 		status, color = "Ctrl-G opens it in the code · Up/Down scroll · Esc back to the message", C_ACCENT
 	case !c.status_bad && len(nav.chat_link_hint(c)) > 0:

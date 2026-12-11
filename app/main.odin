@@ -467,8 +467,8 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        the short hash, age, and author. An age counts local calendar days: today,
        yesterday, 3 days ago, 2 weeks ago, 5 months ago, 1 year ago (Branches, PRs,
        and the chat's threads too); the exact time is in the details (a commit's
-       diff, a PR's overview, a branch in the status bar). Cmd-9 shows it and gives it the keyboard
-       (again: hides the sidebar); Cmd-0 shows Changes. It reads 200 commits; the last
+       diff, a PR's overview, a branch or a chat thread in the status line). Cmd-9
+       shows it and gives it the keyboard (again: hides the sidebar); Cmd-0 shows Changes. It reads 200 commits; the last
        row reads 200 more. l/Right or Enter opens a commit to list the files it changed
        (+added -removed, binary, renamed); on a file it shows that commit's change of
        it in the diff view (Inline or Split, as Changes' d), read from Git objects

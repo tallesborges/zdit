@@ -17,7 +17,8 @@ import nav "../navcore"
 // scratch repository with commits in other zones, seen from a fixed "now" (12:00 on
 // 2027-01-17 in the tests' New York zone). The selected branch's status bar has the
 // exact time. A commit at 22:30 -03:00 is 20:30 in New York: two days ago, not
-// yesterday. ZDIT_PREVIEW_DIR: the two tabs, wide and narrow.
+// yesterday. The chat's Threads tab: the age in the list, the selected thread's exact
+// time in its status line. ZDIT_PREVIEW_DIR: the tabs, Branches wide and narrow.
 
 @(private = "file")
 DATES_SCRIPT :: `set -e
@@ -41,9 +42,9 @@ git checkout -q main
 @(private = "file")
 DATES_NOW :: 1800205200 // 2027-01-17T17:00:00Z
 
-// The text drawn in the sidebar on each screen row, ASCII glyphs only, without blanks.
+// The text drawn between x0 and x1 on each screen row, ASCII glyphs only, without blanks.
 @(private = "file")
-sidebar_lines :: proc(r: ^Renderer, l: Layout) -> []string {
+drawn_lines :: proc(r: ^Renderer, x0, x1: int) -> []string {
 	gc := &r.gc
 	chars := make(map[[4]f32]rune, 256, context.temp_allocator)
 	for ch in rune(33) ..= 126 {
@@ -59,7 +60,7 @@ sidebar_lines :: proc(r: ^Renderer, l: Layout) -> []string {
 	rows := 0
 	for i in r.insts {
 		x, y := int(i.pos.x + i.size.x / 2), int(i.pos.y + i.size.y / 2)
-		if i.uv_size.x == 0 || x < l.pane[0] || x >= l.pane[0] + l.pane[2] {
+		if i.uv_size.x == 0 || x < x0 || x >= x1 {
 			continue
 		}
 		if ch, ok := chars[{i.uv.x, i.uv.y, i.uv_size.x, i.uv_size.y}]; ok {
@@ -147,7 +148,7 @@ test_list_dates :: proc(t: ^testing.T) {
 		st.app.changes.cols = cols
 		st.layout = layout(&st.app, &st.r.gc, W, H)
 		build_frame(&st.r, &st.app, st.layout)
-		return sidebar_lines(&st.r, st.layout)
+		return drawn_lines(&st.r, st.layout.pane[0], st.layout.pane[0] + st.layout.pane[2])
 	}
 	preview, has_preview := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator)
 
@@ -208,5 +209,23 @@ test_list_dates :: proc(t: ^testing.T) {
 	testing.expect_value(t, n, 2)
 	if has_preview {
 		offscreen_png(t, st, W, H, fmt.tprintf("%s/dates-history.png", preview))
+	}
+
+	// The chat's Threads tab (no engine needed to draw it): the list row says "today",
+	// the status line has the selected thread's exact time.
+	c := &st.app.chat
+	append(&c.threads, nav.Chat_Thread{id = strings.clone("t-1"), title = strings.clone("About the parser"), modified = strings.clone("2027-01-17T14:05:09+00:00"), day = nav.date_day("2027-01-17T14:05:09+00:00")})
+	c.shown, c.keys, c.tab, c.threads_sel = true, true, .Threads, 1
+	st.layout = layout(&st.app, &st.r.gc, W, H)
+	build_frame(&st.r, &st.app, st.layout)
+	chat := drawn_lines(&st.r, st.layout.chat[0], st.layout.chat[0] + st.layout.chat[2])
+	testing.expect(t, slice.contains(chat, "Abouttheparsertoday"), "the thread's row")
+	found := false
+	for s in chat {
+		found ||= strings.has_prefix(s, "updated2027-01-1714:05:09UTC")
+	}
+	testing.expect(t, found, "the status line's exact time")
+	if has_preview {
+		offscreen_png(t, st, W, H, fmt.tprintf("%s/dates-chat-threads.png", preview))
 	}
 }

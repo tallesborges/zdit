@@ -1902,6 +1902,17 @@ chat_threads_move :: proc(c: ^Chat, n: int) {
 	c.threads_sel = clamp(c.threads_sel + n, 0, len(c.threads))
 }
 
+// Threads tab: the status line, the selected thread's exact last change first (the
+// list says only how many days ago), then the keys when the pane has them.
+chat_threads_status :: proc(c: ^Chat) -> string {
+	keys := "Enter opens · n new · r reload · Tab chat" if c.keys else ""
+	if c.threads_sel < 1 || c.threads_sel > len(c.threads) || len(c.threads[c.threads_sel - 1].modified) == 0 {
+		return keys
+	}
+	when_ := fmt.tprintf("updated %s", date_exact(c.threads[c.threads_sel - 1].modified))
+	return fmt.tprintf("%s · %s", when_, keys) if len(keys) > 0 else when_
+}
+
 // Threads tab: opens the selected row.
 chat_threads_open :: proc(app: ^App) {
 	c := &app.chat
