@@ -141,6 +141,7 @@ App :: struct {
 	last_find:    Char_Find, // the last f F t T, for ; and ,
 	pending_d:    bool, // d typed in the reader: d o follows
 	inline:       Inline_Diff, // d o: the Git change shown in place (inline_diff.odin)
+	diff:         Diff_Views, // diff views: d in the Git sidebar, d s (diff_view.odin)
 	md:           Md_Reader, // Markdown tables drawn as cells in the reader (md_reader.odin)
 	search_line:  bool, // the .Search input is the : line jump, not a / search
 	search_labels: Search_Labels, // labels on the matches while / is typed (search_labels.odin)
@@ -241,6 +242,7 @@ app_tick :: proc(app: ^App) -> bool {
 	gutter_tick(app)
 	hl_changed |= changes_poll(app)
 	hl_changed |= history_poll(app)
+	hl_changed |= diff_views_poll(app)
 	hl_changed |= review_poll(app)
 	hl_changed |= symbols_poll(app)
 	hl_changed |= psym_poll(app)
@@ -567,7 +569,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 				app.search_hidden = len(app.last_search) > 0
 			}
 		case .Enter:
-			if app.visual.kind == .None {
+			if app.visual.kind == .None && !diff_view_enter(app) {
 				reader_open_link(app)
 			}
 		case .Ctrl_N, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
@@ -1272,6 +1274,7 @@ app_destroy :: proc(app: ^App) {
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)
 	history_stop(&app.history)
+	diff_views_stop(app)
 	symbols_stop(&app.symbols)
 	review_stop(&app.review)
 	psym_stop(&app.psym)

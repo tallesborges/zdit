@@ -452,6 +452,15 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        ends the filter and shows the row in all changes, then opens it as Enter does;
        h goes to the folder above; / edits the text; Esc, or leaving the sidebar,
        shows all changes with the selection, scroll, and opened folders from before.
+       d on a file or hunk shows the file's diff in the reader, read-only, at that
+       hunk (staged: HEAD → index; unstaged: index → the file on disk, not unsaved
+       edits; untracked: all new). Inline first: old and new line numbers, removed
+       lines above the added ones. d s in it switches to Split (old text left, new
+       right, row by row, an empty side across from added or removed lines) and back;
+       the next diff opens in the mode chosen last. Unchanged lines more than 3 away
+       from a change are one row: Enter or a click shows them. ]c [c go to the next /
+       previous change; Enter on a code line opens the file there. It reads again
+       when the Git changes do, keeping the cursor on its line.
 History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        commits reachable from HEAD, newest first, unpushed ones too: the subject, then
        the short hash, author, and date. Cmd-9 shows it and gives it the keyboard

@@ -193,6 +193,7 @@ Key_Action :: enum u8 {
 	Project_Close, // the project list: close the selected project of this window (app)
 	Chat_Toggle, // Cmd-L: the ZDX chat pane (app)
 	Delete_Line, // dd (edit.odin)
+	Diff_Split, // d s: a diff view Inline or Split (diff_view.odin)
 	Save, // Cmd-S: write the open file's edits (app)
 	Paste, // Cmd-V: the clipboard at the cursor in the code (app)
 	Chat_Attach, // Cmd-Shift-. (Cmd-Shift->): the code selection to the chat input, as Cmd-L (app)
@@ -352,7 +353,7 @@ BINDINGS := [?]Binding {
 	{keys = {"z h"}, does = "scroll left a column (10zh: 10)", ctx = READ, act = .Scroll_Left, also = "horizontal sideways long lines Vim", group = .Move},
 	// The code: folds.
 	{keys = {"Space t"}, does = "Markdown: table as source or cells (the table at the cursor; tables show as cells)", ctx = READ, act = .Table_Source, also = "table pipe grid render raw source toggle view markdown preview columns cells", group = .Fold},
-	{keys = {"Enter"}, does = "Markdown: open the link at the cursor ([label](target): a project file here, http or https with the system)", ctx = {.Reader}, also = "link url open follow browser markdown gx", group = .Jump},
+	{keys = {"Enter"}, does = "Markdown: open the link at the cursor ([label](target): a project file here, http or https with the system); diff view: show hidden unchanged lines, or open the file at the line", ctx = {.Reader}, also = "link url open follow browser markdown gx diff view expand context unchanged", group = .Jump},
 	{keys = {"z a"}, does = "open or close the fold at the cursor", ctx = READ, act = .Fold_Toggle, also = "toggle collapse expand function block", group = .Fold},
 	{keys = {"z o"}, does = "open the fold at the cursor", ctx = READ, act = .Fold_Open, also = "expand unfold", group = .Fold},
 	{keys = {"z c"}, does = "close the fold at the cursor", ctx = READ, act = .Fold_Close, also = "collapse", group = .Fold},
@@ -409,6 +410,7 @@ BINDINGS := [?]Binding {
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff", group = .Git},
 	{keys = {"d o", "Space h p"}, does = "preview hunk: removed and added lines here (again: hide)", ctx = {.Reader}, act = .Inline_Diff, also = "inline diff show change expand Git Zed", group = .Git},
+	{keys = {"d s"}, does = "diff view (d in the Git sidebar): split, old and new side by side (again: inline)", ctx = {.Reader}, act = .Diff_Split, also = "split side by side unified inline diff view columns GitHub toggle", group = .Git},
 	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git", group = .Git},
 	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git", group = .Git},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method", group = .Jump},
@@ -472,6 +474,7 @@ BINDINGS := [?]Binding {
 	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = CHANGES_TAB, also = "expand", group = .Git},
 	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = CHANGES_TAB, also = "collapse", group = .Git},
 	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = CHANGES_TAB, also = "open hunk", group = .Git},
+	{keys = {"d"}, does = "the file's diff, read-only (inline; d s in it: split)", ctx = CHANGES_TAB, also = "diff view split side by side unified compare review", group = .Git},
 	{keys = {"] c"}, does = "next hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Next, also = "change diff review preview Vim", group = .Git},
 	{keys = {"[ c"}, does = "previous hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Prev, also = "change diff review preview Vim", group = .Git},
 	{keys = {"r"}, does = "read Git again", ctx = SIDEBAR, also = "refresh reload", group = .Git},
@@ -979,6 +982,8 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		review_request(app, .File_Prev)
 	case .Inline_Diff:
 		inline_toggle(app)
+	case .Diff_Split:
+		diff_view_toggle(app)
 	case .Table_Source:
 		md_reader_toggle(app)
 	case .Close_Other_Tabs:

@@ -257,6 +257,8 @@ Layout :: struct {
 	chat:      [4]int, // the ZDX chat pane at the right edge (render_chat.odin); w == 0 when hidden
 	strip:     [4]int, // over the open result list: its Preview bar (render_preview.odin)
 	pbutton:   [4]int, // the Preview button in it; w == 0 when no list is open
+	split_x:   int, // a Split diff view (render_diff.odin): x of the right half; 0 otherwise
+	split_gutter: int, // and the width of a half's line numbers and sign
 }
 
 layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
@@ -287,6 +289,9 @@ layout :: proc(app: ^nav.App, gc: ^Glyph_Cache, w, h: int) -> Layout {
 	}
 	l.gutter_w = l.code_x + (digits + 2) * gc.cell_w
 	cols := (l.code_r - l.gutter_w - gc.cell_w) / gc.cell_w
+	if dv := nav.diff_view_shown(app); dv != nil {
+		cols = layout_diff(gc, &l, dv)
+	}
 
 	pw := min(w - 2 * gc.cell_w, 110 * gc.cell_w)
 	prows := clamp(int(f64(h) * 0.7) / gc.line_h - 2, 1, 20)
@@ -456,6 +461,11 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		push_str(r, "[binary file]", l.gutter_w, l.text_y, C_DIM)
 		return
 	}
+	dv := d.diff // a diff view (render_diff.odin)
+	if dv != nil && dv.mode == .Split {
+		build_diff_split(r, app, l, dv)
+		return
+	}
 	cur_line := nav.line_of(d, v.cursor)
 	n_lines := nav.line_count(d)
 	inserting := app.edit.insert // Insert mode (navcore/edit.odin): the cursor is a bar
@@ -503,7 +513,9 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			tinted ||= line >= b.tint_first && line <= b.tint_last
 		}
 		folded := nav.fold_hidden_below(d, line) if folds else 0
-		if tinted {
+		if dv != nil {
+			build_diff_inline_gutter(r, app, l, dv, line, y, line == cur_line)
+		} else if tinted {
 			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_DIFF_ADD_CUR if line == cur_line else C_DIFF_ADD_BG)
 		} else if line == cur_line {
 			push_rect(r, l.code_x, y, l.code_r - l.code_x, gc.line_h, C_CURLINE)
@@ -516,7 +528,9 @@ build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		append(&shown, [2]int{line, y})
 		num := strconv.write_int(num_buf[:], i64(line + 1 if line == cur_line else abs(shown_i - cur_at)), 10)
 		shown_i += 1
-		push_str(r, num, l.gutter_w - (len(num) + 1) * gc.cell_w, y, C_FG if line == cur_line else C_DIM)
+		if dv == nil {
+			push_str(r, num, l.gutter_w - (len(num) + 1) * gc.cell_w, y, C_FG if line == cur_line else C_DIM)
+		}
 		if t, trow, is_table := nav.md_reader_line(app, line); is_table {
 			build_md_reader_row(r, app, l, t, trow, line, y) // a Markdown table row as cells
 			continue
