@@ -61,6 +61,7 @@ Prs_Item :: struct {
 
 Prs_List :: struct {
 	repo: string, // owner/name of the base repository
+	gh:   Gh_Repo, // the same for the next reads (empty from a fixture)
 	prs:  []Prs_Item, // grouped, the source's order in a group
 	cut:  bool,
 }
@@ -88,13 +89,22 @@ Prs_Detail :: struct {
 	cut:           bool,
 }
 
-// Where PR data comes from. The procedures run on a worker thread, get `data`, and
-// allocate with `allocator` (the job's arena); the error text is shown as it is. A nil
-// procedure: no source in this build.
+// Where PR data comes from: prs_github_source (prs_github.odin) in the app, a fixture in
+// tests. The procedures run on a worker thread, get `data`, and allocate with
+// `allocator` (the job's arena); the error text is shown as it is. `call` has the
+// repository a list read (empty before), and the job's pid and stop flag (atomic), so
+// the program it runs can be stopped. A nil procedure: no source.
 Prs_Source :: struct {
-	list:   proc(data: rawptr, root: string, allocator: runtime.Allocator) -> (Prs_List, string),
-	detail: proc(data: rawptr, root: string, number: int, allocator: runtime.Allocator) -> (Prs_Detail, string),
+	list:   proc(data: rawptr, call: Prs_Call, allocator: runtime.Allocator) -> (Prs_List, string),
+	detail: proc(data: rawptr, call: Prs_Call, number: int, allocator: runtime.Allocator) -> (Prs_Detail, string),
 	data:   rawptr,
+}
+
+Prs_Call :: struct {
+	root: string,
+	repo: Gh_Repo,
+	pid:  ^i32,
+	stop: ^bool,
 }
 
 PRS_NO_SOURCE :: "Pull requests need the GitHub service, which is not in this build yet."
@@ -171,6 +181,7 @@ Prs_Job :: struct {
 	url:      string,
 	asked:    bool, // Head: the user asked (say the result)
 	source:   Prs_Source,
+	gh:       Gh_Repo, // List, Detail: the repository the last list read (in arena)
 	plan:     Review_Plan,
 	list:     Prs_List,
 	detail:   Prs_Detail,
@@ -271,6 +282,9 @@ prs_job :: proc(app: ^App, kind: Prs_Job_Kind, root := "") -> ^Prs_Job {
 	j.gen = app.prs.gen
 	j.root = strings.clone(root if len(root) > 0 else app.root, virtual.arena_allocator(&j.arena))
 	j.source = app.prs.source
+	r := app.prs.list.gh
+	a := virtual.arena_allocator(&j.arena)
+	j.gh = {strings.clone(r.host, a), strings.clone(r.owner, a), strings.clone(r.name, a), strings.clone(r.viewer, a)}
 	j.notify = app.hl.notify
 	return j
 }
@@ -311,13 +325,13 @@ prs_worker :: proc(j: ^Prs_Job) {
 			j.why = PRS_NO_SOURCE
 			return
 		}
-		j.list, j.why = j.source.list(j.source.data, j.root, context.allocator)
+		j.list, j.why = j.source.list(j.source.data, {j.root, j.gh, &j.pid, &j.quit}, context.allocator)
 	case .Detail:
 		if j.source.detail == nil {
 			j.why = PRS_NO_SOURCE
 			return
 		}
-		j.detail, j.why = j.source.detail(j.source.data, j.root, j.number, context.allocator)
+		j.detail, j.why = j.source.detail(j.source.data, {j.root, j.gh, &j.pid, &j.quit}, j.number, context.allocator)
 	case .Plan:
 		j.plan = review_plan(j.root, j.number, j.repo)
 	case .Check_Remove:
@@ -756,20 +770,21 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail) {
 	fmt.sbprintf(b, "# %s (#%d)\n\n", prs_clean_line(d.title, ta), d.number)
 	state := prs_state_name(d.summary)
 	author := prs_clean_line(d.author, ta)
-	fmt.sbprintf(b, "**%s** · %s wants to merge `%s` into `%s`", state, fmt.tprintf("@%s", author) if len(author) > 0 else "a deleted account", prs_code(d.head_ref), prs_code(d.base_ref))
+	fmt.sbprintf(b, "**%s** · %s · `%s` → `%s`", state, fmt.tprintf("@%s", author) if len(author) > 0 else "a deleted account", prs_code(d.head_ref), prs_code(d.base_ref))
 	if d.cross_repo {
-		fmt.sbprintf(b, " from `%s`", prs_code(d.head_repo) if len(d.head_repo) > 0 else "a deleted fork")
+		fmt.sbprintf(b, " (fork `%s`)", prs_code(d.head_repo) if len(d.head_repo) > 0 else "deleted")
 	}
 	strings.write_string(b, "\n\n")
-	fmt.sbprintf(b, "Head `%s` · %d %s changed, +%d −%d", prs_short(d.head_oid), d.changed_files, "file" if d.changed_files == 1 else "files", d.additions, d.deletions)
+	fmt.sbprintf(b, "- Head `%s` · %d %s, +%d −%d\n", prs_short(d.head_oid), d.changed_files, "file" if d.changed_files == 1 else "files", d.additions, d.deletions)
+	strings.write_string(b, "- ")
 	if dec := prs_decision_name(d.review_decision); len(dec) > 0 {
-		fmt.sbprintf(b, " · %s", dec)
+		fmt.sbprintf(b, "%s · ", dec)
 	}
-	fmt.sbprintf(b, " · opened %s, updated %s\n\n", prs_date(d.created_at), prs_date(d.updated_at))
+	fmt.sbprintf(b, "opened %s · updated %s\n", prs_date(d.created_at), prs_date(d.updated_at))
 	if len(d.url) > 0 {
-		fmt.sbprintf(b, "<%s>\n\n", prs_clean_line(d.url, ta))
+		fmt.sbprintf(b, "- <%s>\n", prs_clean_line(d.url, ta))
 	}
-	strings.write_string(b, "> Review the files: **w** in the PRs tab (Cmd-8), or Cmd-P \"review the PR's files\". zdit asks before it fetches anything or makes a worktree.\n\n")
+	strings.write_string(b, "\n> Review the files: **w** in the PRs tab (Cmd-8).\n> Nothing is fetched before you confirm.\n\n")
 	strings.write_string(b, "## Description\n\n")
 	if len(strings.trim_space(d.body)) == 0 {
 		strings.write_string(b, "_No description._\n\n")

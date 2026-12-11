@@ -251,7 +251,7 @@ Opens a folder (default: the current one) with a file tree on the left.
 The file is relative to the folder. A file alone (zdit <file>, and the files Finder
 opens with zdit) opens file-first: only that file, no tree; its project (the Git work
 tree it is in, else its folder) is read when a command needs it (Cmd-B or Cmd-1, Space
-f, Cmd-Shift-F, Cmd-0, Cmd-9, Cmd-L, g S, gD, gR, ]c), in the same window with the
+f, Cmd-Shift-F, Cmd-0, Cmd-9, Cmd-8, Cmd-L, g S, gD, gR, ]c), in the same window with the
 file, its cursor, unsaved edits, and undo kept. Until then nothing in the folder is
 listed or watched and no Git runs; the file itself refreshes when it changes on disk. With no file named, the folder's own README.md
 (else readme.md) is shown when it has one; folders below are not searched.
@@ -481,6 +481,21 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        tab, or hiding the sidebar shows all commits with the selection, scroll, and
        opened commits from before. In both tabs the text is literal and matched without ASCII case;
        typing works as in the tree (Space is a letter, Down/Up move, Enter ends it).
+PRs:   the sidebar's third tab (Cmd-8; Tab goes Changes, History, PRs) lists the open
+       pull requests of the folder's GitHub repository through gh and its login: this
+       branch's PR, then the ones that ask you for a review, then the others. Enter,
+       o, or a click shows a PR's overview in the reader: a read-only Markdown page
+       with its title, state, branches, head commit, description, comments, and
+       reviews. Reading it fetches nothing. Text from GitHub is shown as untrusted
+       text. w reviews the PR's files: zdit asks first, then fetches the PR head
+       (no branch, tag, or FETCH_HEAD written; Git hooks off) and makes a worktree at
+       <repo>-worktrees/pr-<N>, detached at that commit, opened as its own project
+       in this window (not added to recent projects). Your checkout, its branches,
+       and its edits stay as they were. Cmd-P "back to the project" leaves (the
+       worktree stays); "newer head" reads the PR head and, after a question, moves a
+       clean review to it; "remove the review worktree" deletes it after a question,
+       only when it has no changed, untracked, or ignored files and no unsaved edits
+       or running shell; never forced.
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes; TypeScript and TSX classes,
@@ -943,6 +958,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 	// the defaults and never write the file.
 	normal := !(measure || still || opt.selftest || opt.visual || opt.keys || opt.memory || opt.mouse)
 	if normal {
+		st.app.prs.source = nav.prs_github_source() // the PRs tab (Cmd-8); new sessions copy it
 		nav.prefs_load(&st.app, prefs_path())
 		// The recent projects: this folder first (not a temporary folder).
 		nav.projects_init(&st.app, recent_projects_path())

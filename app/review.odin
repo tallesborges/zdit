@@ -89,11 +89,10 @@ review_open :: proc(st: ^State, r: nav.Prs_Request) {
 	}
 	if !s.app.prs.review.on || s.app.prs.review.number != r.number {
 		nav.prs_review_begin(&s.app, r, origin)
-		s.app.prs.source = st.app.prs.source
 		nav.prs_review_show_overview(&s.app, r.number, overview)
 	}
 	session_activate(st, s)
-	nav.set_message(&st.app, "Reviewing PR #%d at %s (head %s). Cmd-P \"back to the project\" leaves; the worktree stays", r.number, r.path, nav.prs_short(s.app.prs.review.pinned))
+	nav.set_message(&st.app, "Reviewing PR #%d at %s. Cmd-P \"back to the project\" leaves; the worktree stays", r.number, nav.prs_short(s.app.prs.review.pinned))
 }
 
 // Leave: back to the project the review was opened from (opened again when it was

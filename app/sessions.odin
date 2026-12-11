@@ -53,6 +53,7 @@ session_new :: proc(st: ^State, root: string, readme := true) -> ^Session {
 	app.copy = clipboard_copy
 	app.open_url = web_url_open
 	app.paste = paste_text
+	app.prs.source = st.app.prs.source
 	app.hl.notify = proc() {
 		perf.post_app_event()
 	}

@@ -315,9 +315,11 @@ test_changes_pane_mouse :: proc(t: ^testing.T) {
 	testing.expect(t, changes_pane_mouse_down(st, name_x, row_y(app, 2), 1))
 	testing.expect_value(t, c.sel, sel)
 	testing.expect_value(t, app.mode, nav.Mode.Changes)
-	// On the title: the keyboard, nothing else.
+	// On the title, right of the tabs: the keyboard, nothing else.
 	relayout(st)
-	testing.expect(t, changes_pane_mouse_down(st, name_x, LH / 2, 1))
+	title_x := st.layout.pane[0] + st.layout.pane[2] - 2
+	testing.expect_value(t, pane_title_at(app, gc, st.layout, title_x, LH / 2), 0)
+	testing.expect(t, changes_pane_mouse_down(st, title_x, LH / 2, 1))
 	testing.expect_value(t, app.mode, nav.Mode.Changes)
 	testing.expect_value(t, c.sel, sel)
 	// A file with no hunks (untracked) has no mark: the press opens it.

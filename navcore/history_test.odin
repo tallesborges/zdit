@@ -316,7 +316,11 @@ test_history :: proc(t: ^testing.T) {
 	testing.expect(t, !h.only_mine)
 	testing.expect(t, strings.has_prefix(app.message, "only mine: no user.email"), app.message)
 
-	// Tab and the two shortcuts: Cmd-0 from History shows Changes; again hides.
+	// Tab goes round the tabs (History, PRs, Changes) and the two shortcuts: Cmd-0
+	// from History shows Changes; again hides.
+	handle_event(app, Key.Tab)
+	testing.expect_value(t, app.changes.tab, Sidebar_Tab.PRs)
+	testing.expect_value(t, key_context(app), Key_Context.PRs)
 	handle_event(app, Key.Tab)
 	testing.expect_value(t, app.changes.tab, Sidebar_Tab.Changes)
 	testing.expect_value(t, key_context(app), Key_Context.Changes)

@@ -508,7 +508,7 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		keys_close(app)
 		side_query_cancel(app, .Changes, true)
 		side_query_cancel(app, .History, true)
-		if app.prs.source.list == nil {
+		if app.prs.source.data != &keys_prs_fixture {
 			app.prs.source = prs_fixture_source(&keys_prs_fixture)
 			prs_refresh(app) // Tab from History read it without a source
 		}
@@ -1443,7 +1443,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 6, Jump 12, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 5, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 22, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 6, Jump 12, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 10, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 22, Help 4")
 	// Aliases: ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

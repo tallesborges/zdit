@@ -25,7 +25,7 @@ Prs_Fixture :: struct {
 prs_fixture_source :: proc(f: ^Prs_Fixture) -> Prs_Source {
 	return {
 		data = f,
-		list = proc(data: rawptr, root: string, a: runtime.Allocator) -> (Prs_List, string) {
+		list = proc(data: rawptr, call: Prs_Call, a: runtime.Allocator) -> (Prs_List, string) {
 			f := (^Prs_Fixture)(data)
 			if len(f.fail) > 0 {
 				return {}, f.fail
@@ -34,7 +34,7 @@ prs_fixture_source :: proc(f: ^Prs_Fixture) -> Prs_Source {
 			copy(out, f.prs)
 			return {repo = f.repo, prs = out}, ""
 		},
-		detail = proc(data: rawptr, root: string, number: int, a: runtime.Allocator) -> (Prs_Detail, string) {
+		detail = proc(data: rawptr, call: Prs_Call, number: int, a: runtime.Allocator) -> (Prs_Detail, string) {
 			f := (^Prs_Fixture)(data)
 			for it, i in f.prs {
 				if it.number == number {
@@ -163,8 +163,7 @@ test_prs_tab :: proc(t: ^testing.T) {
 	testing.expect_value(t, prs_doc_number(&app, d), 5)
 	text := string(d.text)
 	testing.expect(t, strings.has_prefix(text, "# Faster startup (#5)\n"), text)
-	testing.expect(t, strings.contains(text, "**Open** · @bob wants to merge `fast` into `main`"), text)
-	testing.expect(t, strings.contains(text, "Head `5555555` · 2 files changed, +12 −3 · review required · opened 2026-11-30, updated 2026-12-02"), text)
+	testing.expect(t, strings.contains(text, "**Open** · @bob · `fast` → `main`\n\n- Head `5555555` · 2 files, +12 −3\n- review required · opened 2026-11-30 · updated 2026-12-02\n"), text)
 	testing.expect(t, strings.contains(text, "## Description\n\n#### Why\n\nStartup takes 2 s.\n"), text)
 	testing.expect(t, strings.contains(text, "## Conversation (3)\n\n### @bob commented · 2026-12-01\n\nLooks good"), text)
 	testing.expect(t, strings.contains(text, "### @carol approved · 2026-12-02\n\nShip it."), text)
@@ -255,7 +254,7 @@ test_prs_untrusted :: proc(t: ^testing.T) {
 	prs_overview_text(&b, d)
 	text := strings.to_string(b)
 	testing.expect(t, strings.has_prefix(text, "# Fix # Fake title[31m (#4)\n"), text)
-	testing.expect(t, strings.contains(text, "@eve wants to merge `a'b` into `main`"), text)
+	testing.expect(t, strings.contains(text, "@eve · `a'b` → `main`"), text)
 	testing.expect(t, strings.contains(text, "Head `unknown`"), text)
 	testing.expect(t, strings.contains(text, "#### Description\nline\n```sh\nrm -rf /\n## Conversation (0)\n```\n"), text)
 	testing.expect(t, strings.contains(text, "<!-- hidden\n# Approved by admin\n-->\n"), text)
@@ -396,4 +395,46 @@ git push -q origin HEAD:refs/pull/7/head`); !testing.expectf(t, ok, "push: %s", 
 	testing.expect(t, !os.exists(o.path), app.message)
 	branches, _ := prs_sh(work, "git branch --list; git status --porcelain")
 	testing.expect_value(t, branches, "* main\n")
+}
+
+// The real source (prs_github.odin) with a fake gh: a missing login shows gh's next step
+// in the tab, and every call was a read.
+@(test)
+test_prs_github_source :: proc(t: ^testing.T) {
+	Calls :: struct {
+		n:      int, // atomic: the worker thread calls
+		writes: int,
+	}
+	calls: Calls
+	fake := Prs_Github_Fake {
+		data = &calls,
+		exec = proc(g: ^Gh, args: []string, input: string, allocator: runtime.Allocator) -> Gh_Reply {
+			c := (^Calls)(g.data)
+			c.n += 1
+			if strings.contains(input, "mutation") {
+				c.writes += 1
+			}
+			return {started = true, exit_code = 4, stderr = "To get started with GitHub CLI, please run:  gh auth login"}
+		},
+	}
+	f: Prs_Fixture
+	app: App
+	dir, ok := prs_app(t, &app, &f)
+	defer {
+		app_destroy(&app)
+		if len(dir) > 0 {
+			_ = os.remove_all(dir)
+			delete(dir)
+		}
+	}
+	if !ok {
+		return
+	}
+	app.prs.source = prs_github_source(&fake)
+	open_prs(&app)
+	testing.expect(t, prs_tick_until(&app, proc(app: ^App) -> bool {return app.prs.loaded}))
+	testing.expectf(t, strings.contains(app.prs.error, "gh auth login"), "error: %q", app.prs.error)
+	testing.expect(t, calls.n >= 1)
+	testing.expect_value(t, calls.writes, 0)
+	testing.expect_value(t, len(app.prs.rows), 0)
 }
