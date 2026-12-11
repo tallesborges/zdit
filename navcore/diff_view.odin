@@ -186,6 +186,7 @@ Diff_Data :: struct {
 	hunks:    [dynamic]Diff_Hunk,
 	binary:   bool,
 	error:    string, // static text; the view says it instead of the rows
+	pr:       ^Pr_Diff, // a pull request's file (pr_diff.odin); nil for others
 }
 
 // Builds the data of a diff from two texts (taken; heap allocator) and their hunks
@@ -204,12 +205,12 @@ diff_data_prepare :: proc(old_path: string, old_text: []u8, new_path: string, ne
 	ctx: syntax.Context
 	defer syntax.context_destroy(&ctx)
 	for d in ([]^Document{data.old, data.new}) {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // the caller's temporary memory stays
 		d.lang = syntax.language_for_file(d.path, d.text)
 		if spans := syntax.highlight(&ctx, d.text, d.lang); spans != nil {
 			d.spans = spans
 			sync.atomic_store(&d.hl_state, Highlight_State.Ready)
 		}
-		free_all(context.temp_allocator)
 	}
 	return
 }
@@ -223,6 +224,13 @@ diff_data_destroy :: proc(data: ^Diff_Data) {
 		doc_destroy(data.new)
 	}
 	delete(data.hunks)
+	if data.pr != nil {
+		delete(data.pr.merge_base)
+		delete(data.pr.head)
+		delete(data.pr.patch)
+		delete(data.pr.local_path)
+		free(data.pr)
+	}
 	data^ = {}
 }
 
@@ -234,6 +242,9 @@ Diff_Source :: struct {
 	path:     string, // the new path (owned)
 	old_path: string, // the old path of a rename (owned); "" when the same
 	local:    bool, // read from Git and the working tree here (diff_view_open_change)
+	pr:       bool, // a pull request's file, read from Git objects (pr_diff_open)
+	base:     string, // pr: the pinned base and head commits (owned)
+	head:     string,
 }
 
 Diff_View :: struct {
@@ -313,6 +324,9 @@ diff_view_sizes :: proc(v: ^Diff_View) -> (old_n, new_n: int) {
 
 @(private)
 diff_view_key :: proc(src: Diff_Source) -> string {
+	if src.pr {
+		return fmt.aprintf("pr\x00%s\x00%s\x00%s\x00%s", src.base, src.head, src.path, src.old_path)
+	}
 	return fmt.aprintf("%d\x00%s\x00%s", int(src.section), src.path, src.old_path)
 }
 
@@ -380,6 +394,8 @@ diff_view_new :: proc(app: ^App, key, doc_path, title: string, src: Diff_Source)
 	v.src = src
 	v.src.path = strings.clone(src.path)
 	v.src.old_path = strings.clone(src.old_path)
+	v.src.base = strings.clone(src.base)
+	v.src.head = strings.clone(src.head)
 	v.doc = doc_from_bytes(strings.clone(doc_path), nil)
 	v.doc.git_view = true
 	v.doc.diff = v
@@ -417,7 +433,7 @@ diff_view_show_doc :: proc(app: ^App, v: ^Diff_View) {
 // dropped).
 @(private)
 diff_view_read :: proc(app: ^App, v: ^Diff_View) {
-	if !v.src.local {
+	if !v.src.local && !v.src.pr {
 		return
 	}
 	app.diff.gens += 1
@@ -429,6 +445,8 @@ diff_view_read :: proc(app: ^App, v: ^Diff_View) {
 	job.src = v.src
 	job.src.path = strings.clone(v.src.path)
 	job.src.old_path = strings.clone(v.src.old_path)
+	job.src.base = strings.clone(v.src.base)
+	job.src.head = strings.clone(v.src.head)
 	job.notify = app.hl.notify
 	job.worker = thread.create_and_start_with_poly_data(job, diff_worker)
 	if job.worker == nil {
@@ -456,6 +474,8 @@ diff_job_free :: proc(job: ^Diff_Job) {
 	delete(job.key)
 	delete(job.src.path)
 	delete(job.src.old_path)
+	delete(job.src.base)
+	delete(job.src.head)
 	free(job)
 }
 
@@ -486,6 +506,7 @@ diff_view_apply :: proc(app: ^App, v: ^Diff_View, data: Diff_Data) {
 	same := v.loaded && v.data.old != nil && data.old != nil && v.data.new != nil && data.new != nil && len(v.data.error) == 0 && len(data.error) == 0 && bytes.equal(v.data.old.text, data.old.text) && bytes.equal(v.data.new.text, data.new.text) && !v.has_want
 	if same {
 		d := data
+		v.data.pr, d.pr = d.pr, v.data.pr // the head may be checked out here now
 		diff_data_destroy(&d) // nothing changed: the rows and the cursor stay
 		return
 	}
@@ -773,15 +794,14 @@ diff_view_expand :: proc(app: ^App, v: ^Diff_View, row: Diff_Row) {
 	set_message(app, "showed %d unchanged %s", row.count, "line" if row.count == 1 else "lines")
 }
 
-// Opens the real file at the new line of the reader's row `line` (a removed line: the
-// new line in its place).
+// The new line (0-based) of the reader's row `line`; removed: the row has no new line
+// (a removed line), so it is the new line in its place.
 @(private)
-diff_view_open_file :: proc(app: ^App, v: ^Diff_View, line: int) {
-	if !v.src.local {
-		set_message(app, "this diff is not of a file here")
-		return
+diff_new_target :: proc(v: ^Diff_View, line: int) -> (target: int, removed: bool) {
+	target = -1
+	if line >= 0 && line < len(v.rows) {
+		removed = v.rows[line].new_line < 0
 	}
-	target := -1
 	for i := line; i < len(v.rows) && target < 0; i += 1 {
 		target = v.rows[i].new_line if v.rows[i].kind != .Gap else -1
 	}
@@ -790,6 +810,22 @@ diff_view_open_file :: proc(app: ^App, v: ^Diff_View, line: int) {
 			target = v.rows[i].new_line + 1 // the removed lines were below it
 		}
 	}
+	return max(target, 0), removed
+}
+
+// Opens the real file at the new line of the reader's row `line` (a removed line: the
+// new line in its place).
+@(private)
+diff_view_open_file :: proc(app: ^App, v: ^Diff_View, line: int) {
+	if v.src.pr {
+		pr_diff_open_file(app, v, line)
+		return
+	}
+	if !v.src.local {
+		set_message(app, "this diff is not of a file here")
+		return
+	}
+	target, _ := diff_new_target(v, line)
 	path := v.src.path
 	full := join_path(app.root, path)
 	defer delete(full)
@@ -886,6 +922,8 @@ diff_views_stop :: proc(app: ^App) {
 		delete(v.title)
 		delete(v.src.path)
 		delete(v.src.old_path)
+		delete(v.src.base)
+		delete(v.src.head)
 		free(v)
 	}
 	delete(app.diff.views)
@@ -904,6 +942,10 @@ diff_worker :: proc(job: ^Diff_Job) {
 		}
 	}
 	src := job.src
+	if src.pr {
+		job.data = pr_diff_load(job.root, {base = src.base, head = src.head, path = src.path, old_path = src.old_path})
+		return
+	}
 	old_path := src.old_path if len(src.old_path) > 0 else src.path
 	// A side Git cannot read is empty (an added or deleted file); hunks that do not fit
 	// the texts then say the read went wrong (diff_align).
