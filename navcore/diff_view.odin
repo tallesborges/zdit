@@ -13,8 +13,11 @@ import "../syntax"
 
 // The diff view: one file's change as a read-only document, Inline (one column, removed
 // lines above the added ones) or Split (old text left, new text right, row by row).
-// `d` on a file or hunk in the Git sidebar opens it; `d s` switches the mode (the last
-// mode chosen is the one the next view opens in; Inline at first).
+// `d` on a file or hunk in the Git sidebar opens it, a file of a commit in History too
+// (history.odin), and a file of a pull request (pr_diff.odin). The first row says what
+// is compared and has both modes, the shown one in brackets: `d s` or a click on the
+// other one switches (the last mode chosen is the one the next view opens in; Inline at
+// first).
 //
 // The model (diff_align) takes the two texts' line counts and the hunks of a diff with
 // no context (`git diff -U0`), and gives the aligned rows: each row has an old line, a
@@ -49,7 +52,8 @@ Diff_Hunk :: struct {
 }
 
 Diff_Row_Kind :: enum u8 {
-	Title, // the file and what is compared
+	Title, // the file, what is compared, and the modes
+	Header, // a line about what is compared (Diff_View.header; `count`: which)
 	Note, // a message: reading, an error, a binary file
 	Context, // unchanged: the same line on both sides
 	Removed, // an old line only
@@ -245,7 +249,8 @@ Diff_Source :: struct {
 	old_path: string, // the old path of a rename (owned); "" when the same
 	local:    bool, // read from Git and the working tree here (diff_view_open_change)
 	pr:       bool, // a pull request's file, read from Git objects (pr_diff_open)
-	base:     string, // pr: the pinned base and head commits (owned)
+	commit:   bool, // a commit's file, read from Git objects (history_show_commit_file)
+	base:     string, // pr: the pinned base and head commits (owned); commit: the parent ("": none) and the commit
 	head:     string,
 }
 
@@ -265,6 +270,8 @@ Diff_View :: struct {
 	added:   int,
 	removed: int,
 	comments: [dynamic]Diff_Comment, // a PR's threads (pr_review.odin): shown as Comment rows
+	header:  [dynamic]string, // owned: lines under the title (a commit's subject, author, parent)
+	mode_at: [Diff_Mode][2]int, // where the title shows each mode ([lo, hi) bytes of the first line); {0, 0}: not shown
 }
 
 @(private)
@@ -329,6 +336,9 @@ diff_view_sizes :: proc(v: ^Diff_View) -> (old_n, new_n: int) {
 diff_view_key :: proc(src: Diff_Source) -> string {
 	if src.pr {
 		return fmt.aprintf("pr\x00%s\x00%s\x00%s\x00%s", src.base, src.head, src.path, src.old_path)
+	}
+	if src.commit {
+		return fmt.aprintf("commit\x00%s\x00%s\x00%s\x00%s", src.base, src.head, src.path, src.old_path)
 	}
 	return fmt.aprintf("%d\x00%s\x00%s", int(src.section), src.path, src.old_path)
 }
@@ -436,7 +446,7 @@ diff_view_show_doc :: proc(app: ^App, v: ^Diff_View) {
 // dropped).
 @(private)
 diff_view_read :: proc(app: ^App, v: ^Diff_View) {
-	if !v.src.local && !v.src.pr {
+	if !v.src.local && !v.src.pr && !v.src.commit {
 		return
 	}
 	app.diff.gens += 1
@@ -548,6 +558,9 @@ diff_view_rebuild :: proc(app: ^App, v: ^Diff_View, keep: bool) {
 	screen := cur - view.top
 	clear(&v.rows)
 	append(&v.rows, Diff_Row{kind = .Title, old_line = -1, new_line = -1, gap = -1, hunk = -1})
+	for _, k in v.header {
+		append(&v.rows, Diff_Row{kind = .Header, old_line = -1, new_line = -1, count = k, gap = -1, hunk = -1})
+	}
 	note := ""
 	switch {
 	case !v.loaded:
@@ -648,7 +661,12 @@ diff_find_row :: proc(v: ^Diff_View, at: Diff_Row) -> int {
 	if at.kind == .Gap {
 		old_side, want, ok = true, at.old_line, true
 	}
-	if at.kind == .Title {
+	if at.kind == .Title || at.kind == .Header {
+		for row, i in v.rows {
+			if row.kind == at.kind && row.count == at.count {
+				return i
+			}
+		}
 		return 0
 	}
 	if at.kind == .Comment {
@@ -726,14 +744,29 @@ diff_view_text :: proc(v: ^Diff_View, note: string) -> (text: []u8, spans: []syn
 		switch row.kind {
 		case .Title:
 			name := v.src.path if len(v.src.old_path) == 0 else fmt.tprintf("%s → %s", v.src.old_path, v.src.path)
-			mode := "inline" if v.mode == .Inline else "split"
-			other := "split" if v.mode == .Inline else "inline"
+			append(&b, ..transmute([]u8)fmt.tprintf("%s  %s", name, v.title))
 			if v.loaded && len(v.data.error) == 0 && !v.data.binary {
-				append(&b, ..transmute([]u8)fmt.tprintf("%s  %s  +%d −%d  (%s; d s: %s)", name, v.title, v.added, v.removed, mode, other))
-			} else {
-				append(&b, ..transmute([]u8)fmt.tprintf("%s  %s", name, v.title))
+				append(&b, ..transmute([]u8)fmt.tprintf("  +%d −%d", v.added, v.removed))
 			}
 			append(&out, syntax.Span{u32(at), u32(len(b)), .Keyword})
+			// Both modes, the shown one in brackets; a click on one shows it.
+			append(&b, "   ")
+			for m in Diff_Mode {
+				word := "Inline" if m == .Inline else "Split"
+				lo := len(b)
+				append(&b, ..transmute([]u8)(fmt.tprintf("[%s]", word) if m == v.mode else fmt.tprintf(" %s ", word)))
+				v.mode_at[m] = {lo, len(b)}
+				append(&out, syntax.Span{u32(lo), u32(len(b)), .String if m == v.mode else .Comment})
+				append(&b, ' ')
+			}
+			hint := " d s switches"
+			append(&b, ..transmute([]u8)hint)
+			append(&out, syntax.Span{u32(len(b) - len(hint)), u32(len(b)), .Comment})
+		case .Header:
+			if row.count < len(v.header) {
+				append(&b, ..transmute([]u8)v.header[row.count])
+			}
+			append(&out, syntax.Span{u32(at), u32(len(b)), .Keyword if row.count == 0 else .Comment})
 		case .Note:
 			append(&b, ..transmute([]u8)note)
 			append(&out, syntax.Span{u32(at), u32(len(b)), .Comment})
@@ -808,10 +841,15 @@ diff_view_toggle :: proc(app: ^App) {
 		set_message(app, "ds: not a diff view (d on a file in the Git sidebar opens one)")
 		return
 	}
-	v.mode = .Split if v.mode == .Inline else .Inline
-	app.diff.mode = v.mode
+	diff_view_set_mode(app, v, .Split if v.mode == .Inline else .Inline)
+}
+
+// Shows view `v` in mode `m`; the next view opens in it too.
+diff_view_set_mode :: proc(app: ^App, v: ^Diff_View, m: Diff_Mode) {
+	v.mode = m
+	app.diff.mode = m
 	diff_view_rebuild(app, v, true)
-	if v.mode == .Split {
+	if m == .Split {
 		set_message(app, "split view: old text left, new text right (d s: inline)")
 	} else {
 		set_message(app, "inline view: removed lines above added ones (d s: split)")
@@ -830,22 +868,41 @@ diff_view_enter :: proc(app: ^App) -> bool {
 	switch row.kind {
 	case .Gap:
 		diff_view_expand(app, v, row)
-	case .Title, .Note, .Comment:
+	case .Title:
+		if m, ok := diff_title_mode_at(v, app.view.cursor); ok {
+			diff_view_set_mode(app, v, m)
+		}
+	case .Header, .Note, .Comment:
 	case .Context, .Removed, .Added, .Changed:
 		diff_view_open_file(app, v, line)
 	}
 	return true
 }
 
-// A click on a Gap row shows its lines.
+// A click on a Gap row shows its lines; on a mode in the title, shows that mode.
 diff_view_click :: proc(app: ^App) {
 	v := diff_view_shown(app)
 	if v == nil || app.visual.kind != .None {
 		return
 	}
-	if row := diff_row_at(v, line_of(app.doc, app.view.cursor)); row.kind == .Gap {
+	#partial switch row := diff_row_at(v, line_of(app.doc, app.view.cursor)); row.kind {
+	case .Gap:
 		diff_view_expand(app, v, row)
+	case .Title:
+		if m, ok := diff_title_mode_at(v, app.view.cursor); ok {
+			diff_view_set_mode(app, v, m)
+		}
 	}
+}
+
+// The mode the title shows at byte `pos` of the reader's text.
+diff_title_mode_at :: proc(v: ^Diff_View, pos: int) -> (m: Diff_Mode, ok: bool) {
+	for r, mode in v.mode_at {
+		if r[1] > r[0] && pos >= r[0] && pos < r[1] {
+			return mode, true
+		}
+	}
+	return
 }
 
 @(private)
@@ -883,6 +940,10 @@ diff_new_target :: proc(v: ^Diff_View, line: int) -> (target: int, removed: bool
 diff_view_open_file :: proc(app: ^App, v: ^Diff_View, line: int) {
 	if v.src.pr {
 		pr_diff_open_file(app, v, line)
+		return
+	}
+	if v.src.commit {
+		commit_diff_open_file(app, v, line)
 		return
 	}
 	if !v.src.local {
@@ -984,6 +1045,10 @@ diff_views_stop :: proc(app: ^App) {
 		delete(v.open)
 		diff_comments_free(v)
 		delete(v.comments)
+		for l in v.header {
+			delete(l)
+		}
+		delete(v.header)
 		delete(v.key)
 		delete(v.title)
 		delete(v.src.path)
@@ -1010,6 +1075,10 @@ diff_worker :: proc(job: ^Diff_Job) {
 	src := job.src
 	if src.pr {
 		job.data = pr_diff_load(job.root, {base = src.base, head = src.head, path = src.path, old_path = src.old_path})
+		return
+	}
+	if src.commit {
+		job.data = commit_diff_load(job.root, {parent = src.base, commit = src.head, path = src.path, old_path = src.old_path})
 		return
 	}
 	old_path := src.old_path if len(src.old_path) > 0 else src.path

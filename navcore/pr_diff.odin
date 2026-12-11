@@ -14,6 +14,8 @@ import "core:strings"
 // reads one file's two sides, its hunks, and its patch (`git diff -U3`: what the GitHub
 // service's pr_anchor_check takes); pr_diff_open shows it in the diff view (reading it on
 // a worker). diff_view_side_line gives a row's real line on a side, for an inline comment.
+// commit_diff_load reads one file of a commit the same way (objects_diff_read): from its
+// first parent (nothing for a root commit) to the commit, for History (history.odin).
 //
 // Inputs come from GitHub, so they are checked before Git sees them: commits are full
 // object ids (no names, no options), paths are plain relative paths, and paths reach Git
@@ -236,11 +238,63 @@ pr_diff_load :: proc(root: string, req: Pr_Diff_Request) -> (data: Diff_Data) {
 		return fail(info, merr)
 	}
 	info.merge_base = mb
-	old_path := req.old_path if len(req.old_path) > 0 else req.path
-	paths := []string{old_path, req.path} if len(req.old_path) > 0 else []string{req.path}
+	data = objects_diff_read(root, mb, req.head, req.path, req.old_path, false, info)
+	if len(data.error) == 0 {
+		pr_diff_local(root, info, req.path, data.new.text)
+	}
+	return
+}
+
+// One file of a commit: `commit` and its `parent` (the first parent of a merge; "" for
+// a root commit, compared with nothing) are full object ids; `path` the file's path in
+// the commit (deleted: in the parent), `old_path` its path in the parent of a rename,
+// else "". Paths are relative to the opened folder (History lists them so).
+Commit_Diff_Request :: struct {
+	parent, commit: string,
+	path:           string,
+	old_path:       string,
+}
+
+// Reads one changed file of a commit from Git objects: the parent's and the commit's
+// sides, the hunks, and the status (data.pr). Never the index or the working tree.
+// Blocks on Git: call it on a worker thread. The result (heap) always has `pr`.
+commit_diff_load :: proc(root: string, req: Commit_Diff_Request) -> (data: Diff_Data) {
+	context.allocator = runtime.heap_allocator()
+	info := new(Pr_Diff)
+	info.head = strings.clone(req.commit)
+	info.merge_base = strings.clone(req.parent)
+	switch {
+	case !pr_oid_ok(req.commit) || len(req.parent) > 0 && !pr_oid_ok(req.parent):
+		return {pr = info, error = "The commit is not a full commit id."}
+	case !pr_path_ok(req.path) || len(req.old_path) > 0 && !pr_path_ok(req.old_path):
+		return {pr = info, error = "The file path is not a plain path inside the repository."}
+	}
+	return objects_diff_read(root, req.parent, req.commit, req.path, req.old_path, true, info)
+}
+
+// Reads one file's change from commit `from` to commit `to`, from Git objects only.
+// from "": `to` is a root commit, compared with nothing. relative: the paths are
+// relative to the opened folder (git's --relative), else to the repository's top.
+// Sets info.status and info.patch; `pr` of the result is info.
+@(private = "file")
+objects_diff_read :: proc(root, from, to, path, old_path_in: string, relative: bool, info: ^Pr_Diff) -> (data: Diff_Data) {
+	context.allocator = runtime.heap_allocator()
+	fail :: proc(info: ^Pr_Diff, msg: string) -> Diff_Data {
+		return {pr = info, error = msg}
+	}
+	pr := !relative // the messages: a pull request's, else a commit's
+	old_path := old_path_in if len(old_path_in) > 0 else path
+	paths := []string{old_path, path} if len(old_path_in) > 0 else []string{path}
+	// The two commits, or the root commit alone (--root: compared with the empty tree).
+	trees := []string{from, to} if len(from) > 0 else []string{"--root", to}
 
 	args := make([dynamic]string, context.temp_allocator)
-	append(&args, "diff-tree", "-r", "-z", "--raw", "-M", mb, req.head, "--")
+	append(&args, "diff-tree", "-r", "-z", "--raw", "-M", "--no-commit-id")
+	if relative {
+		append(&args, "--relative")
+	}
+	append(&args, ..trees)
+	append(&args, "--")
 	append(&args, ..paths)
 	raw, rok := pr_git(root, ..args[:])
 	defer delete(raw)
@@ -251,15 +305,15 @@ pr_diff_load :: proc(root: string, req: Pr_Diff_Request) -> (data: Diff_Data) {
 	entry: Raw_Entry
 	found := false
 	for e in entries {
-		if e.dst == req.path && (e.status != 'R' || e.src == old_path) {
+		if e.dst == path && (e.status != 'R' || e.src == old_path) {
 			entry, found = e, true
 		}
 	}
 	switch {
 	case !found:
-		return fail(info, "The file is not changed between the merge base and the head.")
-	case len(req.old_path) > 0 && entry.status != 'R':
-		return fail(info, "Git does not find this rename between the merge base and the head.")
+		return fail(info, "The file is not changed between the merge base and the head." if pr else "The file is not changed in this commit.")
+	case len(old_path_in) > 0 && entry.status != 'R':
+		return fail(info, "Git does not find this rename between the merge base and the head." if pr else "Git does not find this rename in this commit.")
 	case entry.old_mode == "160000" || entry.new_mode == "160000":
 		return fail(info, "A submodule: no text to compare.")
 	}
@@ -296,9 +350,13 @@ pr_diff_load :: proc(root: string, req: Pr_Diff_Request) -> (data: Diff_Data) {
 	}
 
 	clear(&args)
-	append(&args, "diff-tree", "-r", "-M")
+	append(&args, "diff-tree", "-r", "-M", "--no-commit-id")
+	if relative {
+		append(&args, "--relative")
+	}
 	append(&args, ..PR_PATCH_ARGS)
-	append(&args, mb, req.head, "--")
+	append(&args, ..trees)
+	append(&args, "--")
 	append(&args, ..paths)
 	patch, dok := pr_git(root, ..args[:])
 	hunks, binary, hok := pr_patch_changes(string(patch))
@@ -310,9 +368,8 @@ pr_diff_load :: proc(root: string, req: Pr_Diff_Request) -> (data: Diff_Data) {
 		return fail(info, "git diff failed.")
 	}
 	info.patch = string(patch)
-	pr_diff_local(root, info, req.path, texts[1])
 
-	data = diff_data_prepare(old_path, texts[0], req.path, texts[1], hunks)
+	data = diff_data_prepare(old_path, texts[0], path, texts[1], hunks)
 	data.binary ||= binary
 	data.pr = info
 	return

@@ -238,6 +238,9 @@ code_pos :: proc(st: ^State, x, y: int) -> int {
 	gc := &st.r.gc
 	app := &st.app
 	line := nav.reader_line_at(app, max(y - l.text_y, 0) / gc.line_h) // a row of the inline diff: the line below it
+	if fx, ok := diff_full_row_x(gc, l^, app, line); ok {
+		return nav.code_offset(app, line, max(x - fx, 0) / gc.cell_w) // a Split row across both halves, drawn unscrolled
+	}
 	col := app.view.left + max(x - code_text_x(l, x), 0) / gc.cell_w // a Split diff view: either half
 	return nav.code_offset(app, line, col)
 }

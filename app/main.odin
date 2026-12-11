@@ -455,9 +455,10 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        d on a file or hunk shows the file's diff in the reader, read-only, at that
        hunk (staged: HEAD → index; unstaged: index → the file on disk, not unsaved
        edits; untracked: all new). Inline first: old and new line numbers, removed
-       lines above the added ones. d s in it switches to Split (old text left, new
-       right, row by row, an empty side across from added or removed lines) and back;
-       the next diff opens in the mode chosen last. Unchanged lines more than 3 away
+       lines above the added ones. Its first row shows both modes, the shown one in
+       brackets: d s, or a click on the other one, switches to Split (old text left,
+       new right, row by row, an empty side across from added or removed lines) and
+       back; the next diff opens in the mode chosen last. Unchanged lines more than 3 away
        from a change are one row: Enter or a click shows them. ]c [c go to the next /
        previous change; Enter on a code line opens the file there. It reads again
        when the Git changes do, keeping the cursor on its line.
@@ -466,10 +467,15 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        the short hash, author, and date. Cmd-9 shows it and gives it the keyboard
        (again: hides the sidebar); Cmd-0 shows Changes. It reads 200 commits; the last
        row reads 200 more. l/Right or Enter opens a commit to list the files it changed
-       (+added -removed, binary, renamed); on a file it shows that commit's diff of it
-       in the reader, read-only and not the file on disk (Ctrl-O goes back). A commit
-       is compared with its first parent: a merge too (a note says so), a root commit
-       with nothing. Each commit's second row also shows its size, muted: how many
+       (+added -removed, binary, renamed); on a file it shows that commit's change of
+       it in the diff view (Inline or Split, as Changes' d), read from Git objects
+       only: not the index or the file on disk (Ctrl-O goes back). Lines under its
+       title give the commit, author, parent, and "file 2 of 5"; ] f / [ f show the
+       commit's next / previous file (the History selection follows). Enter on a code
+       line opens the file of that path here at that line, and says "near" when the
+       file here (with unsaved edits) is not the commit's; nothing opens for a file
+       the commit deleted or one that is not here now. A commit is compared with its
+       first parent: a merge too (a note says so), a root commit with nothing. Each commit's second row also shows its size, muted: how many
        files it changed (in this folder) and +added −removed lines in soft green and
        red (binary files count as files only; "no files" for an empty one). Sizes are
        read in the background for the commits on screen once the list stops moving

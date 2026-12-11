@@ -213,7 +213,7 @@ Key_Action :: enum u8 {
 	PR_Update, // a PR review: read the PR head, offer to move to a newer one (app)
 	PR_Remove, // remove a clean review worktree (app)
 	PR_Viewed, // d v in a PR review's diff: the file viewed on GitHub (again: not) (the d s row)
-	PR_File_Next, // ] f in a PR review: the next changed file's diff (the d s row; key_prefix_event)
+	PR_File_Next, // ] f in a commit's diff or a PR review: the next changed file's diff (the d s row; key_prefix_event)
 	PR_File_Prev, // [ f
 	PR_Submit, // the palette: a PR review's submit box
 	// Text objects: inner then outer, in syntax.Text_Object order (key_run counts on it).
@@ -429,7 +429,7 @@ BINDINGS := [?]Binding {
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff", group = .Git},
 	{keys = {"d o", "Space h p"}, does = "preview hunk: removed and added lines here (again: hide)", ctx = {.Reader}, act = .Inline_Diff, also = "inline diff show change expand Git Zed", group = .Git},
-	{keys = {"d s", "d v", "] f", "[ f"}, does = "diff view: split (again: inline); PR review: viewed, next / previous file", ctx = {.Reader}, act = .Diff_Split, also = "split side by side unified inline diff view columns GitHub toggle pull request reviewed seen checkbox next previous file", group = .Git},
+	{keys = {"d s", "d v", "] f", "[ f"}, does = "diff view: Inline or Split; next / previous file of a commit (History) or PR review; PR review: viewed", ctx = {.Reader}, act = .Diff_Split, also = "split side by side unified inline diff view columns GitHub toggle pull request reviewed seen checkbox next previous file", group = .Git},
 	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git", group = .Git},
 	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git", group = .Git},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method", group = .Jump},
@@ -629,8 +629,8 @@ BINDINGS := [?]Binding {
 	{label = "palette", palette = true, does = "PR review: remove the review worktree (asks; only when nothing would be lost)", ctx = EVERYWHERE, act = .PR_Remove, also = "pull request delete clean worktree", group = .Git},
 	{label = "palette", palette = true, does = "PR review: the submit box (Comment, Approve, Request changes; asks before it sends)", ctx = EVERYWHERE, act = .PR_Submit, also = "pull request submit approve request changes finish", group = .Git},
 	{label = "palette", palette = true, does = "PR review: mark the shown file viewed on GitHub (again: not viewed; d v in its diff)", ctx = EVERYWHERE, act = .PR_Viewed, also = "pull request reviewed seen checkbox", group = .Git},
-	{label = "palette", palette = true, does = "PR review: the next changed file's diff (] f)", ctx = EVERYWHERE, act = .PR_File_Next, also = "pull request next file", group = .Git},
-	{label = "palette", palette = true, does = "PR review: the previous changed file's diff ([ f)", ctx = EVERYWHERE, act = .PR_File_Prev, also = "pull request previous file", group = .Git},
+	{label = "palette", palette = true, does = "next changed file's diff of the commit (History) or PR review shown (] f)", ctx = EVERYWHERE, act = .PR_File_Next, also = "pull request commit history next file", group = .Git},
+	{label = "palette", palette = true, does = "previous changed file's diff of the commit (History) or PR review shown ([ f)", ctx = EVERYWHERE, act = .PR_File_Prev, also = "pull request commit history previous file", group = .Git},
 	{keys = {"Cmd-B", "Cmd-1"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar files explorer project JetBrains", group = .Files},
 	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
@@ -1048,7 +1048,9 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 	case .PR_Viewed:
 		prr_toggle_viewed_shown(app)
 	case .PR_File_Next, .PR_File_Prev:
-		prr_file_step(app, act == .PR_File_Next)
+		if !history_diff_file_step(app, act == .PR_File_Next) {
+			prr_file_step(app, act == .PR_File_Next)
+		}
 	case .Table_Source:
 		md_reader_toggle(app)
 	case .Close_Other_Tabs:

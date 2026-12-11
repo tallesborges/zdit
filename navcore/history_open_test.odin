@@ -6,10 +6,11 @@ import "core:sync"
 import "core:testing"
 import "core:time"
 
-// A file's diff in History is shown when it is read only when the user did not move on:
-// History has the keyboard and that file is still selected. A size read that rebuilds
-// the rows meanwhile does not stop it; another selection, a closed sidebar, or a newer
-// request does. Each case sets the order of the reads by hand.
+// A file of a commit in History opens in the diff view at once ("Reading git…"); its
+// read applies only to its own view, so a size read that rebuilds the rows, another
+// file opened before it is read, or a closed sidebar never puts it in the wrong place.
+// A commit never changes: a view read once is shown again without Git. Each case sets
+// the order of the reads by hand.
 
 @(private = "file")
 SCRIPT :: `set -e
@@ -48,7 +49,7 @@ wait :: proc(app: ^App, done: proc(app: ^App) -> bool) -> bool {
 
 @(private = "file")
 no_jobs :: proc(app: ^App) -> bool {
-	return len(app.history.jobs) == 0
+	return len(app.history.jobs) == 0 && len(app.diff.jobs) == 0
 }
 
 // Waits until the newest History read has finished, without taking it.
@@ -137,6 +138,17 @@ shown :: proc(app: ^App, path: string) -> bool {
 	return app.doc != nil && app.doc.git_view && strings.has_prefix(app.doc.path, path)
 }
 
+// The text of the commit's side of the diff view of `path`, read.
+@(private = "file")
+view_text :: proc(app: ^App, path: string) -> string {
+	for _, v in app.diff.views {
+		if v.src.commit && v.src.path == path && v.loaded && v.data.new != nil {
+			return string(v.data.new.text)
+		}
+	}
+	return ""
+}
+
 @(test)
 test_history_diff_after_size_read :: proc(t: ^testing.T) {
 	e: Env
@@ -151,30 +163,40 @@ test_history_diff_after_size_read :: proc(t: ^testing.T) {
 	rev := app.history.rows_rev
 	testing.expect(t, select_file(app, "src/lib.rs"))
 	history_activate(app)
+	testing.expect(t, shown(app, "src/lib.rs @"), "the diff view was not shown at once")
+	testing.expect(t, app.mode == .Normal)
 	testing.expect(t, wait(app, no_jobs))
 	testing.expect(t, app.history.rows_rev > rev, "the size read did not rebuild the rows")
-	testing.expect(t, shown(app, "src/lib.rs @"), "the diff was not shown")
-	testing.expect(t, app.mode == .Normal)
+	testing.expect(t, shown(app, "src/lib.rs @"), "the diff view did not stay")
+	testing.expect_value(t, view_text(app, "src/lib.rs"), "pub fn helper() {}\n")
 }
 
 @(test)
-test_history_diff_moved_on :: proc(t: ^testing.T) {
+test_history_diff_reads_apply_to_their_view :: proc(t: ^testing.T) {
 	e: Env
 	defer teardown(&e)
 	if !setup(t, &e) {
 		return
 	}
 	app := &e.app
-	// The user selects another row before the diff is read: it is not shown.
+	// lib.rs opens; util.rs opens before lib.rs's read is taken. Each read fills its own
+	// view; the reader stays on the newer one.
 	testing.expect(t, select_file(app, "src/lib.rs"))
 	history_activate(app)
-	history_move(app, -1)
+	lib := app.doc
+	focus_changes(app)
+	testing.expect(t, select_file(app, "src/util.rs"))
+	history_activate(app)
 	testing.expect(t, wait(app, no_jobs))
-	testing.expect(t, !shown(app, "src/lib.rs @") && app.mode == .Changes)
-	// Back on the file: the diff was read, so Enter shows it at once.
+	testing.expect(t, shown(app, "src/util.rs @"), "the newer file was not shown")
+	testing.expect(t, app.doc != lib)
+	testing.expect_value(t, view_text(app, "src/lib.rs"), "pub fn helper() {}\n")
+	testing.expect_value(t, view_text(app, "src/util.rs"), "pub fn util() {}\n")
+	// Back on lib.rs: shown at once, without reading Git again.
+	focus_changes(app)
 	testing.expect(t, select_file(app, "src/lib.rs"))
 	history_activate(app)
-	testing.expect(t, shown(app, "src/lib.rs @") && no_jobs(app))
+	testing.expect(t, app.doc == lib && no_jobs(app))
 }
 
 @(test)
@@ -185,32 +207,13 @@ test_history_diff_sidebar_closed :: proc(t: ^testing.T) {
 		return
 	}
 	app := &e.app
-	// The sidebar closes before the diff is read: the reader keeps its document.
-	doc := app.doc
+	// The sidebar closes before the diff is read: the reader keeps the diff view, and
+	// the read fills it.
 	testing.expect(t, select_file(app, "src/lib.rs"))
 	history_activate(app)
+	doc := app.doc
 	hide_changes(app)
 	testing.expect(t, wait(app, no_jobs))
 	testing.expect(t, app.doc == doc && !app.changes.shown && app.mode != .Changes)
-}
-
-@(test)
-test_history_diff_newer_request :: proc(t: ^testing.T) {
-	e: Env
-	defer teardown(&e)
-	if !setup(t, &e) {
-		return
-	}
-	app := &e.app
-	// lib.rs is asked for and read; util.rs is asked for before lib.rs is taken. The
-	// older read never shows; the newer one does.
-	testing.expect(t, select_file(app, "src/lib.rs"))
-	history_activate(app)
-	wait_read(t, app)
-	testing.expect(t, select_file(app, "src/util.rs"))
-	history_activate(app)
-	app_tick(app)
-	testing.expect(t, !shown(app, "src/lib.rs @"), "an older request took the reader")
-	testing.expect(t, wait(app, no_jobs))
-	testing.expect(t, shown(app, "src/util.rs @"), "the newer diff was not shown")
+	testing.expect_value(t, view_text(app, "src/lib.rs"), "pub fn helper() {}\n")
 }

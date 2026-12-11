@@ -220,7 +220,6 @@ Probe_State :: struct {
 	hist_rows:     int,
 	hist_mine:     bool,
 	hist_reads:    int,
-	hist_want:     string,
 	nav_sel:       int,
 	nav_pending:   bool,
 	pu_sel:        int,
@@ -299,7 +298,6 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		hist_rows = len(app.history.rows),
 		hist_mine = app.history.only_mine,
 		hist_reads = app.history.refreshes,
-		hist_want = strings.clone(app.history.want, a),
 		nav_sel = app.nav.sel,
 		nav_pending = app.nav.pending,
 		pu_sel = app.puses.sel,
@@ -495,8 +493,6 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		side_query_cancel(app, .Changes, true)
 		side_query_cancel(app, .History, true)
 		h := &app.history
-		delete(h.want) // a diff asked for by the last key opens no more
-		h.want = ""
 		if app.mode != .Changes || app.changes.tab != .History {
 			close_all(app)
 			if app.doc == nil {
