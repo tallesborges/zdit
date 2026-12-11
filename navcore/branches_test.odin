@@ -433,3 +433,14 @@ test_branches_session_pick :: proc(t: ^testing.T) {
 	testing.expect_value(t, branches_session("/x/repo/nested", list, {"/x/repo/sub", "/x/repo/nested/a"}, ""), "/x/repo/nested/a")
 	free_all(context.temp_allocator)
 }
+
+// Two worktrees with the same folder name are told apart by the folder above them.
+@(test)
+test_branches_worktree_label :: proc(t: ^testing.T) {
+	ws := []Branches_Worktree{{path = "/x/repo"}, {path = "/x/a-worktrees/fix"}, {path = "/x/b-worktrees/fix"}}
+	b := Branches{worktrees = ws}
+	testing.expect_value(t, branches_worktree_label(&b, 0), "repo")
+	testing.expect_value(t, branches_worktree_label(&b, 1), "fix (a-worktrees)")
+	testing.expect_value(t, branches_worktree_label(&b, 2), "fix (b-worktrees)")
+	free_all(context.temp_allocator)
+}

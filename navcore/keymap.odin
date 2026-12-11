@@ -992,7 +992,7 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 			} else if app.changes.tab == .PRs {
 				prs_move(app, -len(app.prs.rows))
 			} else if app.changes.tab == .Branches {
-				branches_move(app, -len(app.branches.rows))
+				branches_move_describe(app, -len(app.branches.rows))
 			} else {
 				changes_move_peek(app, -len(app.changes.rows))
 			}

@@ -11,9 +11,10 @@ import "core:thread"
 import "core:unicode/utf8"
 
 // The Branches tab of the Git sidebar (beside Changes, History, and PRs): the worktrees
-// of the folder's repository, then its local branches. Two rows per item: a worktree's
-// folder name, then its branch (or detached commit) and whether it has local changes; a
-// branch's name, then its tip, date, and subject.
+// of the folder's repository, then its local branches, one row each: the name and a few
+// short marks (current, local changes, PR review, missing). The selected item's details
+// (path, branch or detached commit, status; a branch's tip, date, subject, and where it
+// is checked out) show in the status bar (branches_describe).
 //
 // Enter on a worktree reads it again (the list can be old), then shows it as its own
 // project session in this window at its top folder (or the project already here in
@@ -76,7 +77,6 @@ Branches_Row_Kind :: enum u8 {
 	Header, // a section's title (not selectable)
 	Worktree,
 	Branch,
-	Info, // the item's second row (not selectable)
 }
 
 Branches_Row :: struct {
@@ -811,7 +811,7 @@ branches_build_rows :: proc(app: ^App, key: Branches_Key) {
 			if len(b.rows) == head {
 				append(&b.rows, Branches_Row{kind = .Header, section = .Worktrees})
 			}
-			append(&b.rows, Branches_Row{.Worktree, .Worktrees, i}, Branches_Row{.Info, .Worktrees, i})
+			append(&b.rows, Branches_Row{.Worktree, .Worktrees, i})
 		}
 	}
 	head = len(b.rows)
@@ -820,7 +820,7 @@ branches_build_rows :: proc(app: ^App, key: Branches_Key) {
 			if len(b.rows) == head {
 				append(&b.rows, Branches_Row{kind = .Header, section = .Branches})
 			}
-			append(&b.rows, Branches_Row{.Branch, .Branches, i}, Branches_Row{.Info, .Branches, i})
+			append(&b.rows, Branches_Row{.Branch, .Branches, i})
 		}
 	}
 	old := b.sel
@@ -843,8 +843,8 @@ branches_selectable :: proc(r: Branches_Row) -> bool {
 	return r.kind == .Worktree || r.kind == .Branch
 }
 
-// Moves the selection by `delta` items and keeps it in view (an item with its info row,
-// the first of a section with its title).
+// Moves the selection by `delta` items and keeps it in view (the first of a section with
+// its title).
 branches_move :: proc(app: ^App, delta: int) {
 	b := &app.branches
 	n := len(b.rows)
@@ -874,11 +874,10 @@ branches_move :: proc(app: ^App, delta: int) {
 	b.sel = sel
 	rows := max(b.view_rows, 1)
 	first := sel - 1 if sel > 0 && b.rows[sel - 1].kind == .Header else sel
-	last := min(sel + 1, n - 1)
 	if first < b.scroll {
 		b.scroll = first
-	} else if last >= b.scroll + rows {
-		b.scroll = min(last - rows + 1, sel)
+	} else if sel >= b.scroll + rows {
+		b.scroll = sel - rows + 1
 	}
 	b.scroll = clamp(b.scroll, 0, max(n - rows, 0))
 }
@@ -922,7 +921,7 @@ branches_click :: proc(app: ^App, row: int) {
 	if b.rows[row].kind == .Header {
 		return
 	}
-	b.sel = row - 1 if b.rows[row].kind == .Info else row
+	b.sel = row
 	branches_move(app, 0)
 	branches_activate(app)
 }
@@ -1073,6 +1072,86 @@ branches_open_checked :: proc(app: ^App, w: Branches_Worktree, main: string, ses
 	}
 }
 
+// ---------------------------------------------------------------- details
+
+// A key's move: the item it reaches is described in the status bar.
+@(private)
+branches_move_describe :: proc(app: ^App, delta: int) {
+	branches_move(app, delta)
+	branches_describe(app)
+}
+
+// What the list's one row leaves out, for the selected item, in the status bar: a
+// worktree's path, branch or detached commit, review, and status; a branch's tip, date,
+// subject, upstream, and the worktree that has it checked out.
+branches_describe :: proc(app: ^App) {
+	b := &app.branches
+	if b.sel < 0 || b.sel >= len(b.rows) {
+		return
+	}
+	r := b.rows[b.sel]
+	#partial switch r.kind {
+	case .Worktree:
+		w := b.worktrees[r.index]
+		what: string
+		switch {
+		case w.bare:
+			what = "bare repository"
+		case len(w.branch) > 0:
+			what = fmt.tprintf("branch %s", w.branch)
+		case review_oid_ok(w.head):
+			what = fmt.tprintf("detached at %s", prs_short(w.head))
+		case:
+			what = "no commits"
+		}
+		state: string
+		switch {
+		case w.missing:
+			state = "folder gone; not opened or pruned"
+		case w.bare:
+		case w.status == .Changes:
+			state = "local changes"
+		case w.status == .Clean:
+			state = "no local changes"
+		case w.status == .Failed:
+			state = "status not read (git failed)"
+		case:
+			state = "status not read yet"
+		}
+		review := ""
+		if w.review > 0 {
+			review = fmt.tprintf(" · PR #%d review%s", w.review, " (cannot resume here)" if len(w.review_why) > 0 else "")
+		}
+		set_message(app, "%s · %s%s%s%s · %s", branches_worktree_label(b, r.index), what, review, " · " if len(state) > 0 else "", state, project_display(w.path))
+	case .Branch:
+		br := b.branches[r.index]
+		where_ := ""
+		if br.worktree >= 0 {
+			where_ = fmt.tprintf(" · in %s", project_display(b.worktrees[br.worktree].path))
+		}
+		up := ""
+		if len(br.upstream) > 0 {
+			up = fmt.tprintf(" · %s%s%s", br.upstream, " " if len(br.track) > 0 else "", br.track)
+		}
+		set_message(app, "%s %s · %s · %s%s%s", br.name, br.short, br.date, br.subject, up, where_)
+	}
+}
+
+// A worktree's name in the list: its folder's, with the folder above it when another
+// listed worktree has the same name.
+branches_worktree_label :: proc(b: ^Branches, i: int) -> string {
+	w := b.worktrees[i]
+	name := project_name(w.path)
+	for x, k in b.worktrees {
+		if k != i && project_name(x.path) == name {
+			parent := strings.trim_right(w.path, "/")
+			parent = parent[:max(strings.last_index_byte(parent, '/'), 0)]
+			return fmt.tprintf("%s (%s)", name, project_name(parent))
+		}
+	}
+	return name
+}
+
 // ---------------------------------------------------------------- keys
 
 @(private)
@@ -1089,11 +1168,11 @@ branches_event :: proc(app: ^App, ev: Event) {
 		app.message = ""
 		switch e {
 		case 'j':
-			branches_move(app, 1)
+			branches_move_describe(app, 1)
 		case 'k':
-			branches_move(app, -1)
+			branches_move_describe(app, -1)
 		case 'G':
-			branches_move(app, len(b.rows))
+			branches_move_describe(app, len(b.rows))
 		case 'g':
 			app.pending_g = true
 		case ' ':
@@ -1124,13 +1203,13 @@ branches_event :: proc(app: ^App, ev: Event) {
 		case .Enter, .Right:
 			branches_activate(app)
 		case .Up:
-			branches_move(app, -1)
+			branches_move_describe(app, -1)
 		case .Down:
-			branches_move(app, 1)
+			branches_move_describe(app, 1)
 		case .Page_Up, .Ctrl_U:
-			branches_move(app, -page)
+			branches_move_describe(app, -page)
 		case .Page_Down, .Ctrl_D:
-			branches_move(app, page)
+			branches_move_describe(app, page)
 		case .Ctrl_O:
 			if !filtering {
 				jump_back(app)

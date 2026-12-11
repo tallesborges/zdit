@@ -48,6 +48,7 @@ git push -q origin cache:refs/pull/7/head
 git checkout -q main
 git branch feat-docs
 git worktree add -q ../work-worktrees/docs feat-docs
+printf 'draft\n' >> ../work-worktrees/docs/a.txt
 git worktree add -q --detach ../work-worktrees/pr-7 cache
 printf 'zdit review worktree\npr 7\nhead %s\nremote origin\nbase %s\nrepo github.com/example/widgets\n' "$(git rev-parse cache)" "$(git rev-parse main)" > "$(git -C ../work-worktrees/pr-7 rev-parse --absolute-git-dir)/zdit-review"
 `
@@ -172,22 +173,64 @@ test_branches_sessions :: proc(t: ^testing.T) {
 		return
 	}
 	testing.expect_value(t, len(st.app.branches.worktrees), 3)
-	if d, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator); ok {
-		tick(st, proc(st: ^State) -> bool {
-			for w in st.app.branches.worktrees {
-				if w.status == .Unknown || w.status == .Reading {
-					return false
-				}
+	tick(st, proc(st: ^State) -> bool {
+		for w in st.app.branches.worktrees {
+			if w.status == .Unknown || w.status == .Reading {
+				return false
 			}
-			return true
-		})
-		testing.expect(t, pick(st, "cache", true))
+		}
+		return true
+	})
+
+	// One row per item: the headers and 3 worktrees, then the headers and 3 branches.
+	b := &st.app.branches
+	testing.expect_value(t, len(b.rows), 2 + 3 + 3)
+	for r in b.rows {
+		testing.expect(t, r.kind == .Header || r.kind == .Worktree || r.kind == .Branch)
+	}
+	// A press hits the row drawn there, at the default and at the narrowest width.
+	for cols in ([]int{0, nav.CHANGES_PANE_MIN}) {
+		st.app.changes.cols = cols
+		st.layout = layout(&st.app, &st.r.gc, 1600, 800)
+		l := st.layout
+		x := l.pane[0] + l.pane[2] / 2
+		for i in 0 ..< len(b.rows) {
+			y := st.r.gc.line_h + (i - b.scroll) * st.r.gc.line_h + st.r.gc.line_h / 2
+			testing.expectf(t, changes_row_at(&st.app, &st.r.gc, l, x, y) == i, "cols %d: row %d not hit", cols, i)
+		}
+	}
+	st.app.changes.cols = 0
+	st.layout = layout(&st.app, &st.r.gc, 1600, 800)
+	// The details are in the status bar: j to a worktree says its path, branch, and status.
+	testing.expect(t, pick(st, "work"))
+	type(st, "j")
+	testing.expect(t, strings.contains(st.app.message, "docs · branch feat-docs") && strings.contains(st.app.message, "local changes"), st.app.message)
+	type(st, "j")
+	testing.expect(t, strings.contains(st.app.message, "detached at") && strings.contains(st.app.message, "PR #7 review"), st.app.message)
+	if d, ok := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator); ok {
+		testing.expect(t, pick(st, "docs"))
+		type(st, "k")
+		type(st, "j") // its details in the status bar
 		branches_png(t, st, fmt.tprintf("%s/branches-tab.png", d))
+		st.app.changes.cols = nav.CHANGES_PANE_MIN + 4
+		st.layout = layout(&st.app, &st.r.gc, 1600, 800)
+		branches_png(t, st, fmt.tprintf("%s/branches-tab-narrow.png", d))
+		st.app.changes.cols = 0
+		st.layout = layout(&st.app, &st.r.gc, 1600, 800)
 	}
 
-	// Enter on the docs worktree: its own session; the project keeps its edit.
-	testing.expect(t, pick(st, "docs"))
-	enter(st)
+	// A click on the docs worktree, as Enter: its own session; the project keeps its edit.
+	{
+		i := -1
+		for r, k in b.rows {
+			if r.kind == .Worktree && nav.project_name(b.worktrees[r.index].path) == "docs" {
+				i = k
+			}
+		}
+		l := st.layout
+		y := st.r.gc.line_h + (i - b.scroll) * st.r.gc.line_h + st.r.gc.line_h / 2
+		testing.expect(t, changes_pane_mouse_down(st, l.pane[0] + l.pane[2] / 2, y, 1))
+	}
 	if !testing.expect(t, tick(st, proc(st: ^State) -> bool {return st.sess != st.sessions[0]})) {
 		return
 	}

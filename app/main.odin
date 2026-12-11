@@ -530,12 +530,15 @@ Review: in a review, Cmd-8 lists the PR's changed files as a folder tree (merge 
        commits newer than the reviewed head. F fetches a missing base commit (asks).
 Branches: the sidebar's fourth tab (Cmd-7; Tab goes Changes, History, PRs, Branches)
        lists the repository's worktrees, then its local branches, read in the
-       background. A worktree shows its folder, its branch (or the detached commit),
-       and whether it has local changes ("…" until read, "status ?" when git failed;
-       never "clean" before it is known); tags say current, open (a project of this
-       window), PR #N review (a review worktree zdit made), missing (its folder is
-       gone), or bare. A branch shows its tip, date, and subject, and "in <worktree>"
-       when a worktree has it checked out; this worktree's branch is first. Enter on a
+       background, one row each. A worktree row has its folder name (with the folder
+       above it when two have the same name; ● and the accent bar: this project's),
+       "@commit" when detached, and short marks: missing, bare, PR #N (a review
+       worktree zdit made), changes (local changes; "…" until read, "?" when git
+       failed; nothing when clean), open (a project of this window). A branch row has
+       its name (accent: this worktree's, listed first) and the worktree that has it
+       checked out. The status bar describes the selected item: a worktree's branch
+       or detached commit, review, status, and path; a branch's tip, date, subject,
+       upstream, and worktree. Enter on a
        worktree reads it again (it must still be that worktree, as listed), then shows
        it as its own project of this window at the worktree's top folder, or the
        project already here in that worktree (a subfolder project too, not one of a
