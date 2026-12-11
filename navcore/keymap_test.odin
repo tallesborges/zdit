@@ -897,7 +897,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 }
 
-// Space f, the only key of its own for the file list, opens it from the code, the tree,
+// Space f (and Space Space), the only keys of their own for the file list, open it from the code, the tree,
 // and the Git sidebar (Changes and History); Esc goes back to where it was. Ctrl-P and
 // Cmd-Shift-O no longer open it (Ctrl-P still moves up in the lists; Cmd-Shift-O is the
 // project list). Bare f in the tree
@@ -913,6 +913,7 @@ test_space_f_files :: proc(t: ^testing.T) {
 	app := &f.app
 	for ctx in ([]Key_Context{.Reader, .Visual, .Tree, .Tree_Find, .Changes, .Changes_Find, .History, .History_Find}) {
 		testing.expectf(t, chord_action(ctx, .Space, 'f') == .Files_Open, "%v: Space f", ctx)
+		testing.expectf(t, chord_action(ctx, .Space, ' ') == .Files_Open, "%v: Space Space", ctx)
 	}
 	testing.expect_value(t, global_action("Cmd-Shift-O"), Key_Action.Projects_Open) // the project list, not the files
 	// Ctrl-P in the code, the tree, and the sidebar: no file list.
@@ -926,6 +927,7 @@ test_space_f_files :: proc(t: ^testing.T) {
 	}
 	for ctx in ([]Key_Context{.Files, .Grep, .Search, .Tree_Find_Input, .Tree_Filter_Input, .Keys}) {
 		testing.expectf(t, chord_action(ctx, .Space, 'f') == .None, "%v: Space f is text there", ctx)
+		testing.expectf(t, chord_action(ctx, .Space, ' ') == .None, "%v: Space Space is text there", ctx)
 	}
 	for ctx in ([]Key_Context{.Reader, .Tree, .Changes, .History}) {
 		if !prep(t, app, ctx) {
@@ -935,6 +937,12 @@ test_space_f_files :: proc(t: ^testing.T) {
 		handle_event(app, ' ')
 		handle_event(app, 'f')
 		testing.expectf(t, app.mode == .Picker && len(app.picker.query) == 0, "%v: Space f opened %v", ctx, app.mode)
+		testing.expect_value(t, key_pending(app), Key_Prefix.None)
+		handle_event(app, Key.Escape)
+		testing.expectf(t, app.mode == mode, "%v: Esc went to %v", ctx, app.mode)
+		handle_event(app, ' ')
+		handle_event(app, ' ')
+		testing.expectf(t, app.mode == .Picker && len(app.picker.query) == 0, "%v: Space Space opened %v", ctx, app.mode)
 		testing.expect_value(t, key_pending(app), Key_Prefix.None)
 		handle_event(app, Key.Escape)
 		testing.expectf(t, app.mode == mode, "%v: Esc went to %v", ctx, app.mode)

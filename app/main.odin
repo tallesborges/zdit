@@ -600,8 +600,8 @@ Tabs:  one tab per open file; opening a file that has a tab shows that tab, with
        terminal, the chat, and other projects are not touched. When other tabs have
        unsaved edits it asks first: Cancel keeps every tab and edit; the answer drops
        those edits. Nothing is saved.
-Any:   Space f (in the code, the tree, and the Git sidebar; elsewhere the Cmd-P
-       palette's "find files by name") finds files by name, Ctrl-O back to
+Any:   Space f or Space Space (in the code, the tree, and the Git sidebar; elsewhere
+       the Cmd-P palette's "find files by name") finds files by name, Ctrl-O back to
        the previous place, Space e show the current file in the tree, Cmd-B or Cmd-1
        show/hide the tree (Cmd-1 next to Cmd-0 the Git changes and Cmd-9 the history),
        Cmd-Q quit.

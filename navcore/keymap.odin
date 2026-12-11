@@ -427,7 +427,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Ctrl-O"}, does = "back to the previous place", ctx = READ + TREE + SIDEBAR, also = "jump history", group = .Jump},
 	{keys = {"Ctrl-I", "Tab"}, does = "forward again", ctx = READ, also = "jump history", group = .Jump},
 	{keys = {"Ctrl-I"}, does = "forward again", ctx = TREE + SIDEBAR, also = "jump history", group = .Jump},
-	{keys = {"Space f"}, does = "find files by name", ctx = READ + TREE + SIDEBAR, act = .Files_Open, also = "picker open go to file Helix Ctrl-P", group = .Files},
+	{keys = {"Space f", "Space Space"}, does = "find files by name", ctx = READ + TREE + SIDEBAR, act = .Files_Open, also = "picker open go to file Helix Ctrl-P", group = .Files},
 	{keys = {"Space e"}, does = "show this file in the tree", ctx = READ + TREE, act = .Reveal_In_Tree, also = "reveal Helix", group = .Files},
 	// The folder tree.
 	{keys = {"j", "Down"}, does = "next row", ctx = TREE + {.Tree_Filter}, group = .Move},
