@@ -52,6 +52,8 @@ Worktree_Entry :: struct {
 	branch:   string,
 	detached: bool,
 	bare:     bool,
+	locked:   bool,
+	prunable: bool, // git says its folder is gone
 }
 
 // Runs git in `dir` with hooks off; `pid` (optional) is set while it runs so another
@@ -100,9 +102,9 @@ review_oid_ok :: proc(s: string) -> bool {
 }
 
 @(private)
-review_worktrees :: proc(root: string) -> (list: [dynamic]Worktree_Entry, why: string, ok: bool) {
+review_worktrees :: proc(root: string, pid: ^i32 = nil) -> (list: [dynamic]Worktree_Entry, why: string, ok: bool) {
 	out: string
-	out, why, ok = review_git(root, {"worktree", "list", "--porcelain", "-z"})
+	out, why, ok = review_git(root, {"worktree", "list", "--porcelain", "-z"}, pid)
 	if !ok {
 		return
 	}
@@ -128,6 +130,10 @@ review_worktrees :: proc(root: string) -> (list: [dynamic]Worktree_Entry, why: s
 			cur.detached = true
 		case "bare":
 			cur.bare = true
+		case "locked":
+			cur.locked = true
+		case "prunable":
+			cur.prunable = true
 		}
 	}
 	if have {
@@ -184,17 +190,17 @@ Review_Marker :: struct {
 }
 
 @(private)
-review_git_dir :: proc(path: string) -> (dir: string, why: string, ok: bool) {
+review_git_dir :: proc(path: string, pid: ^i32 = nil) -> (dir: string, why: string, ok: bool) {
 	out: string
-	out, why, ok = review_git(path, {"rev-parse", "--absolute-git-dir"})
+	out, why, ok = review_git(path, {"rev-parse", "--absolute-git-dir"}, pid)
 	if ok {
 		dir = strings.trim_space(out)
 	}
 	return
 }
 
-review_marker_read :: proc(path: string) -> (m: Review_Marker, ok: bool) {
-	gd, _, gok := review_git_dir(path)
+review_marker_read :: proc(path: string, pid: ^i32 = nil) -> (m: Review_Marker, ok: bool) {
+	gd, _, gok := review_git_dir(path, pid)
 	if !gok {
 		return
 	}

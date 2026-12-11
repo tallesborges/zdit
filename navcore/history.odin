@@ -42,6 +42,7 @@ Sidebar_Tab :: enum u8 {
 	Changes,
 	History,
 	PRs, // prs.odin
+	Branches, // branches.odin
 }
 
 History_Commit :: struct {
@@ -85,6 +86,7 @@ History_Row_Kind :: enum u8 {
 	Note, // a line about the opened commit (not selectable)
 	File,
 	More, // load the next page
+	Branch, // first row while a branch is shown: which one; Enter goes back to Branches
 }
 
 History_Note :: enum u8 {
@@ -126,6 +128,8 @@ History_Job :: struct {
 	email:    string, // Log: user.email
 	prefix:   string, // Log: the opened folder in the repository ("sub/"), or ""
 	no_head:  bool, // Log: a Git work tree without commits
+	ref:      string, // Log: the branch read (owned), or "" for HEAD
+	ref_gone: bool, // Log: the read failed and the branch is not there
 	done:     bool, // atomic
 	quit:     bool, // atomic
 	mutex:    sync.Mutex,
@@ -176,7 +180,16 @@ History :: struct {
 	stats_since: time.Tick,
 	stats_due:   bool,
 	stats_reads: int, // file lists started for the sizes (tests and diagnostics)
+	// A local branch shown instead of HEAD (Branches tab, Enter): its full ref and short
+	// name, and the worktree that has it checked out ("" none). All owned; "" for HEAD.
+	ref:         string,
+	ref_name:    string,
+	ref_where:   string,
 }
+
+// Why a branch's list is empty: its ref is gone (deleted or renamed since).
+HISTORY_REF_GONE :: "the branch is not here now (deleted or renamed)"
+HISTORY_REF_FAILED :: "git log failed for this branch (a missing object is not fetched); r reads again"
 
 // ---------------------------------------------------------------- the tab
 
@@ -203,6 +216,8 @@ sidebar_show_tab :: proc(app: ^App, tab: Sidebar_Tab) {
 		history_wanted(app)
 	case .PRs:
 		prs_wanted(app)
+	case .Branches:
+		branches_wanted(app)
 	case .Changes:
 		if app.changes.dirty {
 			changes_refresh(app)
@@ -288,8 +303,74 @@ history_start_log :: proc(app: ^App, skip, n: int) {
 	if len(job.mine) > 0 {
 		job_args(job, "-i", "-F", fmt.tprintf("--author=<%s>", job.mine))
 	}
-	job_args(job, "HEAD", "--")
+	job.ref = strings.clone(h.ref)
+	job_args(job, history_rev(h), "--")
 	history_job_start(app, job)
+}
+
+// The commit the list starts from: HEAD, or the branch shown.
+@(private)
+history_rev :: proc(h: ^History) -> string {
+	return h.ref if len(h.ref) > 0 else "HEAD"
+}
+
+// Enter on a branch in the Branches tab: History shows the commits of local branch
+// `name` (refs/heads/<name>) instead of HEAD's, read from Git objects; nothing is checked
+// out, and HEAD, the index, and the files stay. `where_`: the worktree that has it
+// checked out, or "". A filter of the other list ends. b, or Enter on the first row,
+// goes back to Branches and HEAD's history.
+history_show_branch :: proc(app: ^App, name, where_: string) {
+	h := &app.history
+	full := fmt.tprintf("refs/heads/%s", name)
+	side_query_cancel(app, .History, false)
+	if h.ref != full {
+		delete(h.ref)
+		delete(h.ref_name)
+		h.ref = strings.clone(full)
+		h.ref_name = strings.clone(name)
+		history_reset_list(app)
+	}
+	delete(h.ref_where)
+	h.ref_where = strings.clone(where_)
+	app.changes.tab = .History
+	focus_changes(app)
+	h.sel = 0
+	history_move(app, 0)
+	set_message(app, "branch %s: its commits, read-only (Enter: a commit's files; b: back to Branches)", name)
+}
+
+// b in History, or Enter on its first row: back to the Branches tab. A branch shown
+// goes (History reads HEAD's commits again when shown) and stays selected there.
+history_back_to_branches :: proc(app: ^App) {
+	h := &app.history
+	name := strings.clone(h.ref_name, context.temp_allocator)
+	if len(h.ref) > 0 {
+		delete(h.ref)
+		delete(h.ref_name)
+		delete(h.ref_where)
+		h.ref, h.ref_name, h.ref_where = "", "", ""
+		side_query_cancel(app, .History, false)
+		history_reset_list(app)
+	}
+	sidebar_show_tab(app, .Branches)
+	focus_changes(app)
+	if len(name) > 0 {
+		branches_select_branch(app, name)
+		set_message(app, "History shows HEAD's commits again")
+	}
+}
+
+// The list goes: a read that runs is dropped, and the next one starts from the top.
+@(private)
+history_reset_list :: proc(app: ^App) {
+	h := &app.history
+	h.gen += 1
+	history_clear_list(h)
+	h.loaded = false
+	h.error = ""
+	h.no_commits = false
+	h.sel, h.scroll = 0, 0
+	history_build_rows(app, {})
 }
 
 // m: only the commits of user.email, or again all of them.
@@ -347,6 +428,7 @@ history_job_free :: proc(job: ^History_Job) {
 	delete(job.email, runtime.heap_allocator())
 	delete(job.prefix, runtime.heap_allocator())
 	delete(job.mine)
+	delete(job.ref)
 	delete(job.key)
 	delete(job.root)
 	delete(job.pending)
@@ -363,6 +445,7 @@ history_worker :: proc(job: ^History_Job) {
 			job.notify()
 		}
 	}
+	defer free_all(context.temp_allocator)
 	if job.kind == .Filter {
 		history_filter_scan(job)
 		return
@@ -380,6 +463,18 @@ history_worker :: proc(job: ^History_Job) {
 		delete(prefix)
 		// In a work tree, a failed log is a branch without commits.
 		job.no_head = !job.ok
+	}
+	if !job.ok && len(job.ref) > 0 {
+		// Gone only when Git can list the refs and this one is not among them.
+		if refs, _, listed := history_git(job, {"for-each-ref", "--format=%(refname)", job.ref}, 1024 * 1024); listed {
+			job.ref_gone = true
+			for line in strings.split_lines(string(refs), context.temp_allocator) {
+				if line == job.ref {
+					job.ref_gone = false
+				}
+			}
+			delete(refs)
+		}
 	}
 }
 
@@ -422,14 +517,20 @@ history_git_stream :: proc(job: ^History_Job, args: []string, data: rawptr, sink
 	}
 	cmd := make([dynamic]string, 0, len(args) + 8)
 	defer delete(cmd)
-	append(&cmd, "git", "--no-optional-locks", "--literal-pathspecs", "-c", "core.quotepath=off", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false")
+	// Read-only also in a partial clone: a missing object fails the read instead of
+	// being fetched (as pr_diff.odin reads).
+	append(&cmd, "git", "--no-optional-locks", "--literal-pathspecs", "-c", "protocol.allow=never", "-c", "core.quotepath=off", "-c", "diff.autoRefreshIndex=false", "-c", "log.showSignature=false")
 	append(&cmd, ..args)
+	env, _ := os.environ(context.temp_allocator)
+	envs := make([dynamic]string, 0, len(env) + 2, context.temp_allocator)
+	append(&envs, ..env)
+	append(&envs, "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
 	rd, wr, perr := os.pipe()
 	if perr != nil {
 		return false, false
 	}
 	defer os.close(rd)
-	process, serr := process_start({working_dir = job.root, command = cmd[:], stdout = wr})
+	process, serr := process_start({working_dir = job.root, command = cmd[:], env = envs[:], stdout = wr})
 	os.close(wr)
 	if serr != nil {
 		return false, false
@@ -502,6 +603,9 @@ history_stop :: proc(h: ^History) {
 	delete(h.email)
 	delete(h.prefix)
 	delete(h.mine)
+	delete(h.ref)
+	delete(h.ref_name)
+	delete(h.ref_where)
 	h^ = {}
 }
 
@@ -565,6 +669,7 @@ history_take_log :: proc(app: ^App, job: ^History_Job) {
 		key := history_sel_key(app)
 		defer delete(key.hash)
 		defer delete(key.path)
+		first := !h.loaded
 		if h.arena_ok {
 			virtual.arena_destroy(&h.arena)
 		}
@@ -578,6 +683,10 @@ history_take_log :: proc(app: ^App, job: ^History_Job) {
 		delete(h.mine)
 		h.mine = strings.clone(job.mine)
 		switch {
+		case !job.ok && job.ref_gone:
+			h.error = HISTORY_REF_GONE
+		case !job.ok && len(h.ref) > 0:
+			h.error = HISTORY_REF_FAILED
 		case !job.ok && job.no_head:
 			h.no_commits = true
 		case !job.ok:
@@ -589,6 +698,10 @@ history_take_log :: proc(app: ^App, job: ^History_Job) {
 			history_parse_log(h, string(job.out), job.limit)
 		}
 		history_build_rows(app, key)
+		if first && len(h.ref) > 0 && len(h.rows) > 1 {
+			h.sel = 1 // a branch shown: its newest commit
+			history_move(app, 0)
+		}
 		return
 	}
 	if job.ok && h.arena_ok {
@@ -1104,6 +1217,9 @@ history_build_rows :: proc(app: ^App, key: History_Key) {
 	h := &app.history
 	h.rows_rev += 1
 	clear(&h.rows)
+	if len(h.ref) > 0 {
+		append(&h.rows, History_Row{kind = .Branch, commit = -1})
+	}
 	for c, i in h.commits {
 		append(&h.rows, History_Row{kind = .Commit, commit = i}, History_Row{kind = .Info, commit = i})
 		if !h.open[c.hash] {
@@ -1155,6 +1271,8 @@ history_build_rows :: proc(app: ^App, key: History_Key) {
 		}
 	} else if key.kind == .More {
 		h.sel, found = max(len(h.rows) - 1, 0), true
+	} else if key.kind == .Branch && len(h.ref) > 0 {
+		h.sel, found = 0, true
 	}
 	if !found {
 		h.sel = min(old, max(len(h.rows) - 1, 0))
@@ -1164,7 +1282,7 @@ history_build_rows :: proc(app: ^App, key: History_Key) {
 
 @(private)
 history_selectable :: proc(row: History_Row) -> bool {
-	return row.kind == .Commit || row.kind == .File || row.kind == .More
+	return row.kind == .Commit || row.kind == .File || row.kind == .More || row.kind == .Branch
 }
 
 // Moves the selection by `delta` rows, over the info and note rows, and keeps it in
@@ -1260,6 +1378,8 @@ history_activate :: proc(app: ^App) {
 		history_open_file(app)
 	case .More:
 		history_load_more(app)
+	case .Branch:
+		history_back_to_branches(app)
 	}
 }
 
@@ -1359,6 +1479,8 @@ history_event :: proc(app: ^App, ev: Event) {
 			history_activate(app)
 		case 'm':
 			history_toggle_mine(app)
+		case 'b':
+			history_back_to_branches(app)
 		case 'f':
 			side_query_start(app, .Find)
 		case '/':

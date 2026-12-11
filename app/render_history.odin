@@ -17,8 +17,8 @@ build_pane_title :: proc(r: ^Renderer, app: ^nav.App, l: Layout) -> Pane_Title {
 	focused := app.mode == .Changes
 	bar := max(2, lh / 14)
 	for tab in nav.Sidebar_Tab {
-		name := PANE_TAB_NAMES[tab]
-		x := pt.tab_x[tab] + cw / 2
+		name := pt.names[tab]
+		x := pt.tab_x[tab] + (pt.tab_w[tab] - ui_width(gc, name)) / 2
 		active := app.changes.tab == tab
 		hover := pane_mouse.title == 1 + int(tab)
 		color := C_DIM
@@ -77,16 +77,20 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 	if h.loaded && len(h.commits) > 0 {
 		info := fmt.tprintf("%d%s%s", len(h.commits), "+" if h.more else "", " …" if nav.history_reading(app) else "")
 		iw := ui_width(gc, info)
-		if pt.right - iw >= pt.tab_x[.PRs] + pt.tab_w[.PRs] + cw {
+		if pt.right - iw >= pt.tabs_end + cw {
 			push_ui_str(r, info, pt.right - iw, 0, C_DIM)
 		}
 	}
 	cells := (right - title_x) / cw
-	if len(h.rows) == 0 {
-		y := lh + lh / 4
+	// No commit rows (a branch shown keeps its first row): why, under the rows.
+	if len(h.rows) == 0 || len(h.rows) == 1 && h.rows[0].kind == .Branch {
+		y := lh + (len(h.rows) - h.scroll) * lh + lh / 4
 		msg, sub: string
 		color := C_DIM
 		switch {
+		case h.error == nav.HISTORY_REF_GONE:
+			msg, color = fmt.tprintf("Branch %s is not here now.", h.ref_name), C_ERROR
+			sub = "Deleted or renamed. b: back to Branches."
 		case nav.history_filtering(app) && nav.history_searching(app):
 			msg = "Searching the history…"
 		case nav.history_filtering(app):
@@ -109,7 +113,9 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 		if len(sub) > 0 {
 			push_ui_clipped(r, sub, title_x, y + lh, C_DIM, cells * cw)
 		}
-		return
+		if len(h.rows) == 0 {
+			return
+		}
 	}
 	doc_path := app.doc.path if app.doc != nil && app.doc.git_view else ""
 	end := min(h.scroll + max(h.view_rows, 1), len(h.rows))
@@ -213,6 +219,20 @@ build_history :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 				text = "Searching older commits…" if nav.history_reading_more(app) else "Search older commits for more matches"
 			}
 			push_ui_clipped(r, text, text_x, y, C_FG if selected else C_ACCENT, max(right - text_x, cw))
+		case .Branch:
+			// Which branch the list is: its name, where it is checked out, and the way back.
+			back := "b: back"
+			bw_ := ui_width(gc, back)
+			avail := right - x0
+			if avail - bw_ - cw >= 8 * cw {
+				push_ui_str(r, back, right - bw_, y, C_FG if selected else C_DIM)
+				avail -= bw_ + cw
+			}
+			label := fmt.tprintf("◂ branch %s", h.ref_name)
+			if len(h.ref_where) > 0 {
+				label = fmt.tprintf("%s · in %s", label, nav.project_name(h.ref_where))
+			}
+			push_ui_clipped(r, label, x0, y, C_FG if selected else C_ACCENT, max(avail, cw))
 		}
 	}
 	build_pane_bar(r, app, l)
@@ -303,7 +323,13 @@ build_pane_query :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	gc := &r.gc
 	cw, lh := gc.cell_w, gc.line_h
 	q := nav.side_query(app)
-	rows := app.history.view_rows if app.changes.tab == .History else app.changes.view_rows
+	rows := app.changes.view_rows
+	#partial switch app.changes.tab {
+	case .History:
+		rows = app.history.view_rows
+	case .Branches:
+		rows = app.branches.view_rows
+	}
 	bw := pane_edge(gc)
 	x0, w := l.pane[0] + bw, l.pane[2] - bw
 	y := lh + rows * lh

@@ -39,6 +39,9 @@ Key_Context :: enum u8 {
 	PRs, // the PRs tab of the Git sidebar (prs.odin)
 	PR_Review, // the PRs tab of a PR review session: the PR's files (pr_review.odin)
 	PR_Compose, // a review's comment, reply, or submit box: typing (pr_review.odin)
+	Branches, // the Branches tab of the Git sidebar (branches.odin)
+	Branches_Filter, // the Branches tab filtered by /, after the typing
+	Branches_Filter_Input, // / in Branches: typing the name or path to keep
 	Files, // Ctrl-P, Space f
 	Search, // the / input
 	Line_Jump, // the : input
@@ -77,6 +80,9 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.PRs             = "pull requests",
 	.PR_Review       = "pull request files",
 	.PR_Compose      = "pull request box: typing",
+	.Branches        = "worktrees and branches",
+	.Branches_Filter = "branches filter",
+	.Branches_Filter_Input = "branches filter: typing",
 	.Files           = "find files",
 	.Search          = "/ search",
 	.Line_Jump       = ": go to line",
@@ -102,7 +108,7 @@ CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
 // Views without text entry, where Space is a prefix: Space e, Space f, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
-SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .PRs, .PR_Review, .Locations, .Project_Uses}
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .PRs, .PR_Review, .Branches, .Branches_Filter, .Locations, .Project_Uses}
 // Each tab of the Git sidebar, also while a find goes on (n / N).
 @(private)
 CHANGES_TAB :: Key_Contexts{.Changes, .Changes_Find}
@@ -112,17 +118,20 @@ HISTORY_TAB :: Key_Contexts{.History, .History_Find}
 PRS_TAB :: Key_Contexts{.PRs}
 @(private)
 PR_FILES :: Key_Contexts{.PR_Review}
+// The Branches tab, also while its filter is on (after the typing).
+@(private)
+BRANCHES_TAB :: Key_Contexts{.Branches, .Branches_Filter}
 // The Git sidebar, any tab.
 @(private)
-SIDEBAR :: CHANGES_TAB + HISTORY_TAB + PRS_TAB + PR_FILES
-// Either tab filtered by /, after the typing.
+SIDEBAR :: CHANGES_TAB + HISTORY_TAB + PRS_TAB + PR_FILES + {.Branches}
+// A tab filtered by /, after the typing.
 @(private)
-SIDEBAR_FILTER :: Key_Contexts{.Changes_Filter, .History_Filter}
+SIDEBAR_FILTER :: Key_Contexts{.Changes_Filter, .History_Filter, .Branches_Filter}
 // Typing the text of a find or a filter in the sidebar.
 @(private)
 SIDEBAR_FIND_INPUT :: Key_Contexts{.Changes_Find_Input, .History_Find_Input}
 @(private)
-SIDEBAR_FILTER_INPUT :: Key_Contexts{.Changes_Filter_Input, .History_Filter_Input}
+SIDEBAR_FILTER_INPUT :: Key_Contexts{.Changes_Filter_Input, .History_Filter_Input, .Branches_Filter_Input}
 // The folder tree, also while a find goes on (n / N).
 @(private)
 TREE :: Key_Contexts{.Tree, .Tree_Find}
@@ -184,6 +193,7 @@ Key_Action :: enum u8 {
 	Tree_Toggle,
 	Changes_Open,
 	History_Open,
+	Branches_Open, // Cmd-7: the Branches tab
 	Reveal_Toggle,
 	Tab_Next_Global,
 	Tab_Prev_Global,
@@ -498,7 +508,7 @@ BINDINGS := [?]Binding {
 	{keys = {"[ c"}, does = "previous hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Prev, also = "change diff review preview Vim", group = .Git},
 	{keys = {"r"}, does = "read Git again", ctx = CHANGES_TAB + HISTORY_TAB, also = "refresh reload", group = .Git},
 	{keys = {"q"}, does = "hide the sidebar", ctx = SIDEBAR, also = "close", group = .Git},
-	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History, .PRs, .PR_Review}, group = .Git},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History, .PRs, .PR_Review, .Branches}, group = .Git},
 	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"Tab"}, does = "the History tab", ctx = CHANGES_TAB, also = "commits log switch", group = .Git},
@@ -510,21 +520,28 @@ BINDINGS := [?]Binding {
 	{keys = {"h", "Left"}, does = "hide the commit's files, or go to the commit", ctx = HISTORY_TAB + {.History_Filter}, also = "collapse", group = .Git},
 	{keys = {"o", "Enter"}, does = "show or hide the files; on a file, its diff", ctx = HISTORY_TAB + {.History_Filter}, also = "open commit diff load more", group = .Git},
 	{keys = {"m"}, does = "only my commits (again: all authors)", ctx = HISTORY_TAB + {.History_Filter}, also = "mine author filter user.email", group = .Git},
+	{keys = {"b"}, does = "the Branches tab (from a branch's commits: back to it; History shows HEAD's commits again)", ctx = HISTORY_TAB, also = "branches worktrees back return list HEAD", group = .Git},
 	{keys = {"/"}, does = "filter: commits whose subject, author, or hash has the text (all history)", ctx = HISTORY_TAB, also = "search narrow history log grep filter", group = .Search},
 	{keys = {"f"}, does = "find: select a loaded commit or file that has the text", ctx = HISTORY_TAB, also = "search jump history find", group = .Search},
 	// The PRs tab of the Git sidebar.
-	{keys = {"Tab"}, does = "the Changes tab", ctx = PRS_TAB, also = "switch", group = .Git},
+	{keys = {"Tab"}, does = "the Branches tab", ctx = PRS_TAB, also = "switch worktrees", group = .Git},
 	{keys = {"o", "l", "Enter", "Right"}, does = "show the PR's overview: description and conversation", ctx = PRS_TAB, also = "open pull request body comments reviews", group = .Git},
 	{keys = {"w"}, does = "review the PR's files in its own worktree (asks before it fetches)", ctx = PRS_TAB, also = "pull request checkout worktree review files", group = .Git},
 	{keys = {"r"}, does = "read the pull requests from GitHub again", ctx = PRS_TAB, also = "refresh reload", group = .Git},
 	// The PRs tab of a PR review: the PR's changed files.
-	{keys = {"Tab"}, does = "the Changes tab", ctx = PR_FILES, also = "switch", group = .Git},
+	{keys = {"Tab"}, does = "the Branches tab", ctx = PR_FILES, also = "switch worktrees", group = .Git},
 	{keys = {"o", "l", "Enter", "Right"}, does = "PR review: the file's diff (merge base → the pinned head), the overview, the submit box, or open / close the folder", ctx = PR_FILES, also = "pull request open diff overview conversation", group = .Git},
 	{keys = {"h", "Left"}, does = "PR review: close the folder, or go to the folder above", ctx = PR_FILES, also = "collapse parent", group = .Git},
 	{keys = {"v"}, does = "PR review: mark the file viewed on GitHub (again: not viewed); on a folder, all its files (all viewed: not viewed)", ctx = PR_FILES, also = "pull request reviewed seen checkbox GitHub folder directory all recursive", group = .Git},
 	{keys = {"S"}, does = "PR review: the submit box (Tab: Comment, Approve, Request changes; asks before it sends)", ctx = PR_FILES, also = "pull request submit approve request changes comment review finish", group = .Git},
 	{keys = {"r"}, does = "PR review: read the PR from GitHub and its files from Git again", ctx = PR_FILES, also = "refresh reload", group = .Git},
 	{keys = {"F"}, does = "PR review: fetch the PR's base commit when it is not here (asks first)", ctx = PR_FILES, also = "pull request fetch base merge base", group = .Git},
+	// The Branches tab of the Git sidebar: worktrees, then local branches.
+	{keys = {"Tab"}, does = "the Changes tab", ctx = {.Branches}, also = "switch", group = .Git},
+	{keys = {"o", "l", "Enter", "Right"}, does = "a worktree: show it here as its project (a PR review resumes at its own head); a branch: its commits in History, read-only (nothing is checked out)", ctx = BRANCHES_TAB, also = "open switch worktree branch log commits inspect session project review", group = .Git},
+	{keys = {"w"}, does = "open the worktree: the selected one, or the one that has the branch checked out", ctx = BRANCHES_TAB, also = "worktree switch session project checked out", group = .Git},
+	{keys = {"r"}, does = "read the worktrees and branches again", ctx = BRANCHES_TAB, also = "refresh reload", group = .Git},
+	{keys = {"/"}, does = "filter: worktrees and branches whose name or path has the text", ctx = {.Branches}, also = "search narrow branches worktrees filter", group = .Search},
 	// A PR review's box: typing.
 	{label = "type", does = "the comment, reply, or summary text", ctx = {.PR_Compose}, text = .Letters_And_Space, also = "comment review write", group = .Git},
 	{keys = {"Enter"}, does = "the box: a new line", ctx = {.PR_Compose}, also = "newline", group = .Git},
@@ -546,6 +563,7 @@ BINDINGS := [?]Binding {
 	// The sidebar: /, then typing.
 	{label = "type", does = "the path to keep (every letter, Space too)", ctx = {.Changes_Filter_Input}, text = .Letters_And_Space, group = .Search},
 	{label = "type", does = "a subject, author, or hash to keep (every letter, Space too)", ctx = {.History_Filter_Input}, text = .Letters_And_Space, group = .Search},
+	{label = "type", does = "a worktree's or branch's name or path to keep (every letter, Space too)", ctx = {.Branches_Filter_Input}, text = .Letters_And_Space, group = .Search},
 	{keys = {"Down", "Ctrl-N"}, does = "next row", ctx = SIDEBAR_FILTER_INPUT, group = .Move},
 	{keys = {"Up", "Ctrl-P"}, does = "previous row", ctx = SIDEBAR_FILTER_INPUT, group = .Move},
 	{keys = {"Enter"}, does = "end the typing: then j / k move", ctx = SIDEBAR_FILTER_INPUT, group = .Search},
@@ -623,6 +641,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Cmd-0", "Ctrl-Shift-G"}, does = "Git changes sidebar", ctx = EVERYWHERE, act = .Changes_Open, also = "diff", group = .Git},
 	{keys = {"Cmd-9"}, does = "Git history: the commits", ctx = EVERYWHERE, act = .History_Open, also = "log commits sidebar", group = .Git},
 	{keys = {"Cmd-8"}, does = "pull requests of the GitHub repository", ctx = EVERYWHERE, act = .PRs_Open, also = "PR GitHub review sidebar", group = .Git},
+	{keys = {"Cmd-7"}, does = "Git worktrees and local branches (switch to a worktree, inspect a branch)", ctx = EVERYWHERE, act = .Branches_Open, also = "branch worktree switch checkout list sidebar", group = .Git},
 	{label = "palette", palette = true, does = "review the PR's files in its own worktree (asks before it fetches)", ctx = EVERYWHERE, act = .PR_Review, also = "pull request checkout worktree review files", group = .Git},
 	{label = "palette", palette = true, does = "PR review: back to the project (the review worktree stays)", ctx = EVERYWHERE, act = .PR_Leave, also = "pull request leave exit", group = .Git},
 	{label = "palette", palette = true, does = "PR review: check for a newer head and move to it (asks first)", ctx = EVERYWHERE, act = .PR_Update, also = "pull request update pull fetch new commits", group = .Git},
@@ -800,6 +819,12 @@ key_context :: proc(app: ^App) -> Key_Context {
 		if app.changes.tab == .PRs {
 			return .PR_Review if app.prs.review.on else .PRs
 		}
+		if app.changes.tab == .Branches {
+			if q := &app.branches.q; q.kind == .Filter {
+				return .Branches_Filter_Input if q.typing else .Branches_Filter
+			}
+			return .Branches
+		}
 		hist := app.changes.tab == .History
 		q := &app.history.q if hist else &app.changes.q
 		switch q.kind {
@@ -911,6 +936,8 @@ global_event :: proc(act: Key_Action) -> (k: Key, ok: bool) {
 		return .History, true
 	case .PRs_Open:
 		return .PRs, true
+	case .Branches_Open:
+		return .Branches, true
 	case .Tree_Toggle:
 		return .Toggle_Tree, true
 	case .Reveal_Toggle:
@@ -964,6 +991,8 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 				history_move(app, -len(app.history.rows))
 			} else if app.changes.tab == .PRs {
 				prs_move(app, -len(app.prs.rows))
+			} else if app.changes.tab == .Branches {
+				branches_move(app, -len(app.branches.rows))
 			} else {
 				changes_move_peek(app, -len(app.changes.rows))
 			}

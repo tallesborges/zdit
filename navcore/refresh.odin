@@ -241,12 +241,14 @@ apply_fs_changes :: proc(app: ^App) -> bool {
 		if !need_rescan && ch.flags & (FS_ITEM_CREATED | FS_ITEM_REMOVED | FS_ITEM_RENAMED) != 0 {
 			need_rescan = listing_changed(app, ch.path)
 		}
-		if !app.changes.dirty && changes_event_counts(app, ch.path) {
+		if (!app.changes.dirty || branches_status_shown(app)) && changes_event_counts(app, ch.path) {
 			app.changes.dirty = true
+			branches_status_stale(app)
 		}
 	}
 	if rescan_all {
 		app.changes.dirty = true
+		branches_status_stale(app)
 		inline_invalidate(app)
 		for _, d in app.docs {
 			d.stale = true

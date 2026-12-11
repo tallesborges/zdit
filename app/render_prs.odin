@@ -40,7 +40,7 @@ build_prs :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
 			info = "…"
 		}
 		iw := ui_width(gc, info)
-		if pt.right - iw >= pt.tab_x[.PRs] + pt.tab_w[.PRs] + cw {
+		if pt.right - iw >= pt.tabs_end + cw {
 			push_ui_str(r, info, pt.right - iw, 0, C_DIM)
 		}
 	}

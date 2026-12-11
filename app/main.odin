@@ -251,7 +251,7 @@ Opens a folder (default: the current one) with a file tree on the left.
 The file is relative to the folder. A file alone (zdit <file>, and the files Finder
 opens with zdit) opens file-first: only that file, no tree; its project (the Git work
 tree it is in, else its folder) is read when a command needs it (Cmd-B or Cmd-1, Space
-f, Cmd-Shift-F, Cmd-0, Cmd-9, Cmd-8, Cmd-L, g S, gD, gR, ]c), in the same window with the
+f, Cmd-Shift-F, Cmd-0, Cmd-9, Cmd-8, Cmd-7, Cmd-L, g S, gD, gR, ]c), in the same window with the
 file, its cursor, unsaved edits, and undo kept. Until then nothing in the folder is
 listed or watched and no Git runs; the file itself refreshes when it changes on disk. With no file named, the folder's own README.md
 (else readme.md) is shown when it has one; folders below are not searched.
@@ -496,7 +496,7 @@ History: the sidebar's second tab (Tab switches; a click on a tab too) lists the
        tab, or hiding the sidebar shows all commits with the selection, scroll, and
        opened commits from before. In both tabs the text is literal and matched without ASCII case;
        typing works as in the tree (Space is a letter, Down/Up move, Enter ends it).
-PRs:   the sidebar's third tab (Cmd-8; Tab goes Changes, History, PRs) lists the open
+PRs:   the sidebar's third tab (Cmd-8; Tab goes Changes, History, PRs, Branches) lists the open
        pull requests of the folder's GitHub repository through gh and its login: this
        branch's PR, then the ones that ask you for a review, then the others. Enter,
        o, or a click shows a PR's overview in the reader: a read-only Markdown page
@@ -528,6 +528,27 @@ Review: in a review, Cmd-8 lists the PR's changed files as a folder tree (merge 
        changes; Ctrl-Enter asks, then submits. Opening a review writes nothing to
        GitHub; one change is sent at a time; Approve is refused when the PR has
        commits newer than the reviewed head. F fetches a missing base commit (asks).
+Branches: the sidebar's fourth tab (Cmd-7; Tab goes Changes, History, PRs, Branches)
+       lists the repository's worktrees, then its local branches, read in the
+       background. A worktree shows its folder, its branch (or the detached commit),
+       and whether it has local changes ("…" until read, "status ?" when git failed;
+       never "clean" before it is known); tags say current, open (a project of this
+       window), PR #N review (a review worktree zdit made), missing (its folder is
+       gone), or bare. A branch shows its tip, date, and subject, and "in <worktree>"
+       when a worktree has it checked out; this worktree's branch is first. Enter on a
+       worktree reads it again (it must still be that worktree, as listed), then shows
+       it as its own project of this window (the same subfolder as this
+       project when it has it; the project already here when there is one); the
+       project shown before keeps its tabs, edits, and shell. A PR review worktree
+       resumes its review at its own pinned head (the marker is checked as the PRs tab
+       does; a newer head is only offered there). A missing or bare worktree, or this
+       one, is not opened. Enter on a branch shows its commits in History, read from
+       Git objects (nothing is checked out), with its commits' files and diffs as
+       usual; History's first row names the branch, and b (or Enter on that row) goes
+       back to Branches with HEAD's history again. w opens the selected worktree, or
+       the one that has the branch checked out. / filters both parts by name or path
+       (it stays while History shows a branch; Esc: all). r reads again. Read-only:
+       nothing is created, removed, checked out, pruned, or fetched.
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes; TypeScript and TSX classes,
@@ -1231,6 +1252,7 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		projects_after(st)
 		tabs_after(st)
 		prs_after(st)
+		branches_after(st)
 		pane_track(st) // the pane the keyboard was in before (Ctrl-B p)
 		chrome_tick(st)
 		terminal_loop(st)

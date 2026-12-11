@@ -42,6 +42,7 @@ Key :: enum {
 	Changes, // open the Git changes view
 	History, // Cmd-9: the History tab of the Git sidebar
 	PRs, // Cmd-8: the PRs tab of the Git sidebar (prs.odin)
+	Branches, // Cmd-7: the Branches tab of the Git sidebar (branches.odin)
 	Ctrl_I, // jump forward
 	Tab, // jump forward in the reader
 	Files, // toggle the file picker (the palette's Space f command)
@@ -134,6 +135,7 @@ App :: struct {
 	changes:      Changes,
 	history:      History, // the History tab of the Git sidebar (history.odin)
 	prs:          Prs, // the PRs tab, and this session's PR review (prs.odin)
+	branches:     Branches, // the Branches tab: worktrees and local branches (branches.odin)
 	symbols:      Symbols, // symbols in the current file (symbols.odin)
 	review:       Review, // [ and ] motions (review.odin)
 	pending_bracket: u8, // '[' or ']' typed: the next key is a review motion; 0 when none
@@ -245,6 +247,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= changes_poll(app)
 	hl_changed |= history_poll(app)
 	hl_changed |= prs_poll(app)
+	hl_changed |= branches_poll(app)
 	hl_changed |= diff_views_poll(app)
 	hl_changed |= review_poll(app)
 	hl_changed |= symbols_poll(app)
@@ -263,7 +266,7 @@ app_tick :: proc(app: ^App) -> bool {
 		tree_query_check(app)
 		hl_changed = true
 	}
-	if app.changes.q.kind != .None || app.history.q.kind != .None {
+	if app.changes.q.kind != .None || app.history.q.kind != .None || app.branches.q.typing {
 		side_query_check(app)
 	}
 	if app.files_done {
@@ -332,7 +335,7 @@ handle_event :: proc(app: ^App, ev: Event) {
 	before := app.view
 	defer md_reader_settle(app, before)
 	ev := ev
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .PRs, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .PRs, .Branches, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	if app.projects.open {
 		// The project list has the keyboard. A global shortcut closes it, then runs (its
 		// own key only closes it).
@@ -392,12 +395,12 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok {
 		#partial switch k {
-		case .Grep, .Changes, .History, .PRs, .Files, .Reveal:
+		case .Grep, .Changes, .History, .PRs, .Branches, .Files, .Reveal:
 			// From a symbol list: back to its origin before the other panel uses app.doc.
 			preview_end(app, true)
 		}
 		#partial switch k {
-		case .Toggle_Tree, .Grep, .Changes, .History, .PRs, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
+		case .Toggle_Tree, .Grep, .Changes, .History, .PRs, .Branches, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Keys:
 			prefix_clear(app)
 		}
 	}
@@ -423,6 +426,10 @@ handle_event :: proc(app: ^App, ev: Event) {
 	}
 	if k, ok := ev.(Key); ok && k == .PRs {
 		open_prs(app)
+		return
+	}
+	if k, ok := ev.(Key); ok && k == .Branches {
+		open_branches(app)
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Symbols {
@@ -584,7 +591,7 @@ normal_event :: proc(app: ^App, ev: Event) {
 			if app.visual.kind == .None && !diff_view_enter(app) {
 				reader_open_link(app)
 			}
-		case .Ctrl_N, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .PRs, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
+		case .Ctrl_N, .Backspace, .Toggle_Tree, .Grep, .Changes, .History, .PRs, .Branches, .Files, .Reveal, .Symbols, .Project_Symbols, .Project_Types, .Preview_Toggle, .Next_Tab, .Prev_Tab, .Keys, .Palette, .Projects:
 		}
 	case rune:
 		if (e >= '1' && e <= '9') || (e == '0' && count > 0) {
@@ -1305,6 +1312,7 @@ app_destroy :: proc(app: ^App) {
 	}
 	chat_stop(app) // before the highlighter: it may still hold the transcript
 	prs_stop(app) // its overviews too
+	branches_stop(app)
 	highlight_stop(&app.hl)
 	for _, d in app.docs {
 		doc_destroy(d)

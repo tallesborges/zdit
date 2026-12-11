@@ -146,6 +146,8 @@ bar_scroll_to :: proc(app: ^nav.App, kind: Bar_Kind, pos: int) {
 			nav.history_scroll(app, pos - app.history.scroll)
 		} else if app.changes.tab == .PRs {
 			nav.prs_scroll(app, pos - (app.prs.rs.scroll if app.prs.review.on else app.prs.scroll))
+		} else if app.changes.tab == .Branches {
+			nav.branches_scroll(app, pos - app.branches.scroll)
 		} else {
 			nav.changes_scroll(app, pos - app.changes.scroll)
 		}

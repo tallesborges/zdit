@@ -124,9 +124,15 @@ commit_matches :: proc(subject, author, email, hash, needle: string) -> bool {
 	return contains_fold(subject, needle) || contains_fold(author, needle) || contains_fold(email, needle)
 }
 
-// The query of the tab that has the sidebar.
+// The query of the tab that has the sidebar (Branches: its filter, branches.odin).
 side_query :: proc(app: ^App) -> ^Side_Query {
-	return &app.history.q if app.changes.tab == .History else &app.changes.q
+	#partial switch app.changes.tab {
+	case .History:
+		return &app.history.q
+	case .Branches:
+		return &app.branches.q
+	}
+	return &app.changes.q
 }
 
 // Whether the Changes rows are filtered (a filter with text).
@@ -203,6 +209,9 @@ side_matches :: proc(app: ^App, tab: Sidebar_Tab) -> []int {
 // What the sidebar title shows while a find or filter runs: its label and how many
 // rows match.
 side_query_info :: proc(app: ^App) -> (label, info: string, ok: bool) {
+	if app.changes.tab == .Branches {
+		return branches_query_info(app)
+	}
 	q := side_query(app)
 	if q.kind == .None {
 		return
@@ -373,6 +382,9 @@ changes_select_key :: proc(app: ^App, k: Row_Key) -> bool {
 side_query_check :: proc(app: ^App) {
 	c := &app.changes
 	in_sidebar := app.mode == .Changes
+	if bq := &app.branches.q; bq.typing && (!in_sidebar || !c.shown || c.tab != .Branches) {
+		bq.typing = false // the Branches filter stays (branches.odin); its typing ends
+	}
 	if c.q.kind != .None && (!c.shown || c.tab != .Changes || !in_sidebar) {
 		side_query_cancel(app, .Changes, c.q.kind == .Filter || !c.shown || c.tab != .Changes)
 	}
@@ -868,7 +880,7 @@ history_start_filter :: proc(app: ^App, skip: int) {
 	if len(job.mine) > 0 {
 		job_args(job, "-i", "-F", fmt.tprintf("--author=<%s>", job.mine))
 	}
-	job_args(job, "HEAD", "--")
+	job_args(job, history_rev(h), "--")
 	history_job_start(app, job)
 }
 

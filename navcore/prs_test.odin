@@ -192,7 +192,9 @@ test_prs_tab :: proc(t: ^testing.T) {
 	_, has7 := app.prs.docs[7]
 	testing.expect(t, has7, "the read overview is kept")
 
-	// Tab goes round: PRs, Changes, History, PRs.
+	// Tab goes round: PRs, Branches, Changes, History, PRs.
+	handle_event(&app, Key.Tab)
+	testing.expect_value(t, app.changes.tab, Sidebar_Tab.Branches)
 	handle_event(&app, Key.Tab)
 	testing.expect_value(t, app.changes.tab, Sidebar_Tab.Changes)
 	handle_event(&app, Key.Tab)

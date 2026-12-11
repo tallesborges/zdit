@@ -41,7 +41,7 @@ build_review_files :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Titl
 	if rs.write != nil || rs.read != nil || rs.files_job != nil {
 		info = fmt.tprintf("%s …", info)
 	}
-	if iw := ui_width(gc, info); pt.right - iw >= pt.tab_x[.PRs] + pt.tab_w[.PRs] + cw {
+	if iw := ui_width(gc, info); pt.right - iw >= pt.tabs_end + cw {
 		push_ui_str(r, info, pt.right - iw, 0, C_DIM)
 	}
 	doc_path := ""

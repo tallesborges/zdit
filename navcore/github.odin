@@ -382,7 +382,7 @@ gh_remote_for :: proc(remotes: string, repo: Gh_Repo) -> string {
 
 // "host/owner/name" of a remote URL: https://host/o/n(.git), git@host:o/n(.git),
 // ssh://git@host(:port)/o/n(.git).
-@(private = "file")
+@(private)
 remote_repo :: proc(url: string) -> string {
 	u := url
 	if i := strings.index(u, "://"); i >= 0 {

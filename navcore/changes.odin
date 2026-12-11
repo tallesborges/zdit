@@ -203,6 +203,7 @@ changes_poll :: proc(app: ^App) -> bool {
 	if sync.atomic_exchange(&app.watcher.git_changed, false) {
 		c.dirty = true
 		app.history.dirty = true // HEAD or a branch may have moved
+		app.branches.dirty = true
 		inline_invalidate(app) // staged and unstaged hunks may differ now
 	}
 	changed := false

@@ -109,6 +109,8 @@ show_changes :: proc(app: ^App) {
 		history_wanted(app)
 	} else if c.tab == .PRs {
 		prs_wanted(app)
+	} else if c.tab == .Branches {
+		branches_wanted(app)
 	}
 }
 
@@ -170,6 +172,7 @@ changes_set_rows :: proc(app: ^App, rows: int) {
 	}
 	history_set_rows(app, rows)
 	prs_set_rows(app, rows)
+	branches_set_rows(app, rows)
 }
 
 // ---------------------------------------------------------------- rows
@@ -534,12 +537,23 @@ changes_event :: proc(app: ^App, ev: Event) {
 	if key_prefix_event(app, ev, 0) {
 		return
 	}
+	if c.tab == .Branches {
+		// Its filter is its own (branches.odin): while it is on, Tab does nothing, as in
+		// the other tabs' filters.
+		if k, ok := ev.(Key); ok && k == .Tab && app.branches.q.kind == .None {
+			app.message = ""
+			sidebar_show_tab(app, .Changes)
+			return
+		}
+		branches_event(app, ev)
+		return
+	}
 	if side_query_event(app, ev) {
 		return
 	}
 	if k, ok := ev.(Key); ok && k == .Tab {
 		app.message = ""
-		sidebar_show_tab(app, Sidebar_Tab((int(c.tab) + 1) % len(Sidebar_Tab))) // Changes, History, PRs
+		sidebar_show_tab(app, Sidebar_Tab((int(c.tab) + 1) % len(Sidebar_Tab))) // Changes, History, PRs, Branches
 		return
 	}
 	if c.tab == .History {

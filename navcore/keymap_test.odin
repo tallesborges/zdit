@@ -145,6 +145,7 @@ git commit -q --allow-empty -m 'alpha one'
 git commit -q --allow-empty -m 'alpha two'
 git commit -q --allow-empty -m 'alpha three'
 git add -A && git commit -q -m base
+git branch side-a && git branch side-b && git branch side-c
 printf '// changed\n' >> src/main.rs
 printf 'new\n' > docs/new.md
 `
@@ -265,6 +266,13 @@ Probe_State :: struct {
 	box_text:      string,
 	box_event:     Pr_Event,
 	box_error:     string,
+	br_sel:        int,
+	br_reads:      int,
+	bq_kind:       Tree_Query_Kind,
+	bq_typing:     bool,
+	bq_text:       string,
+	br_open:       string,
+	hist_ref:      string,
 }
 
 @(private = "file")
@@ -343,6 +351,13 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		box_text = strings.clone(string(app.prs.rs.compose.text[:]), a),
 		box_event = app.prs.rs.compose.event,
 		box_error = strings.clone(app.prs.rs.compose.error, a),
+		br_sel = app.branches.sel,
+		br_reads = app.branches.reads,
+		bq_kind = app.branches.q.kind,
+		bq_typing = app.branches.q.typing,
+		bq_text = strings.clone(string(app.branches.q.text[:]), a),
+		br_open = strings.clone(app.branches.open.dir, a),
+		hist_ref = strings.clone(app.history.ref, a),
 	}
 }
 
@@ -493,6 +508,9 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		side_query_cancel(app, .Changes, true)
 		side_query_cancel(app, .History, true)
 		h := &app.history
+		if len(h.ref) > 0 {
+			history_back_to_branches(app) // a key showed a branch: HEAD's commits again
+		}
 		if app.mode != .Changes || app.changes.tab != .History {
 			close_all(app)
 			if app.doc == nil {
@@ -584,6 +602,42 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		}
 		prs_move(app, 0)
 		app.prs.scroll = 0
+	case .Branches, .Branches_Filter, .Branches_Filter_Input:
+		// This worktree, then the branches main (or master), side-a, side-b, side-c; side-b
+		// selected: every move has room. The filter "side" keeps the three side branches.
+		keys_close(app)
+		side_query_cancel(app, .Changes, true)
+		side_query_cancel(app, .History, true)
+		if len(app.history.ref) > 0 {
+			history_back_to_branches(app)
+		}
+		b := &app.branches
+		branches_open_free(&b.open)
+		prs_request_free(&app.prs.request)
+		if app.mode != .Changes || app.changes.tab != .Branches {
+			close_all(app)
+			if app.doc == nil {
+				open_path(app, "src/main.rs")
+			}
+			app.mode = .Normal
+			open_branches(app)
+		}
+		if !tick_until(app, proc(app: ^App) -> bool {return app.branches.loaded && len(app.branches.jobs) == 0}) {
+			return false
+		}
+		prefix_clear(app)
+		if ctx == .Branches {
+			if b.q.kind != .None {
+				branches_filter_cancel(app)
+			}
+		} else {
+			b.q.kind = .Filter
+			set_text(&b.q.text, "side")
+			branches_filter_changed(app)
+			b.q.typing = ctx == .Branches_Filter_Input
+		}
+		branches_select_branch(app, "side-b")
+		b.scroll = 0
 	case .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input:
 		// Find "d": docs and new.md, away from main.rs where it starts. Filter "s":
 		// every file (both sections), main.rs selected inside src.
@@ -961,7 +1015,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	app := &f.app
 	events := make([dynamic]Event, context.temp_allocator)
-	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .PRs, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
+	GLOBAL :: bit_set[Key]{.Toggle_Tree, .Grep, .Changes, .History, .PRs, .Branches, .Symbols, .Project_Symbols, .Project_Types, .Files, .Reveal, .Next_Tab, .Prev_Tab, .Preview_Toggle, .Keys, .Palette, .Projects}
 	for k in Key {
 		if k not_in GLOBAL {
 			append(&events, k)
@@ -972,7 +1026,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .PRs, .PR_Review, .PR_Compose, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
+	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .PRs, .PR_Review, .PR_Compose, .Branches, .Branches_Filter, .Branches_Filter_Input, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -1533,7 +1587,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 6, Jump 12, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 15, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 22, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 6, Jump 12, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 16, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 22, Help 4")
 	// Aliases: ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

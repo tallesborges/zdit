@@ -1332,7 +1332,7 @@ terminal_route :: proc(act: nav.Key_Action) -> Terminal_Route {
 	#partial switch act {
 	case .Terminal_Toggle, .Terminal_Focus, .Terminal_Split, .Terminal_New_Tab, .Quit, .New_Window, .Tree_Toggle, .Tab_Next_Global, .Tab_Prev_Global:
 		return .App
-	case .Palette_Toggle, .Files_Open, .Symbols, .Project_Symbols, .Project_Types, .Grep_Open, .Changes_Open, .History_Open, .PRs_Open, .Reveal_Toggle, .Keys_Toggle, .Projects_Open, .Chat_Toggle, .Open_Chooser:
+	case .Palette_Toggle, .Files_Open, .Symbols, .Project_Symbols, .Project_Types, .Grep_Open, .Changes_Open, .History_Open, .PRs_Open, .Branches_Open, .Reveal_Toggle, .Keys_Toggle, .Projects_Open, .Chat_Toggle, .Open_Chooser:
 		return .Navigator
 	case .Close:
 		return .Close_Tab

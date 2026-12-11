@@ -56,6 +56,9 @@ pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
 	if app.changes.tab == .History {
 		return app.history.rows_rev, app.history.scroll
 	}
+	if app.changes.tab == .Branches {
+		return app.branches.rows_rev, app.branches.scroll
+	}
 	if app.changes.tab == .PRs && app.prs.review.on {
 		return app.prs.rs.rows_rev, app.prs.rs.scroll
 	}
@@ -70,6 +73,9 @@ pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
 pane_count :: proc(app: ^nav.App) -> (rows, view: int) {
 	if app.changes.tab == .History {
 		return len(app.history.rows), app.history.view_rows
+	}
+	if app.changes.tab == .Branches {
+		return len(app.branches.rows), app.branches.view_rows
 	}
 	if app.changes.tab == .PRs && app.prs.review.on {
 		return len(app.prs.rs.rows), app.prs.rs.view_rows
@@ -99,15 +105,26 @@ changes_row_at :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, x, y: int) ->
 // when it does not fit or another tab is shown). x and w in device pixels.
 Pane_Title :: struct {
 	tab_x, tab_w: [nav.Sidebar_Tab]int,
+	names:        [nav.Sidebar_Tab]string, // PANE_TAB_NAMES, or shorter ones when they do not fit
+	tabs_end:     int, // where the last tab's name ends
 	mine_x:       int,
 	mine_w:       int,
 	right:        int, // where the title's other text must end
 }
 
 PANE_TAB_NAMES := [nav.Sidebar_Tab]string {
-	.Changes = "Changes",
-	.History = "History",
-	.PRs     = "PRs",
+	.Changes  = "Changes",
+	.History  = "History",
+	.PRs      = "PRs",
+	.Branches = "Branches",
+}
+
+// The names in a sidebar too narrow for PANE_TAB_NAMES.
+PANE_TAB_SHORT := [nav.Sidebar_Tab]string {
+	.Changes  = "Chg",
+	.History  = "Hist",
+	.PRs      = "PRs",
+	.Branches = "Br",
 }
 
 // pane_title_at's part for the "mine" box (1 + a tab for the tabs).
@@ -118,19 +135,43 @@ MINE_LABEL :: "mine"
 pane_title :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout) -> (t: Pane_Title) {
 	cw := gc.cell_w
 	g := tree_geom(gc)
-	x := l.pane[0] + pane_edge(gc) + g.pad
-	for tab in nav.Sidebar_Tab {
-		w := ui_width(gc, PANE_TAB_NAMES[tab])
-		t.tab_x[tab], t.tab_w[tab] = x - cw / 2, w + cw // a click a little around the name counts
-		x += w + 2 * cw
-	}
+	x0 := l.pane[0] + pane_edge(gc) + g.pad
 	t.right = l.pane[0] + l.pane[2] - cw / 2
-	if app.changes.tab == .History {
-		w := ui_width(gc, MINE_LABEL) + 2 * cw + cw / 2 // the box, the label, padding
-		if t.right - w >= x {
-			t.mine_x, t.mine_w = t.right - w, w
-			t.right = t.mine_x - cw / 2
+	// The full names when they fit, with 2 cells between them, else 1; else Branches
+	// short; else all short. Room for History's "mine" box is kept on every tab, so the
+	// names are the same whichever tab is shown and the tabs never move.
+	mine_w := ui_width(gc, MINE_LABEL) + 2 * cw + cw / 2 // the box, the label, padding
+	room := t.right - mine_w - cw / 2
+	width :: proc(gc: ^Glyph_Cache, names: [nav.Sidebar_Tab]string, gap: int) -> int {
+		w := (len(nav.Sidebar_Tab) - 1) * gap
+		for n in names {
+			w += ui_width(gc, n)
 		}
+		return w
+	}
+	some := PANE_TAB_NAMES
+	some[.Branches] = PANE_TAB_SHORT[.Branches]
+	gap := 2 * cw
+	t.names = PANE_TAB_NAMES
+	switch {
+	case x0 + width(gc, PANE_TAB_NAMES, 2 * cw) <= room:
+	case x0 + width(gc, PANE_TAB_NAMES, cw) <= room:
+		gap = cw
+	case x0 + width(gc, some, cw) <= room:
+		t.names, gap = some, cw
+	case:
+		t.names, gap = PANE_TAB_SHORT, cw
+	}
+	x := x0
+	for tab in nav.Sidebar_Tab {
+		w := ui_width(gc, t.names[tab])
+		t.tab_x[tab], t.tab_w[tab] = x - gap / 4, w + gap / 2 // a click a little around the name counts
+		t.tabs_end = x + w
+		x += w + gap
+	}
+	if app.changes.tab == .History && t.right - mine_w >= x {
+		t.mine_x, t.mine_w = t.right - mine_w, mine_w
+		t.right = t.mine_x - cw / 2
 	}
 	return
 }
@@ -168,7 +209,7 @@ pane_edge :: proc(gc: ^Glyph_Cache) -> int {
 // Whether x is on the open/close mark of folder or file row `row`.
 changes_on_mark :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: Layout, row, x: int) -> bool {
 	c := &app.changes
-	if c.tab == .PRs {
+	if c.tab == .PRs || c.tab == .Branches {
 		return false
 	}
 	if c.tab == .History {
@@ -271,6 +312,9 @@ changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 		case part == 1 + int(nav.Sidebar_Tab.PRs):
 			nav.sidebar_show_tab(app, .PRs)
 			nav.focus_changes(app)
+		case part == 1 + int(nav.Sidebar_Tab.Branches):
+			nav.sidebar_show_tab(app, .Branches)
+			nav.focus_changes(app)
 		case part == PANE_TITLE_MINE:
 			nav.focus_changes(app)
 			nav.history_toggle_mine(app)
@@ -282,6 +326,8 @@ changes_pane_mouse_down :: proc(st: ^State, x, y, clicks: int) -> bool {
 			nav.history_click(app, row, changes_on_mark(app, gc, l, row, x))
 		case row >= 0 && app.changes.tab == .PRs:
 			nav.prs_click(app, row)
+		case row >= 0 && app.changes.tab == .Branches:
+			nav.branches_click(app, row)
 		case row >= 0:
 			nav.changes_click(app, row, changes_on_mark(app, gc, l, row, x))
 		case:
@@ -310,6 +356,8 @@ changes_pane_scroll :: proc(st: ^State, x, y: int, lines: f64) -> bool {
 			nav.history_scroll(app, n)
 		} else if app.changes.tab == .PRs {
 			nav.prs_scroll(app, n)
+		} else if app.changes.tab == .Branches {
+			nav.branches_scroll(app, n)
 		} else {
 			nav.changes_scroll(app, n)
 		}
@@ -373,6 +421,10 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		build_prs(r, app, l, pt)
 		return
 	}
+	if c.tab == .Branches {
+		build_branches(r, app, l, pt)
+		return
+	}
 	info: string
 	info_color := C_DIM
 	switch {
@@ -390,7 +442,7 @@ build_changes_pane :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 			info = fmt.tprintf("%s …", info)
 		}
 	}
-	if k := utf8.rune_count(info); k > 0 && pt.right - k * cw >= pt.tab_x[.PRs] + pt.tab_w[.PRs] + cw {
+	if k := utf8.rune_count(info); k > 0 && pt.right - k * cw >= pt.tabs_end + cw {
 		push_str(r, info, right - k * cw, 0, info_color)
 	}
 
