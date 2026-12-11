@@ -1047,6 +1047,82 @@ pr_set_viewed :: proc(g: ^Gh, pr_id, path: string, viewed: bool, allocator: runt
 	return
 }
 
+// Files per request of pr_set_viewed_paths: one GraphQL request with this many aliased
+// mutations (GitHub runs them one after another). A request with mutations costs the
+// same in GitHub's secondary rate limit, whatever their number.
+PR_VIEWED_BATCH :: 50
+
+// What pr_set_viewed_paths did: GitHub confirmed paths[:sent], also when it stopped
+// with an error (the batch that failed may be partly done: read the PR again).
+Pr_Viewed_Done :: struct {
+	sent: int,
+}
+
+// Sets or clears the viewer's viewed mark of many files (a folder's) on PR `number`,
+// PR_VIEWED_BATCH files per request. Before each request, the PR head is read again: a
+// head other than `head`, or another PR id, stops it (Stale) with the batches before
+// it kept. Paths go as variables, never into the query text.
+pr_set_viewed_paths :: proc(g: ^Gh, pr_id: string, paths: []string, viewed: bool, number: int, head: string, allocator: runtime.Allocator) -> (done: Pr_Viewed_Done, err: Gh_Error) {
+	if len(pr_id) == 0 || len(paths) == 0 || number <= 0 || !review_oid_ok(head) {
+		return done, gh_error(.Refused, "no PR, files, or reviewed commit", allocator)
+	}
+	for p in paths {
+		if len(p) == 0 {
+			return done, gh_error(.Refused, "a file without a path", allocator)
+		}
+	}
+	sc: Scratch
+	scratch, sok := scratch_begin(&sc)
+	defer scratch_end(&sc)
+	if !sok {
+		return done, gh_error(.Api, "out of memory", allocator)
+	}
+	if err = gh_repo_resolve(g, scratch, allocator); err.kind != .None {
+		return
+	}
+	name := "markFileAsViewed" if viewed else "unmarkFileAsViewed"
+	for done.sent < len(paths) {
+		if gh_stopped(g) {
+			return done, gh_error(.Stopped, "stopped", allocator)
+		}
+		st: Pr_State
+		if st, err = pr_state(g, number, scratch, allocator); err.kind != .None {
+			return
+		}
+		if st.pr_id != pr_id {
+			return done, gh_error(.Stale, "GitHub sent another PR than the one read; read it again", allocator)
+		}
+		if st.head != head {
+			return done, gh_error(.Stale, fmt.tprintf("The PR has newer commits (%s) than the reviewed %s: the viewed marks would be for content you did not read.", short_oid(st.head), short_oid(head)), allocator)
+		}
+		batch := paths[done.sent:min(done.sent + PR_VIEWED_BATCH, len(paths))]
+		q := strings.builder_make(scratch)
+		strings.write_string(&q, "mutation($pr:ID!")
+		vars := make([dynamic]Gh_Var, 0, len(batch) + 1, scratch)
+		append(&vars, Gh_Var{"pr", pr_id})
+		for p, i in batch {
+			fmt.sbprintf(&q, ",$p%d:String!", i)
+			append(&vars, Gh_Var{fmt.aprintf("p%d", i, allocator = scratch), p})
+		}
+		strings.write_string(&q, "){")
+		for _, i in batch {
+			fmt.sbprintf(&q, "f%d:%s(input:{{pullRequestId:$pr,path:$p%d}}){{clientMutationId}} ", i, name, i)
+		}
+		strings.write_string(&q, "}")
+		data: json.Value
+		if data, err = gh_graphql(g, strings.to_string(q), vars[:], scratch, allocator); err.kind != .None {
+			return
+		}
+		for _, i in batch {
+			if _, ok := jget(data, fmt.tprintf("f%d", i)).(json.Object); !ok {
+				return done, gh_error(.Bad_Reply, "GitHub's reply does not confirm every file", allocator)
+			}
+		}
+		done.sent += len(batch)
+	}
+	return
+}
+
 // ---------------------------------------------------------------- anchors
 
 // Whether GitHub takes a comment at `a` on the diff `patch` (one file's unified diff):
@@ -1157,6 +1233,15 @@ Pr_Viewed_Request :: struct {
 	head:   string,
 }
 
+// A folder's files: pr_set_viewed_paths.
+Pr_Viewed_Paths_Request :: struct {
+	pr_id:  string,
+	paths:  []string,
+	viewed: bool,
+	number: int,
+	head:   string,
+}
+
 Pr_Discard_Request :: struct {
 	number:     int,
 	pending_id: string,
@@ -1166,16 +1251,18 @@ Pr_Request :: union {
 	Pr_List_Request,
 	Pr_Detail_Request,
 	Pr_Viewed_Request,
+	Pr_Viewed_Paths_Request,
 	Pr_Comment_Request,
 	Pr_Reply_Request,
 	Pr_Submit_Request,
 	Pr_Discard_Request,
 }
 
-// nil for a viewed mark or a discard that worked.
+// nil for a viewed mark or a discard that worked. Pr_Viewed_Done stays with an error.
 Pr_Result :: union {
 	Pr_List,
 	Pr_Detail,
+	Pr_Viewed_Done,
 	Pr_Saved,
 	Pr_Submitted,
 }
@@ -1222,6 +1309,12 @@ pr_job_start :: proc(dir: string, repo: Gh_Repo, req: Pr_Request, gen: int, noti
 		j.req = r
 	case Pr_Viewed_Request:
 		j.req = Pr_Viewed_Request{strings.clone(r.pr_id, a), strings.clone(r.path, a), r.viewed, r.number, strings.clone(r.head, a)}
+	case Pr_Viewed_Paths_Request:
+		paths := make([]string, len(r.paths), a)
+		for p, i in r.paths {
+			paths[i] = strings.clone(p, a)
+		}
+		j.req = Pr_Viewed_Paths_Request{strings.clone(r.pr_id, a), paths, r.viewed, r.number, strings.clone(r.head, a)}
 	case Pr_Comment_Request:
 		c := r
 		c.head, c.body, c.patch = strings.clone(r.head, a), strings.clone(r.body, a), strings.clone(r.patch, a)
@@ -1256,6 +1349,8 @@ pr_job_run :: proc(j: ^Pr_Job) {
 		j.result, j.err = pr_detail(g, r.number, a)
 	case Pr_Viewed_Request:
 		j.err = pr_set_viewed(g, r.pr_id, r.path, r.viewed, a, r.number, r.head)
+	case Pr_Viewed_Paths_Request:
+		j.result, j.err = pr_set_viewed_paths(g, r.pr_id, r.paths, r.viewed, r.number, r.head, a)
 	case Pr_Comment_Request:
 		j.result, j.err = pr_add_comment(g, r, a)
 	case Pr_Reply_Request:
@@ -1265,7 +1360,7 @@ pr_job_run :: proc(j: ^Pr_Job) {
 	case Pr_Discard_Request:
 		j.err = pr_discard_pending(g, r.number, r.pending_id, a)
 	}
-	if j.err.kind != .None {
+	if _, partial := j.result.(Pr_Viewed_Done); j.err.kind != .None && !partial {
 		j.result = nil
 	}
 }

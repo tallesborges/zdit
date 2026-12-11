@@ -521,7 +521,7 @@ BINDINGS := [?]Binding {
 	{keys = {"Tab"}, does = "the Changes tab", ctx = PR_FILES, also = "switch", group = .Git},
 	{keys = {"o", "l", "Enter", "Right"}, does = "PR review: the file's diff (merge base → the pinned head), the overview, the submit box, or open / close the folder", ctx = PR_FILES, also = "pull request open diff overview conversation", group = .Git},
 	{keys = {"h", "Left"}, does = "PR review: close the folder, or go to the folder above", ctx = PR_FILES, also = "collapse parent", group = .Git},
-	{keys = {"v"}, does = "PR review: mark the file viewed on GitHub (again: not viewed)", ctx = PR_FILES, also = "pull request reviewed seen checkbox GitHub", group = .Git},
+	{keys = {"v"}, does = "PR review: mark the file viewed on GitHub (again: not viewed); on a folder, all its files (all viewed: not viewed)", ctx = PR_FILES, also = "pull request reviewed seen checkbox GitHub folder directory all recursive", group = .Git},
 	{keys = {"S"}, does = "PR review: the submit box (Tab: Comment, Approve, Request changes; asks before it sends)", ctx = PR_FILES, also = "pull request submit approve request changes comment review finish", group = .Git},
 	{keys = {"r"}, does = "PR review: read the PR from GitHub and its files from Git again", ctx = PR_FILES, also = "refresh reload", group = .Git},
 	{keys = {"F"}, does = "PR review: fetch the PR's base commit when it is not here (asks first)", ctx = PR_FILES, also = "pull request fetch base merge base", group = .Git},

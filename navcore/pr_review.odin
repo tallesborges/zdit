@@ -17,7 +17,8 @@ import "core:unicode/utf8"
 //
 // Reading never writes: opening the review reads the PR from GitHub and the diff from
 // Git. A write happens only on an explicit key, one at a time:
-//   - v (the files) or d v (a diff): the file's viewed mark on GitHub;
+//   - v (the files) or d v (a diff): the file's viewed mark on GitHub; v on a folder:
+//     the marks of all its files (prr_toggle_viewed_dir);
 //   - Ctrl-Enter on a diff line (or a v / V selection): the comment box; Ctrl-Enter in it
 //     saves the comment as a draft of the viewer's pending review (GitHub shows it to no
 //     one else until the review is submitted). On a thread: a reply, saved the same way;
@@ -44,6 +45,9 @@ Prr_Row :: struct {
 	depth: int,
 	file:  int, // File: index into Prr.files
 	path:  string, // Dir: its path (a slice of a file's path)
+	// Dir: its changed files (all depths, also in closed folders), of them viewed, and
+	// changed since viewed (GitHub's DISMISSED).
+	total, viewed, changed: int,
 }
 
 Prr_File :: struct {
@@ -120,6 +124,8 @@ Prr :: struct {
 	files_loaded: bool,
 	files_error:  string, // static
 	files_base:   string, // owned: the base the files were read for
+	files_head:   string, // owned: the head the files were read for
+	marks_head:   string, // owned: the pinned head whose files and marks were last read together
 	rows:         [dynamic]Prr_Row,
 	rows_rev:     int,
 	sel:          int,
@@ -130,7 +136,8 @@ Prr :: struct {
 	closed:       map[string]bool, // closed folders (owned keys)
 	write:        ^Pr_Job,
 	write_kind:   Prr_Write,
-	write_path:   string, // owned: Viewed's file
+	write_path:   string, // owned: Viewed's file, or its folder ("dir/")
+	write_paths:  [dynamic]string, // owned: the files the Viewed write is for
 	write_viewed: bool,
 	drafts:       map[string]string, // unsent box texts by where they go (owned)
 	unclear:      map[string]bool, // of them, the ones whose last save had no clear answer (owned keys)
@@ -312,6 +319,8 @@ prr_poll :: proc(app: ^App) -> bool {
 			rs.files_error = j.err
 			delete(rs.files_base)
 			rs.files_base = strings.clone(j.base)
+			delete(rs.files_head)
+			rs.files_head = strings.clone(j.head)
 			if len(j.err) == 0 {
 				rs.files_arena = j.arena
 				j.arena = {}
@@ -336,7 +345,43 @@ prr_poll :: proc(app: ^App) -> bool {
 		prr_take_write(app, j)
 		pr_job_free(j)
 	}
+	if changed {
+		prr_marks_note(app)
+	}
 	return changed
+}
+
+// After the review moves to a newer head, once GitHub's marks and the files of that head
+// are both read: what is left to review. GitHub keeps the mark of a file the new commits
+// did not change, and dismisses (↻) the mark of one they changed; a new file has none.
+@(private)
+prr_marks_note :: proc(app: ^App) {
+	rs := &app.prs.rs
+	rv := &app.prs.review
+	if !rs.loaded || !rs.files_loaded || rs.read != nil || rs.files_job != nil || rs.files_head != rv.pinned || rs.marks_head == rv.pinned {
+		return
+	}
+	if len(rs.marks_head) == 0 {
+		rs.marks_head = strings.clone(rv.pinned) // the first head: nothing to compare
+		return
+	}
+	if rs.detail.head_oid != rv.pinned {
+		return // GitHub's marks are of another head
+	}
+	delete(rs.marks_head)
+	rs.marks_head = strings.clone(rv.pinned)
+	kept, again, unviewed := 0, 0, 0
+	for f in rs.files {
+		switch f.viewed {
+		case .Viewed:
+			kept += 1
+		case .Dismissed:
+			again += 1
+		case .Unviewed:
+			unviewed += 1
+		}
+	}
+	set_message(app, "PR #%d @%s: %d changed since you viewed them (↻), %d not viewed, %d still viewed (GitHub keeps the mark of a file the new commits did not change)", rv.number, prs_short(rv.pinned), again, unviewed, kept)
 }
 
 // GitHub's PR against the review: the same PR, and whether its head moved on.
@@ -393,6 +438,12 @@ prr_merge :: proc(app: ^App) {
 
 // ---------------------------------------------------------------- rows
 
+// Whether `path` is inside folder `dir` (by whole path components: "a/b" holds "a/b/c",
+// not "a/bc").
+prr_under :: proc(path, dir: string) -> bool {
+	return len(path) > len(dir) && path[len(dir)] == '/' && strings.has_prefix(path, dir)
+}
+
 @(private)
 prr_hidden :: proc(rs: ^Prr, path: string) -> bool {
 	for i := 0; i < len(path); i += 1 {
@@ -432,7 +483,16 @@ prr_build_rows :: proc(app: ^App) {
 			if k == len(dir) || dir[k] == '/' {
 				sub := dir[:k]
 				if !prr_hidden(rs, sub) {
-					append(&rs.rows, Prr_Row{kind = .Dir, depth = strings.count(sub, "/"), path = sub})
+					row := Prr_Row{kind = .Dir, depth = strings.count(sub, "/"), path = sub}
+					for g in rs.files[i:] {
+						if !prr_under(g.path, sub) {
+							break // sorted by path: a folder's files are together
+						}
+						row.total += 1
+						row.viewed += 1 if g.viewed == .Viewed else 0
+						row.changed += 1 if g.viewed == .Dismissed else 0
+					}
+					append(&rs.rows, row)
 				}
 			}
 		}
@@ -518,12 +578,14 @@ prr_click :: proc(app: ^App, row: int) {
 	prr_open_row(app)
 }
 
-// The viewed files and all files, for the tab's title.
-prr_progress :: proc(app: ^App) -> (viewed, total: int) {
+// The viewed files and all files, for the tab's title, and the files changed since
+// they were viewed (GitHub's DISMISSED, not counted as viewed).
+prr_progress :: proc(app: ^App) -> (viewed, total, changed: int) {
 	for f in app.prs.rs.files {
 		viewed += 1 if f.viewed == .Viewed else 0
+		changed += 1 if f.viewed == .Dismissed else 0
 	}
-	return viewed, len(app.prs.rs.files)
+	return viewed, len(app.prs.rs.files), changed
 }
 
 // What the files' list says instead of files (the Note row).
@@ -569,8 +631,10 @@ prr_event :: proc(app: ^App, ev: Event) {
 		case 'v':
 			if f, ok := prr_selected_file(app); ok {
 				prr_toggle_viewed(app, f.path)
+			} else if rs.sel >= 0 && rs.sel < len(rs.rows) && rs.rows[rs.sel].kind == .Dir {
+				prr_toggle_viewed_dir(app, rs.rows[rs.sel].path)
 			} else {
-				set_message(app, "v: select a file to mark it viewed")
+				set_message(app, "v: select a file or a folder to mark it viewed")
 			}
 		case 'S':
 			prr_submit_open(app)
@@ -924,37 +988,101 @@ prr_toggle_viewed :: proc(app: ^App, path: string) {
 			idx = i
 		}
 	}
-	switch {
-	case !rv.on:
-		set_message(app, "d v: not a PR review (the PRs tab, Cmd-8, w opens one)")
+	if prr_viewed_refused(app) {
 		return
-	case !app.prs.source.gh:
-		set_message(app, "viewed: %s", PRS_NO_SOURCE)
-		return
-	case !rs.loaded:
-		set_message(app, "viewed: the PR is not read from GitHub yet (r reads it)")
-		return
-	case idx < 0 || !rs.files[idx].on_github:
+	}
+	if idx < 0 || !rs.files[idx].on_github {
 		set_message(app, "viewed: GitHub does not list %s in this PR", path)
-		return
-	case rs.detail.head_oid != rv.pinned:
-		set_message(app, "viewed: GitHub's PR head %s is newer than this review (%s); the mark would be for files you did not read. Move the review first (Cmd-P \"newer head\")", prs_short(rs.detail.head_oid), prs_short(rv.pinned))
-		return
-	case len(rs.retarget) > 0:
-		set_message(app, "viewed: %s", rs.retarget)
-		return
-	case rs.write != nil:
-		set_message(app, "viewed: another change is being sent to GitHub; wait for it")
 		return
 	}
 	f := rs.files[idx]
 	want := f.viewed != .Viewed
 	rs.write = pr_job_start(app.root, rv.repo, Pr_Viewed_Request{pr_id = rs.detail.id, path = f.path, viewed = want, number = rv.number, head = rv.pinned}, rs.gen, app.hl.notify, app.prs.source.gh_exec, app.prs.source.gh_data)
+	prr_write_viewed(rs, f.path, {f.path}, want)
+	set_message(app, "%s: marking it %s on GitHub…", f.path, "viewed" if want else "not viewed")
+}
+
+// Why a viewed mark cannot be sent now (said), or false.
+@(private)
+prr_viewed_refused :: proc(app: ^App) -> bool {
+	rs := &app.prs.rs
+	rv := &app.prs.review
+	switch {
+	case !rv.on:
+		set_message(app, "d v: not a PR review (the PRs tab, Cmd-8, w opens one)")
+	case !app.prs.source.gh:
+		set_message(app, "viewed: %s", PRS_NO_SOURCE)
+	case !rs.loaded:
+		set_message(app, "viewed: the PR is not read from GitHub yet (r reads it)")
+	case rs.detail.head_oid != rv.pinned:
+		set_message(app, "viewed: GitHub's PR head %s is newer than this review (%s); the mark would be for files you did not read. Move the review first (Cmd-P \"newer head\")", prs_short(rs.detail.head_oid), prs_short(rv.pinned))
+	case len(rs.retarget) > 0:
+		set_message(app, "viewed: %s", rs.retarget)
+	case rs.write != nil:
+		set_message(app, "viewed: another change is being sent to GitHub; wait for it")
+	case:
+		return false
+	}
+	return true
+}
+
+@(private)
+prr_write_viewed :: proc(rs: ^Prr, label: string, paths: []string, want: bool) {
 	rs.write_kind = .Viewed
 	delete(rs.write_path)
-	rs.write_path = strings.clone(f.path)
+	rs.write_path = strings.clone(label)
+	for p in rs.write_paths {
+		delete(p)
+	}
+	clear(&rs.write_paths)
+	for p in paths {
+		append(&rs.write_paths, strings.clone(p))
+	}
 	rs.write_viewed = want
-	set_message(app, "%s: marking it %s on GitHub…", f.path, "viewed" if want else "not viewed")
+}
+
+// v on a folder: all its changed files (every depth, also in closed folders). When one
+// of them is not viewed (or changed since viewed), the ones not viewed are marked
+// viewed; when all are viewed, all are marked not viewed. Files GitHub does not list are
+// left out. One request per PR_VIEWED_BATCH files.
+prr_toggle_viewed_dir :: proc(app: ^App, dir: string) {
+	rs := &app.prs.rs
+	rv := &app.prs.review
+	if prr_viewed_refused(app) {
+		return
+	}
+	listed, viewed, missing := 0, 0, 0
+	for f in rs.files {
+		if !prr_under(f.path, dir) {
+			continue
+		}
+		if !f.on_github {
+			missing += 1
+			continue
+		}
+		listed += 1
+		viewed += 1 if f.viewed == .Viewed else 0
+	}
+	if listed == 0 {
+		set_message(app, "viewed: GitHub lists no file of %s/ in this PR", dir)
+		return
+	}
+	want := viewed < listed
+	paths := make([dynamic]string, context.temp_allocator)
+	for f in rs.files {
+		if prr_under(f.path, dir) && f.on_github && (f.viewed != .Viewed) == want {
+			append(&paths, f.path)
+		}
+	}
+	rs.write = pr_job_start(app.root, rv.repo, Pr_Viewed_Paths_Request{pr_id = rs.detail.id, paths = paths[:], viewed = want, number = rv.number, head = rv.pinned}, rs.gen, app.hl.notify, app.prs.source.gh_exec, app.prs.source.gh_data)
+	label := fmt.tprintf("%s/", dir)
+	prr_write_viewed(rs, label, paths[:], want)
+	skipped := fmt.tprintf("; %d not listed by GitHub, left as they are", missing) if missing > 0 else ""
+	if want {
+		set_message(app, "%s: marking %d %s viewed on GitHub (%d of %d viewed already%s)…", label, len(paths), "file" if len(paths) == 1 else "files", viewed, listed, skipped)
+	} else {
+		set_message(app, "%s: all %d %s viewed: marking %s not viewed on GitHub%s…", label, len(paths), "file" if len(paths) == 1 else "files", "it" if len(paths) == 1 else "them", skipped)
+	}
 }
 
 // d v in a diff: its file.
@@ -1472,26 +1600,44 @@ prr_take_write :: proc(app: ^App, j: ^Pr_Job) {
 	switch kind {
 	case .None:
 	case .Viewed:
-		if j.err.kind != .None {
-			set_message(app, "%s: viewed mark not changed: %s", rs.write_path, prs_clean_line(msg, context.temp_allocator))
-			return
+		sent := len(rs.write_paths) if j.err.kind == .None else 0
+		if d, ok := j.result.(Pr_Viewed_Done); ok {
+			sent = d.sent
 		}
-		for &f in rs.files {
-			if f.path == rs.write_path {
-				f.viewed = .Viewed if rs.write_viewed else .Unviewed
+		sent = clamp(sent, 0, len(rs.write_paths))
+		mark := Pr_Viewed.Viewed if rs.write_viewed else .Unviewed
+		for p in rs.write_paths[:sent] {
+			for &f in rs.files {
+				if f.path == p {
+					f.viewed = mark
+				}
 			}
-		}
-		if rs.detail_job != nil {
-			for &g in rs.detail.files {
-				if g.path == rs.write_path {
-					g.viewed = .Viewed if rs.write_viewed else .Unviewed
+			if rs.detail_job != nil {
+				for &g in rs.detail.files {
+					if g.path == p {
+						g.viewed = mark
+					}
 				}
 			}
 		}
-		n, total := prr_progress(app)
-		set_message(app, "%s %s on GitHub (%d of %d viewed)", rs.write_path, "marked viewed" if rs.write_viewed else "no longer viewed", n, total)
-		if j.gen != rs.gen {
+		prr_build_rows(app)
+		n, total, _ := prr_progress(app)
+		what := "marked viewed" if rs.write_viewed else "no longer viewed"
+		switch {
+		case j.err.kind == .None && len(rs.write_paths) == 1 && rs.write_paths[0] == rs.write_path:
+			set_message(app, "%s %s on GitHub (%d of %d viewed)", rs.write_path, what, n, total)
+		case j.err.kind == .None:
+			set_message(app, "%s: %d %s %s on GitHub (%d of %d viewed)", rs.write_path, sent, "file" if sent == 1 else "files", what, n, total)
+		case len(rs.write_paths) == 1:
+			set_message(app, "%s: viewed mark not changed: %s", rs.write_path, prs_clean_line(msg, context.temp_allocator))
+		case:
+			set_message(app, "%s: %d of %d files %s, then: %s. Reading GitHub's marks again", rs.write_path, sent, len(rs.write_paths), what, prs_clean_line(msg, context.temp_allocator))
+		}
+		switch {
+		case j.gen != rs.gen:
 			prr_load(app) // the PR was read again meanwhile: GitHub's marks are the ones that count
+		case j.err.kind != .None && len(rs.write_paths) > 1:
+			prr_load(app) // a failed batch may be partly done: GitHub's marks say which
 		}
 	case .Comment, .Reply, .Submit:
 		c.saving = false
@@ -1628,7 +1774,13 @@ prr_stop :: proc(app: ^App) {
 	prr_asked_clear(&rs.asked)
 	delete(rs.error)
 	delete(rs.files_base)
+	delete(rs.files_head)
+	delete(rs.marks_head)
 	delete(rs.write_path)
+	for p in rs.write_paths {
+		delete(p)
+	}
+	delete(rs.write_paths)
 	delete(rs.sel_path)
 	delete(rs.base_ref)
 	delete(rs.retarget)

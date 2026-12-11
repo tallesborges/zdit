@@ -511,7 +511,11 @@ Review: in a review, Cmd-8 lists the PR's changed files as a folder tree (merge 
        Enter opens a file's diff (Inline, d s Split); its threads show under their
        lines, outdated ones at the top. ] f / [ f go to the next / previous file;
        Enter on a code line opens the review's file there. v (files) or d v (diff)
-       marks the file viewed on GitHub. Ctrl-Enter on a line (v / V: lines) opens a
+       marks the file viewed on GitHub. v on a folder marks all its files viewed
+       (closed subfolders too), or, when all are viewed, not viewed; a folder shows
+       ✓ or viewed/total. GitHub keeps a mark while new commits leave the file as it
+       was and shows ↻ when they change it; a renamed file is a new path there.
+       Ctrl-Enter on a line (v / V: lines) opens a
        comment box; on a thread, a reply. Ctrl-Enter in the box saves it as a draft of
        your pending review (only you see it until you submit); Esc closes it and keeps
        the text. S opens the submit box: Tab picks Comment, Approve, or Request

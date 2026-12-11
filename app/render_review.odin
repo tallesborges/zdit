@@ -9,7 +9,8 @@ import nav "../navcore"
 // A PR review session's PRs tab (navcore/pr_review.odin): the overview and submit rows,
 // then the PR's changed files as a folder tree. A file row has its change letter, its
 // viewed mark from GitHub (✓ viewed, ↻ changed since viewed), its thread count, and its
-// line counts. The box for a comment, a reply, or the summary is drawn over the code,
+// line counts. A folder row has its files' progress: ✓ when all are viewed, else
+// viewed/total, with ↻ and a count when some changed since viewed. The box for a comment, a reply, or the summary is drawn over the code,
 // under its line (build_review_box).
 
 C_REVIEW_VIEWED :: Color{123, 156, 102, 255}
@@ -28,8 +29,15 @@ build_review_files :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Titl
 	title_x := inner_x + g.pad
 	focused := app.mode == .Changes
 
-	viewed, total := nav.prr_progress(app)
+	viewed, total, changed := nav.prr_progress(app)
 	info := fmt.tprintf("%d/%d viewed", viewed, total)
+	if changed > 0 {
+		info = fmt.tprintf("%s · ↻ %d changed", info, changed)
+	}
+	if rs.loaded && rs.detail.head_oid != rv.pinned {
+		// GitHub's marks are of its newer head; the files here are of the pinned one.
+		info = fmt.tprintf("%s (marks @%s)", info, nav.prs_short(rs.detail.head_oid))
+	}
 	if rs.write != nil || rs.read != nil || rs.files_job != nil {
 		info = fmt.tprintf("%s …", info)
 	}
@@ -75,7 +83,23 @@ build_review_files :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Titl
 			node := nav.Tree_Node{is_dir = true}
 			push_tree_icon(r, &node, !closed, x + g.icon_x, y + (lh - g.icon_h) / 2, g.icon_w, g.icon_h)
 			slash := strings.last_index_byte(row.path, '/')
-			push_clipped(r, row.path[slash + 1:], x + g.name_x, y, C_PANE_FOLDER, (right - x - g.name_x) / cw)
+			tag, tcolor := "", C_DIM
+			switch {
+			case row.total == 0:
+			case row.viewed == row.total:
+				tag, tcolor = "✓", C_REVIEW_VIEWED
+			case row.changed > 0:
+				tag, tcolor = fmt.tprintf("↻ %d · %d/%d", row.changed, row.viewed, row.total), C_ACCENT
+			case:
+				tag = fmt.tprintf("%d/%d", row.viewed, row.total)
+			}
+			text_right := right
+			if len(tag) > 0 {
+				tw := utf8.rune_count(tag) * cw
+				push_str(r, tag, right - tw, y, fg if selected else tcolor)
+				text_right -= tw + cw
+			}
+			push_clipped(r, row.path[slash + 1:], x + g.name_x, y, C_DIM if row.total > 0 && row.viewed == row.total && !selected else C_PANE_FOLDER, (text_right - x - g.name_x) / cw)
 		case .File:
 			f := rs.files[row.file]
 			x := pane_depth_x(gc, l, row.depth)

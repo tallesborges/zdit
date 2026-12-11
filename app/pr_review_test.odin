@@ -412,7 +412,7 @@ git push -q origin HEAD:main`); !testing.expectf(t, ok, "fixture: %s", out) {
 		}
 	}
 	testing.expect_value(t, strings.join(paths[:], " ", context.temp_allocator), "docs/ docs/readme.md parser.rs src/ src/cache.rs")
-	viewed, total := nav.prr_progress(&st.app)
+	viewed, total, _ := nav.prr_progress(&st.app)
 	testing.expect_value(t, viewed, 1)
 	testing.expect_value(t, total, 3)
 
@@ -571,7 +571,7 @@ git push -q origin HEAD:main`); !testing.expectf(t, ok, "fixture: %s", out) {
 	muts = fake_mutations(&gh)
 	testing.expect_value(t, len(muts), 3)
 	testing.expect_value(t, muts[2], "markFileAsViewed src/cache.rs")
-	viewed, _ = nav.prr_progress(&st.app)
+	viewed, _, _ = nav.prr_progress(&st.app)
 	testing.expect_value(t, viewed, 2)
 
 	// GitHub's head moves on: the viewed mark and Approve are refused, nothing is asked.

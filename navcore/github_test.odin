@@ -717,3 +717,81 @@ up	ssh://git@github.example:22/Acme/Widget.git (push)
 	testing.expect_value(t, gh_remote_for("origin\tgit@github.com:acme/widget.git (fetch)\n", REPO), "") // another host
 	testing.expect_value(t, gh_remote_for(remotes[:strings.index(remotes, "up")], REPO), "")
 }
+
+// A folder's viewed marks: PR_VIEWED_BATCH files per request, each after a fresh read
+// of the PR head; paths only as variables; a head that moves between batches, or a
+// failed batch, stops with the batches before it counted.
+@(test)
+gh_viewed_paths_in_batches :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	context.allocator = test_arena(&arena)
+	defer virtual.arena_destroy(&arena)
+	paths := make([]string, PR_VIEWED_BATCH + 7)
+	for &p, i in paths {
+		p = fmt.aprintf("dir/f%02d.odin", i)
+	}
+	paths[3] = `dir/we"ird } $p0 \ name.odin`
+	ok_batch :: proc(n: int) -> Gh_Reply {
+		parts := make([dynamic]string)
+		for i in 0 ..< n {
+			append(&parts, fmt.aprintf(`"f%d":{{"clientMutationId":null}}`, i))
+		}
+		return ok_reply(fmt.aprintf(`{{"data":{{%s}}}}`, strings.join(parts[:], ",")))
+	}
+	{
+		f: Fake
+		g := fake_gh(&f, state_reply(false, HEAD), ok_batch(PR_VIEWED_BATCH), state_reply(false, HEAD), ok_batch(7))
+		done, err := pr_set_viewed_paths(&g, "PR_4", paths, true, 4, HEAD, context.allocator)
+		testing.expect_value(t, err.kind, Gh_Error_Kind.None)
+		testing.expect_value(t, done.sent, len(paths))
+		testing.expect_value(t, len(f.calls), 4)
+		q := call_query(f.calls[1])
+		testing.expect_value(t, strings.count(q, "markFileAsViewed("), PR_VIEWED_BATCH)
+		testing.expect(t, !strings.contains(q, "dir/"), "a path in the query text")
+		testing.expect_value(t, jstr(call_vars(f.calls[1]), "p3"), paths[3])
+		testing.expect_value(t, jstr(call_vars(f.calls[1]), "pr"), "PR_4")
+		testing.expect_value(t, jstr(call_vars(f.calls[3]), "p6"), paths[len(paths) - 1])
+		testing.expect_value(t, strings.count(call_query(f.calls[3]), "markFileAsViewed("), 7)
+	}
+	{
+		// Clearing: the unmark mutation.
+		f: Fake
+		g := fake_gh(&f, state_reply(false, HEAD), ok_batch(2))
+		done, err := pr_set_viewed_paths(&g, "PR_4", paths[:2], false, 4, HEAD, context.allocator)
+		testing.expect_value(t, err.kind, Gh_Error_Kind.None)
+		testing.expect_value(t, done.sent, 2)
+		testing.expect_value(t, strings.count(call_query(f.calls[1]), "unmarkFileAsViewed("), 2)
+	}
+	{
+		// The head moves after the first batch: the second is not sent.
+		f: Fake
+		g := fake_gh(&f, state_reply(false, HEAD), ok_batch(PR_VIEWED_BATCH), state_reply(false, OLD_HEAD))
+		done, err := pr_set_viewed_paths(&g, "PR_4", paths, true, 4, HEAD, context.allocator)
+		testing.expect_value(t, err.kind, Gh_Error_Kind.Stale)
+		testing.expect_value(t, done.sent, PR_VIEWED_BATCH)
+		testing.expect_value(t, len(mutations(&f)), 1)
+	}
+	{
+		// The second batch fails (GitHub did part of it): the first one counts.
+		f: Fake
+		g := fake_gh(&f, state_reply(false, HEAD), ok_batch(PR_VIEWED_BATCH), state_reply(false, HEAD), fail_reply(1, "", `{"data":{"f0":{"clientMutationId":null},"f1":null},"errors":[{"message":"Something went wrong"}]}`))
+		done, err := pr_set_viewed_paths(&g, "PR_4", paths, true, 4, HEAD, context.allocator)
+		testing.expect(t, err.kind != .None)
+		testing.expect_value(t, done.sent, PR_VIEWED_BATCH)
+	}
+	{
+		// Another PR id, no head, or no files: nothing is sent.
+		f: Fake
+		g := fake_gh(&f, state_reply(false, HEAD))
+		_, err := pr_set_viewed_paths(&g, "PR_9", paths, true, 4, HEAD, context.allocator)
+		testing.expect_value(t, err.kind, Gh_Error_Kind.Stale)
+		testing.expect_value(t, len(mutations(&f)), 0)
+		f2: Fake
+		g2 := fake_gh(&f2)
+		_, err = pr_set_viewed_paths(&g2, "PR_4", paths, true, 4, "", context.allocator)
+		testing.expect_value(t, err.kind, Gh_Error_Kind.Refused)
+		_, err = pr_set_viewed_paths(&g2, "PR_4", nil, true, 4, HEAD, context.allocator)
+		testing.expect_value(t, err.kind, Gh_Error_Kind.Refused)
+		testing.expect_value(t, len(f2.calls), 0)
+	}
+}
