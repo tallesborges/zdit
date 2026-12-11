@@ -94,6 +94,9 @@ code_click :: proc(app: ^App, at: int, clicks: int) {
 		}
 	}
 	app.view.want_col = visual_col(d, app.view.cursor)
+	if clicks == 1 {
+		diff_view_click(app) // a diff view's hidden lines: shown
+	}
 }
 
 // Dragging in the code: the selection runs from where the button went down to `pos`.

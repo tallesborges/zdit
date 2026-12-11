@@ -573,6 +573,8 @@ changes_event :: proc(app: ^App, ev: Event) {
 			changes_left(app)
 		case 'o':
 			changes_activate(app)
+		case 'd':
+			changes_open_diff(app)
 		case 'r':
 			changes_refresh(app)
 		case 'q':

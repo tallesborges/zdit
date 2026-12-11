@@ -30,6 +30,7 @@ Document :: struct {
 	max_cols:    int, // widest line in cells plus one; 0 until doc_max_cols (main thread)
 	git_view:    bool, // a commit's diff (history.odin), a PR overview (prs.odin): not a file on disk, never re-read
 	view_note:   string, // static: why a git_view cannot be edited ("": a commit's diff)
+	diff:        ^Diff_View, // a diff view's document (diff_view.odin): its rows; nil for others
 	born:        time.Tick, // when this version was read
 	reloaded:    bool, // it replaced an older version that changed on disk (refresh.odin)
 	// Closed folds (fold.odin): [first, last] lines; the first stays shown. `hidden` are

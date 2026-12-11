@@ -152,6 +152,10 @@ motion_name :: proc(m: Review_Motion) -> string {
 review_request :: proc(app: ^App, m: Review_Motion) {
 	r := &app.review
 	r.pending = .None
+	if (m == .Hunk_Next || m == .Hunk_Prev) && diff_view_shown(app) != nil {
+		diff_view_hunk_step(app, m == .Hunk_Next) // the view's own changes (diff_view.odin)
+		return
+	}
 	if motion_needs_git(m) {
 		if !project_activate(app) {
 			set_message(app, "%s: open a folder to see its Git changes", motion_name(m))

@@ -225,6 +225,7 @@ changes_poll :: proc(app: ^App) -> bool {
 		changed = true
 		change_mark_reconcile(app)
 		inline_after_read(app)
+		diff_views_after_changes(app)
 		if c.again && changes_wanted(app) {
 			changes_refresh(app)
 		}
@@ -316,6 +317,32 @@ changes_open_row :: proc(app: ^App) {
 	}
 	app.mode = .Normal
 	change_place(app, app.doc, file, hunk, section)
+}
+
+// d: the selected file's diff view (diff_view.odin), at the selected hunk. Deleted and
+// binary files open too: the view says what it can show.
+@(private)
+changes_open_diff :: proc(app: ^App) {
+	c := &app.changes
+	r := c.result
+	if r == nil || c.sel >= len(c.rows) || c.rows[c.sel].kind == .Header || c.rows[c.sel].kind == .Folder {
+		set_message(app, "d: select a file or a hunk to see its diff")
+		return
+	}
+	row := c.rows[c.sel]
+	hunk: ^Change_Hunk
+	file: Change_File
+	if row.kind == .Hunk {
+		hunk = &r.hunks[row.index]
+		file = r.files[hunk.file]
+	} else {
+		file = r.files[row.index]
+		if file.hunks > 0 {
+			hunk = &r.hunks[file.first_hunk]
+		}
+	}
+	changes_peek_end(app, true)
+	diff_view_open_change(app, file, hunk)
 }
 
 // The file and hunk of the selected row (a file row: its first hunk, or none); ok is

@@ -238,7 +238,7 @@ code_pos :: proc(st: ^State, x, y: int) -> int {
 	gc := &st.r.gc
 	app := &st.app
 	line := nav.reader_line_at(app, max(y - l.text_y, 0) / gc.line_h) // a row of the inline diff: the line below it
-	col := app.view.left + max(x - l.gutter_w, 0) / gc.cell_w
+	col := app.view.left + max(x - code_text_x(l, x), 0) / gc.cell_w // a Split diff view: either half
 	return nav.code_offset(app, line, col)
 }
 
@@ -407,9 +407,9 @@ mouse_dragged :: proc(st: ^State, x, y: int) {
 		} else if y >= l.text_y + app.rows * gc.line_h {
 			nav.scroll_view(app, 1)
 		}
-		if x < l.gutter_w && app.view.left > 0 {
+		if tx := code_text_x(l, x); x < tx && app.view.left > 0 {
 			nav.scroll_columns(app, -1)
-		} else if x >= l.gutter_w + app.cols * gc.cell_w {
+		} else if x >= tx + app.cols * gc.cell_w {
 			nav.scroll_columns(app, 1)
 		}
 		yy := clamp(y, l.text_y, l.text_y + max(app.rows - 1, 0) * gc.line_h)
