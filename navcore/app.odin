@@ -499,12 +499,17 @@ normal_event :: proc(app: ^App, ev: Event) {
 		pick_event(app, ev) // the S picker has the keys (syntax_select.odin)
 		return
 	}
+	if prr_compose_event(app, ev) {
+		return // a PR review's comment, reply, or submit box has the keys (pr_review.odin)
+	}
 	assist_check(app)
 	if assist_event(app, ev) {
 		return // the inline assistant's prompt or answer has the keys (assist.odin)
 	}
 	if k, ok := ev.(Key); ok && k == .Assist {
-		assist_open(app)
+		if !prr_compose_from_diff(app) {
+			assist_open(app)
+		}
 		return
 	}
 	edit_check(app) // a click may have left the code or started a selection

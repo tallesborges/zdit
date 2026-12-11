@@ -16,6 +16,8 @@ import nav "../navcore"
 C_DIFF_DEL_CUR :: Color{88, 46, 52, 255} // a removed line under the cursor
 C_DIFF_EMPTY :: Color{25, 26, 29, 255} // Split: no line on this side
 C_DIFF_GAP :: Color{36, 40, 50, 255} // hidden unchanged lines
+C_DIFF_COMMENT :: Color{33, 36, 46, 255} // a review thread's line
+C_DIFF_COMMENT_CUR :: Color{44, 49, 64, 255}
 
 // Digits of the larger side's last line number.
 diff_digits :: proc(v: ^nav.Diff_View) -> int {
@@ -56,6 +58,8 @@ diff_row_bg :: proc(kind: nav.Diff_Row_Kind, old_side, cur: bool) -> (c: Color, 
 	switch kind {
 	case .Title:
 		return C_STATUS, true
+	case .Comment:
+		return C_DIFF_COMMENT_CUR if cur else C_DIFF_COMMENT, true
 	case .Gap:
 		return C_SELECT_DIM if cur else C_DIFF_GAP, true
 	case .Note, .Context:
@@ -125,8 +129,9 @@ build_diff_split :: proc(r: ^Renderer, app: ^nav.App, l: Layout, v: ^nav.Diff_Vi
 		row := nav.diff_row_at(v, line)
 		is_cur := line == cur
 		#partial switch row.kind {
-		case .Title, .Note, .Gap:
-			// One row across both halves: what the view is, a message, or hidden lines.
+		case .Title, .Note, .Gap, .Comment:
+			// One row across both halves: what the view is, a message, hidden lines, or a
+			// review thread's line.
 			if c, ok := diff_row_bg(row.kind, false, is_cur); ok {
 				push_rect(r, l.code_x, y, l.code_r - l.code_x, lh, c)
 			}

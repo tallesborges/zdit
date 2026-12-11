@@ -19,6 +19,9 @@ wt_sh :: proc(dir, script: string) -> (string, bool) {
 }
 
 @(private = "file")
+WT_REPO :: Gh_Repo{host = "github.example", owner = "example", name = "widgets"}
+
+@(private = "file")
 WT_FIXTURE :: `set -e
 git init -q --bare -b main remote.git
 git init -q -b main work
@@ -30,7 +33,8 @@ printf 'base\n' > a.txt
 printf 'build/\n' > .gitignore
 git add -A
 git commit -q -m base
-git remote add origin ../remote.git
+git remote add origin https://github.example/example/widgets.git
+git config url."$(cd .. && pwd)/remote.git".insteadOf https://github.example/example/widgets.git
 git push -q origin main
 git checkout -q -b feature
 printf 'pr one\n' >> a.txt
@@ -80,15 +84,27 @@ test_review_worktree :: proc(t: ^testing.T) {
 	head1 = strings.trim_space(head1)
 	before := wt_state(work)
 
+	// The remote is the one whose URL names the PR's repository, host included; another
+	// repository or host has none (no fallback to origin).
+	other := review_plan(work, 7, {host = "github.example", owner = "other", name = "widgets"})
+	testing.expect_value(t, other.remote, "")
+	testing.expectf(t, strings.contains(other.why, "github.example/other/widgets"), "why: %s", other.why)
+	testing.expect_value(t, review_plan(work, 7, {host = "github.com", owner = "example", name = "widgets"}).remote, "")
+
 	// Nothing there yet: it can be made, from origin.
-	p := review_plan(work, 7, "example/widgets")
+	p := review_plan(work, 7, WT_REPO)
 	testing.expect_value(t, p.at, Review_Where.Absent)
 	testing.expect_value(t, p.main, work)
 	testing.expect_value(t, p.path, fmt.tprintf("%s-worktrees/pr-7", work))
 	testing.expect_value(t, p.remote, "origin")
 
-	why := review_create(p, head1)
+	base1, _ := wt_sh(dir, "git -C remote.git rev-parse refs/heads/main")
+	base1 = strings.trim_space(base1)
+	why := review_create(p, head1, base1)
 	testing.expectf(t, why == "", "create: %s", why)
+	if m, ok := review_marker_read(p.path); testing.expect(t, ok) {
+		testing.expect_value(t, m.base, base1)
+	}
 	data, _ := os.read_entire_file(fmt.tprintf("%s/a.txt", p.path), context.temp_allocator)
 	testing.expect_value(t, string(data), "base\npr one\n")
 	testing.expect(t, !os.exists(fmt.tprintf("%s/HOOK_RAN", dir)), "a hook ran")
@@ -97,7 +113,7 @@ test_review_worktree :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(data), "base\nlocal edit\n")
 
 	// Made by zdit for #7: reused, not made again.
-	p = review_plan(work, 7, "")
+	p = review_plan(work, 7, {})
 	testing.expect_value(t, p.at, Review_Where.Ours)
 	testing.expect_value(t, p.pinned, head1)
 	testing.expect_value(t, p.head, head1)
@@ -122,20 +138,40 @@ git push -q origin HEAD:refs/pull/7/head`); !testing.expectf(t, ok, "push: %s", 
 	remote_head, rwhy := review_remote_head(p.main, p.remote, 7)
 	testing.expectf(t, rwhy == "", "ls-remote: %s", rwhy)
 	testing.expect_value(t, remote_head, head2)
-	testing.expect_value(t, review_plan(work, 7, "").head, head1)
+	testing.expect_value(t, review_plan(work, 7, {}).head, head1)
+
+	// The base moves on too: its commit is fetched by id, with no ref written.
+	if out, ok := wt_sh(dir, `set -e
+cd other
+git checkout -q -b base2 origin/main
+printf 'main two\n' > b.txt
+git add b.txt
+git commit -q -m 'main two'
+git push -q origin HEAD:main`); !testing.expectf(t, ok, "push main: %s", out) {
+		return
+	}
+	base2, _ := wt_sh(dir, "git -C remote.git rev-parse refs/heads/main")
+	base2 = strings.trim_space(base2)
+	_, has_before := wt_sh(work, strings.concatenate({"git cat-file -e ", base2, "^{commit}"}, context.temp_allocator))
+	testing.expect(t, !has_before, "the new base is here before the fetch")
+	why = review_fetch_commit(work, "origin", base2)
+	testing.expectf(t, why == "", "fetch base: %s", why)
+	_, has_after := wt_sh(work, strings.concatenate({"git cat-file -e ", base2, "^{commit}"}, context.temp_allocator))
+	testing.expect(t, has_after, "the new base was not fetched")
+	testing.expect_value(t, wt_state(work), before)
 
 	// Moving needs a clean worktree: an untracked file stops it.
 	_ = os.write_entire_file(fmt.tprintf("%s/notes.txt", p.path), "mine\n")
 	why = review_move(p, head2)
 	testing.expectf(t, strings.contains(why, "1 untracked file"), "move with an untracked file: %q", why)
-	testing.expect_value(t, review_plan(work, 7, "").head, head1)
+	testing.expect_value(t, review_plan(work, 7, {}).head, head1)
 	_ = os.remove(fmt.tprintf("%s/notes.txt", p.path))
 	// Ignored files do not stop a move.
 	_ = os.make_directory_all(fmt.tprintf("%s/build", p.path))
 	_ = os.write_entire_file(fmt.tprintf("%s/build/out.o", p.path), "x")
 	why = review_move(p, head2)
 	testing.expectf(t, why == "", "move: %s", why)
-	p = review_plan(work, 7, "")
+	p = review_plan(work, 7, {})
 	testing.expect_value(t, p.head, head2)
 	testing.expect_value(t, p.pinned, head2)
 	testing.expect(t, !os.exists(fmt.tprintf("%s/HOOK_RAN", dir)), "a hook ran")
@@ -153,26 +189,26 @@ git push -q origin HEAD:refs/pull/7/head`); !testing.expectf(t, ok, "push: %s", 
 	why = review_remove(p)
 	testing.expectf(t, why == "", "remove: %s", why)
 	testing.expect(t, !os.exists(p.path))
-	after := review_plan(work, 7, "")
+	after := review_plan(work, 7, {})
 	testing.expectf(t, after.at == .Absent, "after remove: %v %s", after.at, after.why)
 	testing.expect_value(t, wt_state(work), before)
 
 	// What zdit did not make is left alone: a folder, and a worktree the user made.
 	_ = os.make_directory_all(fmt.tprintf("%s-worktrees/pr-8", work))
-	p8 := review_plan(work, 8, "")
+	p8 := review_plan(work, 8, {})
 	testing.expect_value(t, p8.at, Review_Where.Foreign)
 	testing.expect(t, review_create(p8, head1) != "")
 	testing.expect(t, review_remove(p8) != "")
 	if out, ok := wt_sh(work, fmt.tprintf("git worktree add -q --detach ../work-worktrees/pr-9 %s", head1)); !testing.expectf(t, ok, "user worktree: %s", out) {
 		return
 	}
-	p9 := review_plan(work, 9, "")
+	p9 := review_plan(work, 9, {})
 	testing.expect_value(t, p9.at, Review_Where.Foreign)
 	testing.expect(t, review_remove(p9) != "")
 	testing.expect(t, os.exists(p9.path))
 	// A marker for another PR does not make it #9's.
 	testing.expect(t, review_marker_write(p9.path, {number = 3, head = head1, remote = "origin"}) == "")
-	testing.expect_value(t, review_plan(work, 9, "").at, Review_Where.Foreign)
+	testing.expect_value(t, review_plan(work, 9, {}).at, Review_Where.Foreign)
 }
 
 @(test)
@@ -196,15 +232,19 @@ git remote add upstream https://github.com/Example/Widgets.git`)
 	if !testing.expect(t, ok) {
 		return
 	}
-	r, why := review_pick_remote(dir, "example/widgets")
+	r, why := review_pick_remote(dir, {owner = "example", name = "widgets"})
 	testing.expect_value(t, r, "upstream")
 	testing.expect_value(t, why, "")
-	r, _ = review_pick_remote(dir, "me/widgets")
+	r, _ = review_pick_remote(dir, {host = "github.com", owner = "me", name = "widgets"})
 	testing.expect_value(t, r, "origin")
-	r, _ = review_pick_remote(dir, "other/widgets")
-	testing.expect_value(t, r, "origin")
-	r, _ = review_pick_remote(dir, "")
-	testing.expect_value(t, r, "origin")
+	// Another repository, another host, or none known: no remote, never origin.
+	r, why = review_pick_remote(dir, {owner = "other", name = "widgets"})
+	testing.expect_value(t, r, "")
+	testing.expect(t, len(why) > 0)
+	r, _ = review_pick_remote(dir, {host = "github.example", owner = "me", name = "widgets"})
+	testing.expect_value(t, r, "")
+	r, _ = review_pick_remote(dir, {})
+	testing.expect_value(t, r, "")
 	testing.expect(t, review_oid_ok("0123456789abcdef0123456789abcdef01234567"))
 	testing.expect(t, !review_oid_ok("0123456789ABCDEF0123456789abcdef01234567"))
 	testing.expect(t, !review_oid_ok("--upload-pack=x"))

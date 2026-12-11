@@ -612,7 +612,7 @@ edit_paste :: proc(app: ^App) {
 	}
 }
 
-@(private = "file")
+@(private)
 edit_clipboard :: proc(app: ^App) -> (string, bool) {
 	text: string
 	ok: bool

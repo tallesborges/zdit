@@ -56,6 +56,7 @@ Diff_Row_Kind :: enum u8 {
 	Added, // a new line only
 	Changed, // Split: an old line beside the new line in its place
 	Gap, // unchanged lines not shown
+	Comment, // a line of a review thread (Diff_View.comments), under its line or at the top
 }
 
 Diff_Row :: struct {
@@ -64,7 +65,8 @@ Diff_Row :: struct {
 	new_line: int, // the same for the new text
 	count:    int, // Gap: how many lines it hides
 	gap:      int, // Gap: which unchanged run (i: before hunk i; len(hunks): after the last); else -1
-	hunk:     int, // Removed, Added, Changed: the hunk; else -1
+	hunk:     int, // Removed, Added, Changed: the hunk; else -1 (Comment: its line's)
+	note:     int, // Comment: which of Diff_View.comments; `count`: its line
 }
 
 // A hunk's 0-based lines [lo, hi) on one side.
@@ -262,6 +264,7 @@ Diff_View :: struct {
 	has_want: bool,
 	added:   int,
 	removed: int,
+	comments: [dynamic]Diff_Comment, // a PR's threads (pr_review.odin): shown as Comment rows
 }
 
 @(private)
@@ -561,7 +564,7 @@ diff_view_rebuild :: proc(app: ^App, v: ^Diff_View, keep: bool) {
 		if !ok {
 			note = "The diff does not match the files (they changed while Git read them): read again with r in the Git sidebar."
 		} else {
-			append(&v.rows, ..rows[:])
+			diff_place_comments(v, rows[:])
 			if len(v.data.hunks) == 0 {
 				note = "No text changes." if old_n + new_n > 0 else "Both sides are empty."
 			}
@@ -589,6 +592,54 @@ diff_view_rebuild :: proc(app: ^App, v: ^Diff_View, keep: bool) {
 	}
 }
 
+// The rows with the threads: those at the top first (outdated, on the file), then each
+// one under its line's row (a hidden line: its gap). Not placed at all when no row has
+// the line (it is not in the diff): at the top too.
+@(private)
+diff_place_comments :: proc(v: ^Diff_View, rows: []Diff_Row) {
+	if len(v.comments) == 0 {
+		append(&v.rows, ..rows)
+		return
+	}
+	at := make([]int, len(v.comments), context.temp_allocator) // the row index each goes under; -1 top
+	for c, k in v.comments {
+		at[k] = -1
+		if c.line <= 0 {
+			continue
+		}
+		for row, i in rows {
+			l := row.old_line if c.side == .Old else row.new_line
+			if row.kind == .Gap {
+				if l >= 0 && c.line - 1 >= l && c.line - 1 < l + row.count {
+					at[k] = i
+				}
+				continue
+			}
+			if l == c.line - 1 && (row.kind != .Removed || c.side == .Old) && (row.kind != .Added || c.side == .New) {
+				at[k] = i
+			}
+		}
+	}
+	add :: proc(v: ^Diff_View, k, hunk: int) {
+		for _, n in v.comments[k].lines {
+			append(&v.rows, Diff_Row{kind = .Comment, old_line = -1, new_line = -1, gap = -1, hunk = hunk, note = k, count = n})
+		}
+	}
+	for k in 0 ..< len(v.comments) {
+		if at[k] < 0 {
+			add(v, k, -1)
+		}
+	}
+	for row, i in rows {
+		append(&v.rows, row)
+		for k in 0 ..< len(v.comments) {
+			if at[k] == i {
+				add(v, k, row.hunk)
+			}
+		}
+	}
+}
+
 // The row index that shows the line `at` showed: the same side's line, else the first
 // row past it.
 @(private)
@@ -598,6 +649,14 @@ diff_find_row :: proc(v: ^Diff_View, at: Diff_Row) -> int {
 		old_side, want, ok = true, at.old_line, true
 	}
 	if at.kind == .Title {
+		return 0
+	}
+	if at.kind == .Comment {
+		for row, i in v.rows {
+			if row.kind == .Comment && row.note == at.note && row.count == at.count {
+				return i
+			}
+		}
 		return 0
 	}
 	if !ok {
@@ -681,6 +740,11 @@ diff_view_text :: proc(v: ^Diff_View, note: string) -> (text: []u8, spans: []syn
 		case .Gap:
 			append(&b, ..transmute([]u8)fmt.tprintf("⋯ %d unchanged %s (Enter: show)", row.count, "line" if row.count == 1 else "lines"))
 			append(&out, syntax.Span{u32(at), u32(len(b)), .Comment})
+		case .Comment:
+			if row.note >= 0 && row.note < len(v.comments) && row.count < len(v.comments[row.note].lines) {
+				append(&b, ..transmute([]u8)v.comments[row.note].lines[row.count])
+			}
+			append(&out, syntax.Span{u32(at), u32(len(b)), .String if row.count == 0 else .Comment})
 		case .Context, .Removed, .Added, .Changed:
 			old_side, line, _ := diff_row_text(row)
 			src := v.data.old if old_side else v.data.new
@@ -766,7 +830,7 @@ diff_view_enter :: proc(app: ^App) -> bool {
 	switch row.kind {
 	case .Gap:
 		diff_view_expand(app, v, row)
-	case .Title, .Note:
+	case .Title, .Note, .Comment:
 	case .Context, .Removed, .Added, .Changed:
 		diff_view_open_file(app, v, line)
 	}
@@ -918,6 +982,8 @@ diff_views_stop :: proc(app: ^App) {
 		doc_destroy(v.doc)
 		delete(v.rows)
 		delete(v.open)
+		diff_comments_free(v)
+		delete(v.comments)
 		delete(v.key)
 		delete(v.title)
 		delete(v.src.path)

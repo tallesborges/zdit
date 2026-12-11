@@ -503,8 +503,21 @@ PRs:   the sidebar's third tab (Cmd-8; Tab goes Changes, History, PRs) lists the
        and its edits stay as they were. Cmd-P "back to the project" leaves (the
        worktree stays); "newer head" reads the PR head and, after a question, moves a
        clean review to it; "remove the review worktree" deletes it after a question,
-       only when it has no changed, untracked, or ignored files and no unsaved edits
-       or running shell; never forced.
+       only when it has no changed, untracked, or ignored files, no unsaved edits or
+       review boxes, and no running shell; never forced.
+Review: in a review, Cmd-8 lists the PR's changed files as a folder tree (merge base of
+       the pinned base and head → the pinned head, from Git objects), with your viewed
+       marks from GitHub (✓; ↻ changed since viewed), open threads, and your drafts.
+       Enter opens a file's diff (Inline, d s Split); its threads show under their
+       lines, outdated ones at the top. ] f / [ f go to the next / previous file;
+       Enter on a code line opens the review's file there. v (files) or d v (diff)
+       marks the file viewed on GitHub. Ctrl-Enter on a line (v / V: lines) opens a
+       comment box; on a thread, a reply. Ctrl-Enter in the box saves it as a draft of
+       your pending review (only you see it until you submit); Esc closes it and keeps
+       the text. S opens the submit box: Tab picks Comment, Approve, or Request
+       changes; Ctrl-Enter asks, then submits. Opening a review writes nothing to
+       GitHub; one change is sent at a time; Approve is refused when the PR has
+       commits newer than the reviewed head. F fetches a missing base commit (asks).
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes; TypeScript and TSX classes,
@@ -1359,8 +1372,16 @@ run_global :: proc(st: ^State, act: nav.Key_Action, repeat: bool) {
 		nav.prs_review_check(&st.app, true)
 	case .PR_Remove:
 		nav.prs_review_remove_check(&st.app)
+	case .PR_Submit:
+		if st.app.prs.review.on {
+			nav.prr_submit_open(&st.app)
+		} else {
+			nav.set_message(&st.app, "submit: open a PR review first (the PRs tab, Cmd-8, w)")
+		}
 	case .Paste:
-		nav.edit_paste(&st.app)
+		if !nav.prr_compose_paste(&st.app) {
+			nav.edit_paste(&st.app)
+		}
 	case .Chat_Toggle:
 		if !repeat {
 			// With code selected: attach it to the message being typed (nothing is

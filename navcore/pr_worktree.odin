@@ -39,6 +39,7 @@ Review_Plan :: struct {
 	at:       Review_Where,
 	head:     string, // Ours: the commit its HEAD is at
 	pinned:   string, // Ours: the PR head it was made for or last moved to (its marker)
+	base:     string, // Ours: the PR's base commit then (its marker; "" for an older marker)
 	detached: bool, // Ours: HEAD is not on a branch
 	why:      string, // when it cannot go on: what is wrong
 }
@@ -142,57 +143,42 @@ review_path :: proc(main: string, number: int) -> string {
 	return fmt.aprintf("%s-worktrees/pr-%d", strings.trim_right(main, "/"), number)
 }
 
-// The remote to fetch PR heads from: the one whose URL names `repo` ("owner/name" of
-// the PR's base repository), else origin, else the only remote.
+// The remote to fetch PR heads from: the one whose configured URL names `repo` (the
+// PR's base repository, host included). Never another remote: an origin that points
+// elsewhere (a fork, another host) would fetch other commits under the same number.
+// The URLs are read as configured (`git config`), before any url.<x>.insteadOf rewrite.
 @(private)
-review_pick_remote :: proc(root, repo: string) -> (remote, why: string) {
-	out, w, ok := review_git(root, {"remote", "-v"})
-	if !ok {
+review_pick_remote :: proc(root: string, repo: Gh_Repo) -> (remote, why: string) {
+	if len(repo.owner) == 0 || len(repo.name) == 0 {
+		return "", strings.clone("the PR's repository is not known; read the PRs again (r)")
+	}
+	r := repo
+	if len(r.host) == 0 {
+		r.host = "github.com"
+	}
+	out, w, ok := review_git(root, {"config", "--get-regexp", `^remote\..*\.url$`})
+	if !ok && len(out) == 0 && !strings.has_suffix(w, "exit 1") {
 		return "", w
 	}
-	names := make([dynamic]string, context.temp_allocator)
-	want := strings.to_lower(strings.trim(repo, "/"), context.temp_allocator)
+	lines := strings.builder_make(context.temp_allocator)
 	for line in strings.split_lines(out, context.temp_allocator) {
-		f := strings.fields(line, context.temp_allocator)
-		if len(f) < 2 {
+		key, _, url := strings.partition(line, " ")
+		if !strings.has_prefix(key, "remote.") || !strings.has_suffix(key, ".url") || len(key) <= len("remote..url") {
 			continue
 		}
-		name, url := f[0], strings.to_lower(f[1], context.temp_allocator)
-		found := false
-		for n in names {
-			found |= n == name
-		}
-		if !found {
-			append(&names, name)
-		}
-		if len(want) > 0 {
-			u := strings.trim_suffix(strings.trim_right(url, "/"), ".git")
-			if strings.has_suffix(u, want) && len(u) > len(want) {
-				c := u[len(u) - len(want) - 1]
-				if c == '/' || c == ':' {
-					return strings.clone(name), ""
-				}
-			}
-		}
+		fmt.sbprintf(&lines, "%s\t%s (fetch)\n", key[len("remote."):len(key) - len(".url")], strings.trim_space(url))
 	}
-	for n in names {
-		if n == "origin" {
-			return strings.clone(n), ""
-		}
+	if name := gh_remote_for(strings.to_string(lines), r); len(name) > 0 {
+		return strings.clone(name), ""
 	}
-	if len(names) == 1 {
-		return strings.clone(names[0]), ""
-	}
-	if len(names) == 0 {
-		return "", strings.clone("this repository has no Git remote to fetch the PR from")
-	}
-	return "", fmt.aprintf("no remote matches %s and there is no origin", repo)
+	return "", fmt.aprintf("no Git remote here points at %s/%s/%s, the PR's repository; add one (git remote add upstream https://%s/%s/%s.git), then try again", r.host, r.owner, r.name, r.host, r.owner, r.name)
 }
 
 Review_Marker :: struct {
 	number: int,
 	head:   string,
 	remote: string,
+	base:   string, // the PR's base commit when the review was made or moved ("" unknown)
 }
 
 @(private)
@@ -223,6 +209,10 @@ review_marker_read :: proc(path: string) -> (m: Review_Marker, ok: bool) {
 			m.head = strings.clone(val)
 		case "remote":
 			m.remote = strings.clone(val)
+		case "base":
+			if review_oid_ok(val) {
+				m.base = strings.clone(val)
+			}
 		}
 	}
 	return m, m.number > 0 && review_oid_ok(m.head)
@@ -234,7 +224,7 @@ review_marker_write :: proc(path: string, m: Review_Marker) -> (why: string) {
 	if !ok {
 		return w
 	}
-	text := fmt.tprintf("zdit review worktree\npr %d\nhead %s\nremote %s\n", m.number, m.head, m.remote)
+	text := fmt.tprintf("zdit review worktree\npr %d\nhead %s\nremote %s\nbase %s\n", m.number, m.head, m.remote, m.base)
 	file := fmt.tprintf("%s/%s", gd, REVIEW_MARKER)
 	tmp := fmt.tprintf("%s.tmp", file)
 	if err := os.write_entire_file(tmp, transmute([]u8)text); err != nil {
@@ -248,7 +238,7 @@ review_marker_write :: proc(path: string, m: Review_Marker) -> (why: string) {
 }
 
 // What is at PR `number`'s review path, and what may happen there. Reads only.
-review_plan :: proc(root: string, number: int, repo: string) -> (p: Review_Plan) {
+review_plan :: proc(root: string, number: int, repo: Gh_Repo) -> (p: Review_Plan) {
 	p.number = number
 	if number <= 0 {
 		p.at, p.why = .Foreign, strings.clone("no PR number")
@@ -284,6 +274,7 @@ review_plan :: proc(root: string, number: int, repo: string) -> (p: Review_Plan)
 		p.head = entry.head
 		p.detached = entry.detached
 		p.pinned = m.head
+		p.base = m.base
 		if len(m.remote) > 0 {
 			p.remote = m.remote
 			p.why = ""
@@ -332,8 +323,29 @@ review_fetch :: proc(main, remote: string, number: int, oid: string, pid: ^i32) 
 	return fmt.aprintf("the PR head %s is not on %s any more; read the PR again", oid[:min(len(oid), 7)], remote)
 }
 
-// Creates the review worktree of `p` (from review_plan: Absent), detached at `oid`.
-review_create :: proc(p: Review_Plan, oid: string, pid: ^i32 = nil) -> (why: string) {
+// Fetches commit `oid` (the PR's base) from `remote` into `main`'s object store, without
+// writing a ref, when it is not there. The review's diff starts at the merge base of the
+// base and the head, so both must be here.
+review_fetch_commit :: proc(main, remote, oid: string, pid: ^i32 = nil) -> (why: string) {
+	if !review_oid_ok(oid) {
+		return strings.clone("the PR has no base commit id")
+	}
+	if _, _, ok := review_git(main, {"cat-file", "-e", strings.concatenate({oid, "^{commit}"}, context.temp_allocator)}); ok {
+		return ""
+	}
+	_, w, ok := review_git(main, {"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--no-auto-maintenance", remote, oid}, pid)
+	if !ok {
+		return w
+	}
+	if _, _, has := review_git(main, {"cat-file", "-e", strings.concatenate({oid, "^{commit}"}, context.temp_allocator)}); !has {
+		return fmt.aprintf("%s did not send the base commit %s", remote, oid[:7])
+	}
+	return ""
+}
+
+// Creates the review worktree of `p` (from review_plan: Absent), detached at `oid`, and
+// fetches the PR's base commit `base` too ("" none known).
+review_create :: proc(p: Review_Plan, oid: string, base := "", pid: ^i32 = nil) -> (why: string) {
 	switch {
 	case p.at != .Absent:
 		return strings.clone(p.why if len(p.why) > 0 else "the review worktree exists")
@@ -343,11 +355,16 @@ review_create :: proc(p: Review_Plan, oid: string, pid: ^i32 = nil) -> (why: str
 		return strings.clone(p.why if len(p.why) > 0 else "no remote to fetch from")
 	}
 	// Again right before writing: the plan was read a while ago (the question).
-	if again := review_plan(p.main, p.number, ""); again.at != .Absent || again.path != p.path {
+	if again := review_plan(p.main, p.number, {}); again.at != .Absent || again.path != p.path {
 		return strings.clone(again.why if len(again.why) > 0 else "the review path is in use now")
 	}
 	if w := review_fetch(p.main, p.remote, p.number, oid, pid); len(w) > 0 {
 		return w
+	}
+	if len(base) > 0 {
+		if w := review_fetch_commit(p.main, p.remote, base, pid); len(w) > 0 {
+			return w
+		}
 	}
 	parent := p.path[:strings.last_index_byte(p.path, '/')]
 	if err := os.make_directory_all(parent); err != nil && !os.is_dir(parent) {
@@ -356,7 +373,7 @@ review_create :: proc(p: Review_Plan, oid: string, pid: ^i32 = nil) -> (why: str
 	if _, w, ok := review_git(p.main, {"worktree", "add", "--quiet", "--detach", p.path, oid}, pid); !ok {
 		return w
 	}
-	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote})
+	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote, base = base})
 }
 
 // What makes the worktree at `path` not clean: tracked changes, untracked files, and
@@ -429,9 +446,10 @@ review_remote_head :: proc(main, remote: string, number: int, pid: ^i32 = nil) -
 	return "", fmt.aprintf("%s has no %s", remote, ref)
 }
 
-// Moves the review worktree of `p` (Ours) to `oid`, the PR's newer head. Only when it
-// is detached and has no changed or untracked files.
-review_move :: proc(p: Review_Plan, oid: string, pid: ^i32 = nil) -> (why: string) {
+// Moves the review worktree of `p` (Ours) to `oid`, the PR's newer head, with `base` the
+// PR's base commit now ("" keeps the one it has). Only when it is detached and has no
+// changed or untracked files.
+review_move :: proc(p: Review_Plan, oid: string, base := "", pid: ^i32 = nil) -> (why: string) {
 	switch {
 	case p.at != .Ours:
 		return strings.clone(p.why if len(p.why) > 0 else "not a review worktree of zdit")
@@ -446,10 +464,16 @@ review_move :: proc(p: Review_Plan, oid: string, pid: ^i32 = nil) -> (why: strin
 	if w := review_fetch(p.main, p.remote, p.number, oid, pid); len(w) > 0 {
 		return w
 	}
+	new_base := base if len(base) > 0 else p.base
+	if len(new_base) > 0 {
+		if w := review_fetch_commit(p.main, p.remote, new_base, pid); len(w) > 0 {
+			return w
+		}
+	}
 	if _, w, ok := review_git(p.path, {"checkout", "--quiet", "--detach", oid}, pid); !ok {
 		return w
 	}
-	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote})
+	return review_marker_write(p.path, {number = p.number, head = oid, remote = p.remote, base = new_base})
 }
 
 // Removes the review worktree of `p` (Ours), only when nothing would be lost: no
@@ -458,7 +482,7 @@ review_remove :: proc(p: Review_Plan, pid: ^i32 = nil) -> (why: string) {
 	if p.at != .Ours {
 		return strings.clone(p.why if len(p.why) > 0 else "not a review worktree of zdit")
 	}
-	again := review_plan(p.main, p.number, "")
+	again := review_plan(p.main, p.number, {})
 	if again.at != .Ours || again.path != p.path {
 		return strings.clone(again.why if len(again.why) > 0 else "the review worktree changed")
 	}

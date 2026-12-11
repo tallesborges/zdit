@@ -285,7 +285,8 @@ git config user.name T
 printf 'base\n' > a.txt
 git add -A
 git commit -q -m base
-git remote add origin ../remote.git
+git remote add origin https://github.com/example/widgets.git
+git config url."$(cd .. && pwd)/remote.git".insteadOf https://github.com/example/widgets.git
 git push -q origin main
 git checkout -q -b cache
 printf 'cache\n' >> a.txt

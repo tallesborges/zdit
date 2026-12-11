@@ -932,7 +932,8 @@ pr_reply :: proc(g: ^Gh, req: Pr_Reply_Request, allocator: runtime.Allocator) ->
 
 // Submits the review: the viewer's pending review when there is one, else a new review
 // with no inline comments on `head`. Comment and Request changes without drafts need a
-// body; GitHub takes no Approve or Request changes on the viewer's own PR.
+// body; GitHub takes no Approve or Request changes on the viewer's own PR. Approve is
+// refused (Stale) when the PR head moved past `head`.
 pr_submit :: proc(g: ^Gh, req: Pr_Submit_Request, allocator: runtime.Allocator) -> (done: Pr_Submitted, err: Gh_Error) {
 	if req.number <= 0 || !oid_ok(req.head) {
 		return done, gh_error(.Refused, "no PR or reviewed commit", allocator)
@@ -954,6 +955,9 @@ pr_submit :: proc(g: ^Gh, req: Pr_Submit_Request, allocator: runtime.Allocator) 
 	}
 	if st.mine && req.event != .Comment {
 		return done, gh_error(.Refused, "GitHub does not take Approve or Request changes on your own PR. Submit as Comment.", allocator)
+	}
+	if req.event == .Approve && st.head != req.head {
+		return done, gh_error(.Stale, fmt.tprintf("The PR has newer commits (%s) than the reviewed %s: an approval would cover code you did not read. Review the new head, then approve.", short_oid(st.head), short_oid(req.head)), allocator)
 	}
 	empty := len(strings.trim_space(req.body)) == 0
 	drafts := int(jint(jget(st.pending, "comments"), "totalCount"))

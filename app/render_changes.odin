@@ -56,6 +56,9 @@ pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
 	if app.changes.tab == .History {
 		return app.history.rows_rev, app.history.scroll
 	}
+	if app.changes.tab == .PRs && app.prs.review.on {
+		return app.prs.rs.rows_rev, app.prs.rs.scroll
+	}
 	if app.changes.tab == .PRs {
 		return app.prs.rows_rev, app.prs.scroll
 	}
@@ -67,6 +70,9 @@ pane_list :: proc(app: ^nav.App) -> (rev, scroll: int) {
 pane_count :: proc(app: ^nav.App) -> (rows, view: int) {
 	if app.changes.tab == .History {
 		return len(app.history.rows), app.history.view_rows
+	}
+	if app.changes.tab == .PRs && app.prs.review.on {
+		return len(app.prs.rs.rows), app.prs.rs.view_rows
 	}
 	if app.changes.tab == .PRs {
 		return len(app.prs.rows), app.prs.view_rows

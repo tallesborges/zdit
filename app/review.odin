@@ -53,6 +53,21 @@ prs_after :: proc(st: ^State) {
 		nav.prs_review_move(app, r)
 	case .Remove:
 		review_remove(st, r, ask)
+	case .Fetch_Base:
+		title := fmt.tprintf("Fetch the base commit of PR #%d?", r.number)
+		info := fmt.tprintf("The review's diff starts at the merge base of the PR's base commit %s and its head; this repository does not have the base. zdit runs git fetch from %s for that commit only (no branch, tag, or FETCH_HEAD is written). Your checkout is not touched.", nav.prs_short(r.base), r.remote)
+		if !ask(title, info, "Fetch Base") {
+			nav.set_message(app, "PR #%d: nothing fetched", r.number)
+			return
+		}
+		nav.prs_review_fetch_base(app, r)
+	case .Submit:
+		title := fmt.tprintf("Submit your review of PR #%d as %s?", r.number, r.yes)
+		if !ask(title, r.info, r.yes) {
+			nav.set_message(app, "PR #%d: nothing sent; the summary stays in the box", r.number)
+			return
+		}
+		nav.prr_submit_confirmed(app)
 	}
 }
 
@@ -64,6 +79,9 @@ review_session_busy :: proc(s: ^Session, shell: bool) -> string {
 	}
 	if dirty := nav.edit_dirty_paths(&s.app); len(dirty) > 0 {
 		return fmt.tprintf("save or drop the unsaved edits in the review (%s)", dirty[0])
+	}
+	if n := nav.prr_unsent(&s.app); n > 0 {
+		return fmt.tprintf("save or clear the %d unsent review %s (comments, replies, or the summary)", n, "box" if n == 1 else "boxes")
 	}
 	if shell && terminal_running(&s.term) {
 		return "end the shell in the review's terminal"

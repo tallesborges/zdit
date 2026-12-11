@@ -95,9 +95,14 @@ Prs_Detail :: struct {
 // repository a list read (empty before), and the job's pid and stop flag (atomic), so
 // the program it runs can be stopped. A nil procedure: no source.
 Prs_Source :: struct {
-	list:   proc(data: rawptr, call: Prs_Call, allocator: runtime.Allocator) -> (Prs_List, string),
-	detail: proc(data: rawptr, call: Prs_Call, number: int, allocator: runtime.Allocator) -> (Prs_Detail, string),
-	data:   rawptr,
+	list:    proc(data: rawptr, call: Prs_Call, allocator: runtime.Allocator) -> (Prs_List, string),
+	detail:  proc(data: rawptr, call: Prs_Call, number: int, allocator: runtime.Allocator) -> (Prs_Detail, string),
+	data:    rawptr,
+	// The GitHub service itself, for a review session's reads and writes (pr_review.odin):
+	// gh (gh_exec nil), or a test's fake. A fixture source has none (gh false).
+	gh:      bool,
+	gh_exec: Gh_Exec,
+	gh_data: rawptr,
 }
 
 Prs_Call :: struct {
@@ -120,6 +125,8 @@ Prs_Review :: struct {
 	path:        string, // owned: the review worktree (this session's folder)
 	remote:      string, // owned
 	pinned:      string, // owned: the PR head the worktree is at
+	base:        string, // owned: the PR's base commit the diff starts from (its merge base)
+	repo:        Gh_Repo, // owned: the PR's base repository ("" parts: gh finds it)
 	remote_head: string, // owned: the head last seen on the remote; "" not known
 }
 
@@ -130,6 +137,8 @@ Prs_Ask :: enum u8 {
 	Open, // open the review worktree as a session
 	Move, // ask, then prs_review_move
 	Remove, // ask, then close its session, then prs_review_remove
+	Fetch_Base, // ask, then prs_review_fetch_base (pr_review.odin)
+	Submit, // ask, then prr_submit_confirmed (pr_review.odin)
 }
 
 Prs_Request :: struct {
@@ -142,6 +151,10 @@ Prs_Request :: struct {
 	remote: string,
 	head:   string, // Create, Open: the pinned head; Move: the new head
 	old:    string, // Move: the head now
+	base:   string, // Create, Open, Move, Fetch_Base: the PR's base commit
+	repo:   Gh_Repo, // Create, Open: the PR's base repository
+	info:   string, // Submit: what is sent, for the question
+	yes:    string, // Submit: the button
 }
 
 Prs_Row_Kind :: enum u8 {
@@ -166,6 +179,7 @@ Prs_Job_Kind :: enum u8 {
 	Move,
 	Check_Remove, // whether it can be removed
 	Remove,
+	Fetch_Base, // fetch the PR's base commit (after the yes)
 }
 
 @(private)
@@ -175,8 +189,9 @@ Prs_Job :: struct {
 	arena:    virtual.Arena, // inputs and results
 	root:     string,
 	number:   int,
-	repo:     string,
+	repo:     Gh_Repo, // Plan: the PR's base repository
 	oid:      string, // Create, Move: the head; Head: the result
+	base:     string, // Create, Move, Fetch_Base: the PR's base commit
 	title:    string, // Create: for the Open request after it
 	url:      string,
 	asked:    bool, // Head: the user asked (say the result)
@@ -212,6 +227,7 @@ Prs :: struct {
 	want:     int, // the overview to show when it is read (0: none)
 	request:  Prs_Request,
 	review:   Prs_Review,
+	rs:       Prr, // a review session's files, threads, and boxes (pr_review.odin)
 	busy:     string, // static: a review step running ("" none)
 }
 
@@ -238,6 +254,9 @@ prs_shown :: proc(app: ^App) -> bool {
 // The PRs tab is shown: reads the list when it was never read.
 @(private)
 prs_wanted :: proc(app: ^App) {
+	if app.prs.review.on {
+		return // a review's tab is its files (pr_review.odin)
+	}
 	if !app.prs.loaded && !prs_reading(app) {
 		prs_refresh(app)
 	}
@@ -335,20 +354,29 @@ prs_worker :: proc(j: ^Prs_Job) {
 	case .Plan:
 		j.plan = review_plan(j.root, j.number, j.repo)
 	case .Check_Remove:
-		j.plan = review_plan(j.root, j.number, "")
+		j.plan = review_plan(j.root, j.number, {})
 		if j.plan.at == .Ours {
 			j.why = review_dirty(j.plan.path, true)
 		}
 	case .Create:
-		j.why = review_create(j.plan, j.oid, &j.pid)
+		j.why = review_create(j.plan, j.oid, j.base, &j.pid)
 	case .Head:
 		j.oid, j.why = review_remote_head(j.plan.main, j.plan.remote, j.number, &j.pid)
 	case .Move:
-		j.plan = review_plan(j.root, j.number, "")
-		j.why = review_move(j.plan, j.oid, &j.pid)
+		j.plan = review_plan(j.root, j.number, {})
+		j.why = review_move(j.plan, j.oid, j.base, &j.pid)
 	case .Remove:
-		j.plan = review_plan(j.root, j.number, "")
+		j.plan = review_plan(j.root, j.number, {})
 		j.why = review_remove(j.plan, &j.pid)
+	case .Fetch_Base:
+		j.why = review_fetch_commit(j.plan.main, j.plan.remote, j.base, &j.pid)
+		if len(j.why) == 0 {
+			// The review's marker keeps the base, so the next session diffs from it.
+			if m, ok := review_marker_read(j.plan.path); ok && m.number == j.number {
+				m.base = j.base
+				j.why = review_marker_write(j.plan.path, m)
+			}
+		}
 	}
 }
 
@@ -360,6 +388,7 @@ plan_clone :: proc(p: Review_Plan, a: runtime.Allocator) -> Review_Plan {
 	q.remote = strings.clone(p.remote, a)
 	q.head = strings.clone(p.head, a)
 	q.pinned = strings.clone(p.pinned, a)
+	q.base = strings.clone(p.base, a)
 	q.why = strings.clone(p.why, a)
 	return q
 }
@@ -390,21 +419,47 @@ prs_stop :: proc(app: ^App) {
 	delete(p.error)
 	prs_request_free(&p.request)
 	prs_review_clear(&p.review)
+	prr_stop(app)
 	p^ = {}
 }
 
 prs_review_clear :: proc(r: ^Prs_Review) {
-	for s in ([]string{r.title, r.url, r.origin, r.main, r.path, r.remote, r.pinned, r.remote_head}) {
+	for s in ([]string{r.title, r.url, r.origin, r.main, r.path, r.remote, r.pinned, r.base, r.remote_head}) {
 		delete(s)
 	}
+	gh_repo_free(&r.repo)
 	r^ = {}
 }
 
 prs_request_free :: proc(r: ^Prs_Request) {
-	for s in ([]string{r.title, r.url, r.main, r.path, r.remote, r.head, r.old}) {
+	for s in ([]string{r.title, r.url, r.main, r.path, r.remote, r.head, r.old, r.base, r.info, r.yes}) {
 		delete(s)
 	}
+	gh_repo_free(&r.repo)
 	r^ = {}
+}
+
+gh_repo_clone :: proc(r: Gh_Repo, allocator := context.allocator) -> Gh_Repo {
+	return {strings.clone(r.host, allocator), strings.clone(r.owner, allocator), strings.clone(r.name, allocator), strings.clone(r.viewer, allocator)}
+}
+
+gh_repo_free :: proc(r: ^Gh_Repo) {
+	delete(r.host)
+	delete(r.owner)
+	delete(r.name)
+	delete(r.viewer)
+	r^ = {}
+}
+
+// The listed PRs' base repository: the GitHub service's, else owner/name of a fixture's
+// list (no host: github.com).
+prs_list_repo :: proc(app: ^App) -> Gh_Repo {
+	l := app.prs.list
+	if len(l.gh.owner) > 0 {
+		return l.gh
+	}
+	owner, _, name := strings.partition(l.repo, "/")
+	return {owner = owner, name = name}
 }
 
 // The request for the app, once; the caller frees it (prs_request_free).
@@ -424,7 +479,7 @@ prs_ask :: proc(app: ^App, r: Prs_Request) {
 @(private)
 prs_poll :: proc(app: ^App) -> bool {
 	p := &app.prs
-	changed := false
+	changed := prr_poll(app)
 	for i := 0; i < len(p.jobs); {
 		j := p.jobs[i]
 		if !sync.atomic_load(&j.done) {
@@ -450,6 +505,9 @@ prs_poll :: proc(app: ^App) -> bool {
 			prs_take_move(app, j)
 		case .Check_Remove:
 			prs_take_check_remove(app, j)
+		case .Fetch_Base:
+			p.busy = ""
+			prr_take_fetch_base(app, j)
 		case .Remove:
 			p.busy = ""
 			if len(j.why) > 0 {
@@ -581,12 +639,20 @@ prs_move :: proc(app: ^App, delta: int) {
 }
 
 prs_scroll :: proc(app: ^App, delta: int) {
+	if app.prs.review.on {
+		prr_scroll(app, delta)
+		return
+	}
 	p := &app.prs
 	p.scroll = clamp(p.scroll + delta, 0, max(len(p.rows) - max(p.view_rows, 1), 0))
 }
 
 @(private)
 prs_set_rows :: proc(app: ^App, rows: int) {
+	if app.prs.review.on {
+		prr_set_rows(app, rows)
+		return
+	}
 	p := &app.prs
 	if max(rows, 1) != p.view_rows {
 		p.view_rows = max(rows, 1)
@@ -596,6 +662,10 @@ prs_set_rows :: proc(app: ^App, rows: int) {
 
 // A click on PRs row `row`: the PR (its info row too) is selected and its overview shown.
 prs_click :: proc(app: ^App, row: int) {
+	if app.prs.review.on {
+		prr_click(app, row)
+		return
+	}
 	p := &app.prs
 	if row < 0 || row >= len(p.rows) {
 		return
@@ -611,6 +681,10 @@ prs_click :: proc(app: ^App, row: int) {
 
 @(private)
 prs_event :: proc(app: ^App, ev: Event) {
+	if app.prs.review.on {
+		prr_event(app, ev)
+		return
+	}
 	p := &app.prs
 	page := max(p.view_rows / 2 - 1, 1)
 	switch e in ev {
@@ -765,7 +839,7 @@ prs_overview_doc :: proc(d: Prs_Detail) -> ^Document {
 	return doc
 }
 
-prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail) {
+prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail, in_review := false) {
 	ta := context.temp_allocator
 	fmt.sbprintf(b, "# %s (#%d)\n\n", prs_clean_line(d.title, ta), d.number)
 	state := prs_state_name(d.summary)
@@ -784,7 +858,11 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail) {
 	if len(d.url) > 0 {
 		fmt.sbprintf(b, "- <%s>\n", prs_clean_line(d.url, ta))
 	}
-	strings.write_string(b, "\n> Review the files: **w** in the PRs tab (Cmd-8).\n> Nothing is fetched before you confirm.\n\n")
+	if in_review {
+		strings.write_string(b, "\n> The files: the PRs tab (Cmd-8). Ctrl-Enter on a diff line comments; S there submits.\n> Comments stay in your pending review until you submit.\n\n")
+	} else {
+		strings.write_string(b, "\n> Review the files: **w** in the PRs tab (Cmd-8).\n> Nothing is fetched before you confirm.\n\n")
+	}
 	strings.write_string(b, "## Description\n\n")
 	if len(strings.trim_space(d.body)) == 0 {
 		strings.write_string(b, "_No description._\n\n")
@@ -827,7 +905,7 @@ prs_overview_text :: proc(b: ^strings.Builder, d: Prs_Detail) {
 			prs_untrusted(b, post.body)
 		}
 	}
-	if d.threads > 0 {
+	if d.threads > 0 && !in_review {
 		fmt.sbprintf(b, "---\n\nInline review threads: %d (%d open). They show with the files in the review.\n", d.threads, d.open_threads)
 	}
 	if d.cut {
@@ -1001,7 +1079,7 @@ prs_review_request :: proc(app: ^App, number: int) {
 	}
 	a := virtual.arena_allocator(&j.arena)
 	j.number = n
-	j.repo = strings.clone(p.list.repo, a)
+	j.repo = gh_repo_clone(prs_list_repo(app), a)
 	j.oid = strings.clone(it.head_oid, a)
 	p.busy = "reading the review worktree"
 	prs_job_start(app, j)
@@ -1023,6 +1101,7 @@ prs_take_plan :: proc(app: ^App, j: ^Prs_Job) {
 		main   = strings.clone(pl.main),
 		path   = strings.clone(pl.path),
 		remote = strings.clone(pl.remote),
+		repo   = gh_repo_clone(j.repo),
 	}
 	switch pl.at {
 	case .Absent:
@@ -1033,10 +1112,12 @@ prs_take_plan :: proc(app: ^App, j: ^Prs_Job) {
 		}
 		r.kind = .Create
 		r.head = strings.clone(it.head_oid)
+		r.base = strings.clone(it.base_oid if review_oid_ok(it.base_oid) else "")
 	case .Ours:
 		// Made before: opened as it is, at its own head; a newer head is offered there.
 		r.kind = .Open
 		r.head = strings.clone(pl.pinned)
+		r.base = strings.clone(pl.base)
 	case .Foreign, .Stale:
 		set_message(app, "PR #%d: %s", j.number, pl.why)
 		prs_request_free(&r)
@@ -1055,6 +1136,8 @@ prs_review_create :: proc(app: ^App, r: Prs_Request) {
 	a := virtual.arena_allocator(&j.arena)
 	j.number = r.number
 	j.oid = strings.clone(r.head, a)
+	j.base = strings.clone(r.base, a)
+	j.repo = gh_repo_clone(r.repo, a)
 	j.plan = plan_clone({number = r.number, main = r.main, path = r.path, remote = r.remote, at = .Absent}, a)
 	j.title = strings.clone(r.title, a)
 	j.url = strings.clone(r.url, a)
@@ -1070,7 +1153,7 @@ prs_take_create :: proc(app: ^App, j: ^Prs_Job) {
 		set_message(app, "PR #%d: no review worktree: %s", j.number, prs_clean_line(j.why, context.temp_allocator))
 		return
 	}
-	prs_ask(app, {kind = .Open, number = j.number, title = strings.clone(j.title), url = strings.clone(j.url), main = strings.clone(j.plan.main), path = strings.clone(j.plan.path), remote = strings.clone(j.plan.remote), head = strings.clone(j.oid)})
+	prs_ask(app, {kind = .Open, number = j.number, title = strings.clone(j.title), url = strings.clone(j.url), main = strings.clone(j.plan.main), path = strings.clone(j.plan.path), remote = strings.clone(j.plan.remote), head = strings.clone(j.oid), base = strings.clone(j.base), repo = gh_repo_clone(j.repo)})
 }
 
 // Called by the app on the review session's App when it opens it.
@@ -1087,8 +1170,11 @@ prs_review_begin :: proc(app: ^App, r: Prs_Request, origin: string) {
 		path   = strings.clone(r.path),
 		remote = strings.clone(r.remote),
 		pinned = strings.clone(r.head),
+		base   = strings.clone(r.base),
+		repo   = gh_repo_clone(r.repo),
 	}
 	prs_review_check(app, false)
+	prr_load(app)
 }
 
 // The name of this session for the title bar: "PR #12 review" for a review, else the
@@ -1106,15 +1192,28 @@ prs_review_show_overview :: proc(app: ^App, number: int, text: string) {
 	if len(text) == 0 {
 		return
 	}
+	old, has := app.prs.docs[number]
+	if has && string(old.text) == text {
+		if old != app.doc {
+			push_jump(app)
+			switch_doc(app, old, old.last if old.has_last else View_State{})
+		}
+		app.mode = .Normal
+		return
+	}
 	d := doc_from_bytes(fmt.aprintf("PR #%d.md", number), transmute([]u8)strings.clone(text))
 	d.git_view = true
 	d.view_note = "a PR overview is read-only"
 	d.binary = false
 	highlight_request(&app.hl, d)
-	if old, has := app.prs.docs[number]; has {
+	if has {
 		append(&app.prs.old_docs, old)
+		tab_remap(app, old, d) // the overview's tab shows the new read
 	}
 	app.prs.docs[number] = d
+	if app.doc != nil && app.doc != old {
+		push_jump(app)
+	}
 	switch_doc(app, d, {})
 	app.mode = .Normal
 }
@@ -1171,7 +1270,7 @@ prs_take_head :: proc(app: ^App, j: ^Prs_Job) {
 			set_message(app, "PR #%d: up to date at %s", j.number, prs_short(j.oid))
 		}
 	case j.asked:
-		prs_ask(app, {kind = .Move, number = rv.number, title = strings.clone(rv.title), main = strings.clone(rv.main), path = strings.clone(rv.path), remote = strings.clone(rv.remote), head = strings.clone(j.oid), old = strings.clone(rv.pinned)})
+		prs_ask(app, {kind = .Move, number = rv.number, title = strings.clone(rv.title), main = strings.clone(rv.main), path = strings.clone(rv.path), remote = strings.clone(rv.remote), head = strings.clone(j.oid), old = strings.clone(rv.pinned), base = strings.clone(prr_base_now(app))})
 	case:
 		set_message(app, "PR #%d has a newer head %s on GitHub (this review: %s). Cmd-P \"newer head\" moves to it", j.number, prs_short(j.oid), prs_short(rv.pinned))
 	}
@@ -1185,6 +1284,7 @@ prs_review_move :: proc(app: ^App, r: Prs_Request) {
 	}
 	j.number = r.number
 	j.oid = strings.clone(r.head, virtual.arena_allocator(&j.arena))
+	j.base = strings.clone(r.base, virtual.arena_allocator(&j.arena))
 	app.prs.busy = "moving the review to the new head"
 	set_message(app, "PR #%d: moving the review to %s…", r.number, prs_short(r.head))
 	prs_job_start(app, j)
@@ -1201,6 +1301,11 @@ prs_take_move :: proc(app: ^App, j: ^Prs_Job) {
 	if rv.on && rv.number == j.number {
 		delete(rv.pinned)
 		rv.pinned = strings.clone(j.oid)
+		if review_oid_ok(j.base) {
+			delete(rv.base)
+			rv.base = strings.clone(j.base)
+		}
+		prr_load(app) // the files and the drafts of the new head
 	}
 	set_message(app, "PR #%d: the review is at the new head %s", j.number, prs_short(j.oid))
 }

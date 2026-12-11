@@ -100,6 +100,9 @@ caret_focus :: proc(st: ^State) -> (f: Caret_Focus) {
 	if app.assist.phase == .Prompt {
 		f.input, f.cursor = true, app.assist.cur // the inline assistant's prompt
 	}
+	if c := &app.prs.rs.compose; c.kind != .None && c.open {
+		f.input, f.cursor = true, c.cur // a PR review's box
+	}
 	return
 }
 

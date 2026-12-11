@@ -603,7 +603,7 @@ gh_submit_review :: proc(t: ^testing.T) {
 	{
 		// No draft: Approve with no body is a new review on the reviewed commit.
 		f: Fake
-		g := fake_gh(&f, state_reply(false, OLD_HEAD), added)
+		g := fake_gh(&f, state_reply(false, HEAD), added)
 		done, err := pr_submit(&g, {number = 4, head = HEAD, event = .Approve}, context.allocator)
 		testing.expect_value(t, err.kind, Gh_Error_Kind.None)
 		testing.expect_value(t, done.review_id, "RN")
@@ -624,6 +624,8 @@ gh_submit_review :: proc(t: ^testing.T) {
 		{state_reply(true, HEAD), {number = 4, head = HEAD, event = .Approve}, .Refused},
 		// A pending review the user did not see (made in another window).
 		{state_reply(false, HEAD, pending_node_json("RX", HEAD)), {number = 4, head = HEAD, event = .Approve}, .Stale},
+		// Approve after the PR moved past the reviewed commit: not for unread code.
+		{state_reply(false, OLD_HEAD), {number = 4, head = HEAD, event = .Approve}, .Stale},
 		// The seen pending review is gone (submitted elsewhere).
 		{state_reply(false, HEAD), {number = 4, head = HEAD, event = .Approve, pending_id = "RP"}, .Stale},
 	}

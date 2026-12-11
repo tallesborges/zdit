@@ -19,6 +19,10 @@ C_PR_APPROVED :: Color{123, 156, 102, 255}
 C_PR_CHANGES :: Color{177, 91, 99, 255}
 
 build_prs :: proc(r: ^Renderer, app: ^nav.App, l: Layout, pt: Pane_Title) {
+	if app.prs.review.on {
+		build_review_files(r, app, l, pt) // a review session: the PR's files (render_review.odin)
+		return
+	}
 	gc := &r.gc
 	p := &app.prs
 	cw, lh := gc.cell_w, gc.line_h

@@ -312,6 +312,7 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 		build_document(r, app, l)
 		build_code_bars(r, app, l)
 		build_assist(r, app, l) // the inline assistant's box, over the code
+		build_review_box(r, app, l) // a PR review's comment, reply, or submit box
 	} else if app.has_files {
 		x := l.code_x + 2 * gc.cell_w
 		if app.snap != nil && len(app.snap.paths) == 0 {

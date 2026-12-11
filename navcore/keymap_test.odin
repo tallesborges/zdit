@@ -255,6 +255,17 @@ Probe_State :: struct {
 	prs_reads:     int,
 	prs_want:      int,
 	prs_jobs:      int,
+	rv_on:         bool,
+	rs_sel:        int,
+	rs_rows:       int,
+	rs_reads:      int,
+	rs_closed:     int,
+	box_kind:      Prr_Box,
+	box_open:      bool,
+	box_cur:       int,
+	box_text:      string,
+	box_event:     Pr_Event,
+	box_error:     string,
 }
 
 @(private = "file")
@@ -323,6 +334,17 @@ probe_state :: proc(app: ^App) -> Probe_State {
 		prs_reads = app.prs.reads,
 		prs_want = app.prs.want,
 		prs_jobs = len(app.prs.jobs),
+		rv_on = app.prs.review.on,
+		rs_sel = app.prs.rs.sel,
+		rs_rows = len(app.prs.rs.rows),
+		rs_reads = app.prs.rs.reads,
+		rs_closed = len(app.prs.rs.closed),
+		box_kind = app.prs.rs.compose.kind,
+		box_open = app.prs.rs.compose.open,
+		box_cur = app.prs.rs.compose.cur,
+		box_text = strings.clone(string(app.prs.rs.compose.text[:]), a),
+		box_event = app.prs.rs.compose.event,
+		box_error = strings.clone(app.prs.rs.compose.error, a),
 	}
 }
 
@@ -330,6 +352,7 @@ probe_state :: proc(app: ^App) -> Probe_State {
 @(private = "file")
 close_all :: proc(app: ^App) {
 	assist_close(app) // Ctrl-Enter opened the inline assistant
+	prr_compose_clear(&app.prs.rs.compose) // S opened a review's box
 	keys_close(app)
 	projects_close(app)
 	side_query_cancel(app, .Changes, true)
@@ -502,10 +525,42 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 		}
 		history_move(app, 0)
 		h.scroll = 0
+	case .PR_Review, .PR_Compose:
+		// A review session's files (made here, no Git or GitHub): docs/notes.md,
+		// src/lib.rs (selected: every move has room), src/main.rs. The box: a summary of
+		// three lines, the cursor in the middle one.
+		keys_close(app)
+		side_query_cancel(app, .Changes, true)
+		side_query_cancel(app, .History, true)
+		prr_compose_clear(&app.prs.rs.compose)
+		keys_review_files(app)
+		if app.mode != .Changes || app.changes.tab != .PRs {
+			close_all(app)
+			if app.doc == nil {
+				open_path(app, "src/main.rs")
+			}
+			app.mode = .Normal
+			open_prs(app)
+		}
+		prefix_clear(app)
+		rs := &app.prs.rs
+		for row, i in rs.rows {
+			if row.kind == .File && row.path == "src/lib.rs" {
+				rs.sel = i
+			}
+		}
+		prr_move(app, 0)
+		rs.scroll = 0
+		if ctx == .PR_Compose {
+			prr_submit_open(app)
+			set_text(&rs.compose.text, "ab\ncd\nef")
+			rs.compose.cur = 4
+		}
 	case .PRs:
 		// Four PRs, the second selected (#5): every move has room. Jobs a key started
 		// (an overview, a review's read) end first; their results are dropped.
 		keys_close(app)
+		keys_review_off(app)
 		side_query_cancel(app, .Changes, true)
 		side_query_cancel(app, .History, true)
 		if app.prs.source.data != &keys_prs_fixture {
@@ -745,6 +800,45 @@ prep :: proc(t: ^testing.T, app: ^App, ctx: Key_Context) -> bool {
 	return testing.expectf(t, got == ctx, "prep %v: the keyboard is in %v", ctx, got)
 }
 
+// A review session's state without Git or GitHub (no source: a write is refused).
+@(private = "file")
+keys_review_files :: proc(app: ^App) {
+	p := &app.prs
+	rs := &p.rs
+	if !p.review.on {
+		p.review.on = true
+		p.review.number = 7
+		p.review.pinned = strings.clone("1111111111111111111111111111111111111111")
+		p.source = {}
+	}
+	for k in rs.closed {
+		delete(k)
+	}
+	clear(&rs.closed)
+	delete(rs.error)
+	rs.error = ""
+	if len(rs.files) != 3 {
+		virtual.arena_destroy(&rs.files_arena)
+		rs.files_arena = {}
+		_ = virtual.arena_init_growing(&rs.files_arena)
+		rs.files = make([dynamic]Prr_File, virtual.arena_allocator(&rs.files_arena))
+		for path in ([]string{"docs/notes.md", "src/lib.rs", "src/main.rs"}) {
+			append(&rs.files, Prr_File{path = path, on_github = true})
+		}
+	}
+	rs.files_loaded = true
+	rs.files_error = ""
+	prr_build_rows(app)
+}
+
+@(private = "file")
+keys_review_off :: proc(app: ^App) {
+	if app.prs.review.on {
+		prr_stop(app)
+		prs_review_clear(&app.prs.review)
+	}
+}
+
 // The hits of the first project search, given back to the list before each key.
 @(private = "file")
 saved_hits: [dynamic]Grep_Hit
@@ -882,7 +976,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 	}
 	// The lists that need a search come last: their preparation ticks the app, which
 	// would apply what the keys before them started.
-	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .PRs, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
+	order := []Key_Context{.Reader, .Visual, .Pick, .Search, .Line_Jump, .Tree, .Tree_Find, .Tree_Find_Input, .Tree_Filter, .Tree_Filter_Input, .Changes, .Changes_Find, .Changes_Find_Input, .Changes_Filter, .Changes_Filter_Input, .History, .History_Find, .History_Find_Input, .History_Filter, .History_Filter_Input, .PRs, .PR_Review, .PR_Compose, .Files, .Keys, .Symbols, .Project_Symbols, .Locations, .Project_Uses, .Grep, .Palette, .Projects, .Insert}
 	testing.expect_value(t, len(order), len(Key_Context))
 	wrong := 0
 	for ctx in order {
@@ -1443,7 +1537,7 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		n += 1
 	}
 	fmt.sbprintf(&b, "%s %d", KEY_GROUP_NAMES[g], n)
-	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 6, Jump 12, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 11, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 22, Help 4")
+	testing.expect_value(t, strings.to_string(b), "Move 24, Folds 6, Jump 12, Search 8, Select & copy 5, Symbols & references 7, Edit & save 9, Git review 12, Files & tree 5, Tabs & windows 14, Terminal 5, Chat 22, Help 4")
 	// Aliases: ] b next to Cmd-Shift-].
 	order := make([dynamic]string, context.temp_allocator)
 	for i in sheet_of(.Reader) {

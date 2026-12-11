@@ -83,7 +83,8 @@ printf 'base\n' > a.txt
 printf 'fn parse() {}\n' > parser.rs
 git add -A
 git commit -q -m base
-git remote add origin ../remote.git
+git remote add origin https://github.com/example/widgets.git
+git config url."$(cd .. && pwd)/remote.git".insteadOf https://github.com/example/widgets.git
 git push -q origin main
 git checkout -q -b cache
 printf 'fn parse() { cached() }\n' > parser.rs

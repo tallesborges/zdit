@@ -37,6 +37,8 @@ Key_Context :: enum u8 {
 	History_Filter,
 	History_Filter_Input,
 	PRs, // the PRs tab of the Git sidebar (prs.odin)
+	PR_Review, // the PRs tab of a PR review session: the PR's files (pr_review.odin)
+	PR_Compose, // a review's comment, reply, or submit box: typing (pr_review.odin)
 	Files, // Ctrl-P, Space f
 	Search, // the / input
 	Line_Jump, // the : input
@@ -73,6 +75,8 @@ KEY_CONTEXT_NAMES := [Key_Context]string {
 	.History_Filter  = "history filter",
 	.History_Filter_Input = "history filter: typing",
 	.PRs             = "pull requests",
+	.PR_Review       = "pull request files",
+	.PR_Compose      = "pull request box: typing",
 	.Files           = "find files",
 	.Search          = "/ search",
 	.Line_Jump       = ": go to line",
@@ -98,7 +102,7 @@ CMD_LISTS :: Key_Contexts{.Locations, .Project_Uses}
 RESULT_LISTS :: FILTER_LISTS + CMD_LISTS
 // Views without text entry, where Space is a prefix: Space e, Space f, ..., and a pause
 // shows every key of the view. In text entry Space is a letter.
-SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .PRs, .Locations, .Project_Uses}
+SPACE_CONTEXTS :: Key_Contexts{.Reader, .Visual, .Tree, .Tree_Find, .Tree_Filter, .Changes, .Changes_Find, .Changes_Filter, .History, .History_Find, .History_Filter, .PRs, .PR_Review, .Locations, .Project_Uses}
 // Each tab of the Git sidebar, also while a find goes on (n / N).
 @(private)
 CHANGES_TAB :: Key_Contexts{.Changes, .Changes_Find}
@@ -106,9 +110,11 @@ CHANGES_TAB :: Key_Contexts{.Changes, .Changes_Find}
 HISTORY_TAB :: Key_Contexts{.History, .History_Find}
 @(private)
 PRS_TAB :: Key_Contexts{.PRs}
+@(private)
+PR_FILES :: Key_Contexts{.PR_Review}
 // The Git sidebar, any tab.
 @(private)
-SIDEBAR :: CHANGES_TAB + HISTORY_TAB + PRS_TAB
+SIDEBAR :: CHANGES_TAB + HISTORY_TAB + PRS_TAB + PR_FILES
 // Either tab filtered by /, after the typing.
 @(private)
 SIDEBAR_FILTER :: Key_Contexts{.Changes_Filter, .History_Filter}
@@ -206,6 +212,10 @@ Key_Action :: enum u8 {
 	PR_Leave, // back from a PR review to its project; the worktree stays (app)
 	PR_Update, // a PR review: read the PR head, offer to move to a newer one (app)
 	PR_Remove, // remove a clean review worktree (app)
+	PR_Viewed, // d v in a PR review's diff: the file viewed on GitHub (again: not) (the d s row)
+	PR_File_Next, // ] f in a PR review: the next changed file's diff (the d s row; key_prefix_event)
+	PR_File_Prev, // [ f
+	PR_Submit, // the palette: a PR review's submit box
 	// Text objects: inner then outer, in syntax.Text_Object order (key_run counts on it).
 	Select_Function_Inner, // i f with a selection: the function's body (syntax_select.odin)
 	Select_Function_Outer, // a f: the whole function
@@ -332,7 +342,7 @@ BINDINGS := [?]Binding {
 	{keys = {"d d"}, does = "delete the line (3dd: three lines)", ctx = {.Reader}, act = .Delete_Line, also = "delete remove line comment edit Vim", group = .Edit},
 	{keys = {"p", "P"}, does = "put the clipboard after / before the cursor (lines: below / above)", ctx = {.Reader}, also = "paste put edit Vim", group = .Edit},
 	{keys = {"u", "Ctrl-R"}, does = "undo, redo an edit", ctx = {.Reader}, also = "undo redo edit", group = .Edit},
-	{keys = {"Ctrl-Enter"}, does = "inline assistant for the selection or cursor (zdx, no tools; the answer shows before anything changes, Enter accepts)", ctx = READ + {.Insert}, also = "ai assist assistant zdx model rewrite generate edit Zed inline", group = .Edit},
+	{keys = {"Ctrl-Enter"}, does = "inline assistant for the selection or cursor (zdx, no tools; the answer shows before anything changes, Enter accepts)", ctx = READ + {.Insert}, also = "ai assist assistant zdx model rewrite generate edit Zed inline pull request comment reply thread draft pending", group = .Edit},
 	{keys = {"Cmd-S"}, does = "save the open file's edits (asks before overwriting a change on disk)", ctx = EVERYWHERE, act = .Save, also = "write save file edit", group = .Edit},
 	{keys = {"Ctrl-S"}, does = "in the code: save, as Cmd-S", ctx = READ + {.Insert}, also = "write save file edit Vim", group = .Edit},
 	{keys = {"Cmd-V"}, does = "in the code: put the clipboard at the cursor", ctx = READ + {.Insert}, act = .Paste, also = "paste clipboard edit", group = .Edit},
@@ -419,7 +429,7 @@ BINDINGS := [?]Binding {
 	{keys = {"] c"}, does = "next change", ctx = READ, act = .Hunk_Next, also = "hunk Git diff", group = .Git},
 	{keys = {"[ c"}, does = "previous change", ctx = READ, act = .Hunk_Prev, also = "hunk Git diff", group = .Git},
 	{keys = {"d o", "Space h p"}, does = "preview hunk: removed and added lines here (again: hide)", ctx = {.Reader}, act = .Inline_Diff, also = "inline diff show change expand Git Zed", group = .Git},
-	{keys = {"d s"}, does = "diff view (d in the Git sidebar): split, old and new side by side (again: inline)", ctx = {.Reader}, act = .Diff_Split, also = "split side by side unified inline diff view columns GitHub toggle", group = .Git},
+	{keys = {"d s", "d v", "] f", "[ f"}, does = "diff view: split (again: inline); PR review: viewed, next / previous file", ctx = {.Reader}, act = .Diff_Split, also = "split side by side unified inline diff view columns GitHub toggle pull request reviewed seen checkbox next previous file", group = .Git},
 	{keys = {"] c"}, does = "next changed file", ctx = TREE, act = .Changed_File_Next, also = "Git", group = .Git},
 	{keys = {"[ c"}, does = "previous changed file", ctx = TREE, act = .Changed_File_Prev, also = "Git", group = .Git},
 	{keys = {"] m"}, does = "next function start", ctx = READ, act = .Func_Start_Next, also = "method", group = .Jump},
@@ -488,7 +498,7 @@ BINDINGS := [?]Binding {
 	{keys = {"[ c"}, does = "previous hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Prev, also = "change diff review preview Vim", group = .Git},
 	{keys = {"r"}, does = "read Git again", ctx = CHANGES_TAB + HISTORY_TAB, also = "refresh reload", group = .Git},
 	{keys = {"q"}, does = "hide the sidebar", ctx = SIDEBAR, also = "close", group = .Git},
-	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History, .PRs}, group = .Git},
+	{keys = {"Esc"}, does = "back to the code; the sidebar stays", ctx = {.Changes, .History, .PRs, .PR_Review}, group = .Git},
 	{keys = {"PgDn", "Ctrl-D"}, does = "page down", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"PgUp", "Ctrl-U"}, does = "page up", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"Tab"}, does = "the History tab", ctx = CHANGES_TAB, also = "commits log switch", group = .Git},
@@ -507,6 +517,22 @@ BINDINGS := [?]Binding {
 	{keys = {"o", "l", "Enter", "Right"}, does = "show the PR's overview: description and conversation", ctx = PRS_TAB, also = "open pull request body comments reviews", group = .Git},
 	{keys = {"w"}, does = "review the PR's files in its own worktree (asks before it fetches)", ctx = PRS_TAB, also = "pull request checkout worktree review files", group = .Git},
 	{keys = {"r"}, does = "read the pull requests from GitHub again", ctx = PRS_TAB, also = "refresh reload", group = .Git},
+	// The PRs tab of a PR review: the PR's changed files.
+	{keys = {"Tab"}, does = "the Changes tab", ctx = PR_FILES, also = "switch", group = .Git},
+	{keys = {"o", "l", "Enter", "Right"}, does = "PR review: the file's diff (merge base → the pinned head), the overview, the submit box, or open / close the folder", ctx = PR_FILES, also = "pull request open diff overview conversation", group = .Git},
+	{keys = {"h", "Left"}, does = "PR review: close the folder, or go to the folder above", ctx = PR_FILES, also = "collapse parent", group = .Git},
+	{keys = {"v"}, does = "PR review: mark the file viewed on GitHub (again: not viewed)", ctx = PR_FILES, also = "pull request reviewed seen checkbox GitHub", group = .Git},
+	{keys = {"S"}, does = "PR review: the submit box (Tab: Comment, Approve, Request changes; asks before it sends)", ctx = PR_FILES, also = "pull request submit approve request changes comment review finish", group = .Git},
+	{keys = {"r"}, does = "PR review: read the PR from GitHub and its files from Git again", ctx = PR_FILES, also = "refresh reload", group = .Git},
+	{keys = {"F"}, does = "PR review: fetch the PR's base commit when it is not here (asks first)", ctx = PR_FILES, also = "pull request fetch base merge base", group = .Git},
+	// A PR review's box: typing.
+	{label = "type", does = "the comment, reply, or summary text", ctx = {.PR_Compose}, text = .Letters_And_Space, also = "comment review write", group = .Git},
+	{keys = {"Enter"}, does = "the box: a new line", ctx = {.PR_Compose}, also = "newline", group = .Git},
+	{keys = {"Backspace", "Delete"}, does = "the box: delete the character before / after the cursor", ctx = {.PR_Compose}, also = "erase", group = .Git},
+	{keys = {"Left", "Right", "Up", "Down"}, does = "the box: move the cursor", ctx = {.PR_Compose}, also = "arrows", group = .Git},
+	{keys = {"Tab"}, does = "the submit box: Comment, Approve, or Request changes", ctx = {.PR_Compose}, also = "approve request changes event", group = .Git},
+	{keys = {"Ctrl-Enter"}, does = "the box: save the comment or reply to your pending review (only you see it until you submit); the submit box: submit, after a question", ctx = {.PR_Compose}, also = "save send draft pending submit approve", group = .Git},
+	{keys = {"Esc"}, does = "the box: close it; its text stays for later (nothing is sent)", ctx = {.PR_Compose}, also = "cancel close keep", group = .Git},
 	// The sidebar: f, then typing.
 	{label = "type", does = "the text to find (every letter, n and Space too)", ctx = SIDEBAR_FIND_INPUT, text = .Letters_And_Space, group = .Search},
 	{keys = {"Down", "Ctrl-N"}, does = "next match", ctx = SIDEBAR_FIND_INPUT, group = .Search},
@@ -601,6 +627,7 @@ BINDINGS := [?]Binding {
 	{label = "palette", palette = true, does = "PR review: back to the project (the review worktree stays)", ctx = EVERYWHERE, act = .PR_Leave, also = "pull request leave exit", group = .Git},
 	{label = "palette", palette = true, does = "PR review: check for a newer head and move to it (asks first)", ctx = EVERYWHERE, act = .PR_Update, also = "pull request update pull fetch new commits", group = .Git},
 	{label = "palette", palette = true, does = "PR review: remove the review worktree (asks; only when nothing would be lost)", ctx = EVERYWHERE, act = .PR_Remove, also = "pull request delete clean worktree", group = .Git},
+	{label = "palette", palette = true, does = "PR review: the submit box (Comment, Approve, Request changes; asks before it sends)", ctx = EVERYWHERE, act = .PR_Submit, also = "pull request submit approve request changes finish", group = .Git},
 	{keys = {"Cmd-B", "Cmd-1"}, does = "show or hide the folder tree", ctx = EVERYWHERE, act = .Tree_Toggle, also = "sidebar files explorer project JetBrains", group = .Files},
 	{keys = {"Cmd-Shift-E"}, does = "this file in the tree, or back to the code", ctx = EVERYWHERE, act = .Reveal_Toggle, also = "reveal explorer Zed", group = .Files},
 	{keys = {"Cmd-Shift-]"}, does = "next tab", ctx = EVERYWHERE, act = .Tab_Next_Global, group = .Tabs},
@@ -748,6 +775,9 @@ key_context :: proc(app: ^App) -> Key_Context {
 		if app.select.open {
 			return .Pick
 		}
+		if c := &app.prs.rs.compose; c.kind != .None && c.open {
+			return .PR_Compose
+		}
 		if app.edit.insert && app.doc != nil {
 			return .Insert
 		}
@@ -765,7 +795,7 @@ key_context :: proc(app: ^App) -> Key_Context {
 		return .Tree
 	case .Changes:
 		if app.changes.tab == .PRs {
-			return .PRs
+			return .PR_Review if app.prs.review.on else .PRs
 		}
 		hist := app.changes.tab == .History
 		q := &app.history.q if hist else &app.changes.q
@@ -925,7 +955,9 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 	case .List_Top:
 		#partial switch app.mode {
 		case .Changes:
-			if app.changes.tab == .History {
+			if app.changes.tab == .PRs && app.prs.review.on {
+				prr_move(app, -len(app.prs.rs.rows))
+			} else if app.changes.tab == .History {
 				history_move(app, -len(app.history.rows))
 			} else if app.changes.tab == .PRs {
 				prs_move(app, -len(app.prs.rows))
@@ -1010,6 +1042,10 @@ key_run :: proc(app: ^App, act: Key_Action, count: int) {
 		inline_toggle(app)
 	case .Diff_Split:
 		diff_view_toggle(app)
+	case .PR_Viewed:
+		prr_toggle_viewed_shown(app)
+	case .PR_File_Next, .PR_File_Prev:
+		prr_file_step(app, act == .PR_File_Next)
 	case .Table_Source:
 		md_reader_toggle(app)
 	case .Close_Other_Tabs:
@@ -1043,6 +1079,18 @@ key_prefix_event :: proc(app: ^App, ev: Event, count: int) -> bool {
 	if is_rune {
 		ctx := key_context(app)
 		if act := chord_action(ctx, p, r); act != .None {
+			if act == .Diff_Split {
+				// One row of the table (the Space overview has no room for more):
+				// d s, and a PR review's d v, ] f, [ f.
+				switch {
+				case p == .D && r == 'v':
+					act = .PR_Viewed
+				case p == .Close_Bracket:
+					act = .PR_File_Next
+				case p == .Open_Bracket:
+					act = .PR_File_Prev
+				}
+			}
 			key_run(app, act, count)
 			return true
 		}

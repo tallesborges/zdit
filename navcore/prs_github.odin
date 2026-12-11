@@ -8,7 +8,11 @@ import "core:fmt"
 
 // `fake` (tests): a gh replacement and its data, read-only while jobs run; nil: gh.
 prs_github_source :: proc(fake: ^Prs_Github_Fake = nil) -> Prs_Source {
-	return {list = prs_github_list, detail = prs_github_detail, data = fake}
+	src := Prs_Source{list = prs_github_list, detail = prs_github_detail, data = fake, gh = true}
+	if fake != nil {
+		src.gh_exec, src.gh_data = fake.exec, fake.data
+	}
+	return src
 }
 
 Prs_Github_Fake :: struct {
@@ -33,7 +37,6 @@ prs_gh_why :: proc(err: Gh_Error, allocator: runtime.Allocator) -> string {
 	return fmt.aprintf("GitHub: %v", err.kind, allocator = allocator)
 }
 
-@(private = "file")
 prs_from_summary :: proc(s: Pr_Summary) -> Prs_Item {
 	group := Prs_Group.Other
 	switch s.group {
@@ -88,6 +91,11 @@ prs_github_detail :: proc(data: rawptr, call: Prs_Call, number: int, a: runtime.
 	if err.kind != .None {
 		return {}, prs_gh_why(err, a)
 	}
+	return prs_detail_of(d, a), ""
+}
+
+// The overview's model of the service's PR (strings shared with `d`).
+prs_detail_of :: proc(d: Pr_Detail, a: runtime.Allocator) -> Prs_Detail {
 	out := Prs_Detail {
 		summary       = prs_from_summary(d.summary),
 		body          = d.body,
@@ -112,5 +120,5 @@ prs_github_detail :: proc(data: rawptr, call: Prs_Call, number: int, a: runtime.
 			minimized = p.minimized,
 		}
 	}
-	return out, ""
+	return out
 }
