@@ -1,6 +1,7 @@
 package navcore
 
 import "base:runtime"
+import "core:bytes"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -10,16 +11,14 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 
-import "../syntax"
-
 // The History tab of the Git sidebar (beside Changes): the commits reachable from HEAD,
 // newest first, unpushed ones too, read with `git log` in pages of HISTORY_PAGE (a
 // "Load more" row reads the next page). No branch graph. Each commit is two rows: its
 // subject, then its short hash, author, and date. Opening a commit lists the files it
 // changed with +added −removed lines (read when first opened); opening a file shows
-// that commit's diff of it in the reader, as a read-only document that is not a file
-// on disk (Document.git_view), read when first opened. A commit is compared with its
-// first parent (a merge too: the note row says so), a root commit with nothing.
+// that commit's change of it in the diff view (diff_view.odin: Inline or Split, from Git
+// objects, read-only), read when first opened. A commit is compared with its first
+// parent (a merge too: the note row says so), a root commit with nothing.
 //
 // Each commit's size shows on its info row: how many files it changed and the lines
 // added and removed, the same list its files come from when it is opened (first parent,
@@ -37,7 +36,6 @@ import "../syntax"
 HISTORY_PAGE :: 200
 HISTORY_STATS_SETTLE :: 150 * time.Millisecond
 HISTORY_STATS_JOBS :: 2 // file lists read at a time for the sizes
-MAX_HISTORY_DIFF :: 8 * 1024 * 1024 // bytes of one diff shown; longer is cut
 MAX_HISTORY_OUT :: 16 * 1024 * 1024 // bytes of a log page or a file list
 
 Sidebar_Tab :: enum u8 {
@@ -108,7 +106,6 @@ History_Row :: struct {
 History_Job_Kind :: enum u8 {
 	Log,
 	Files,
-	Diff,
 	Filter, // a filter's search (sidebar_query.odin)
 }
 
@@ -119,7 +116,7 @@ History_Job :: struct {
 	gen:      int, // Log: History.gen when it started
 	skip:     int, // Log: commits before this page
 	limit:    int, // Log: commits asked for (one more than shown, to know if more follow)
-	key:      string, // Files: the hash; Diff: hash + "\x00" + path
+	key:      string, // Files: the hash
 	args:     [dynamic]string, // the main git command, without the "git ..." start
 	mine:     string, // Log: the email the list is limited to, or ""
 	// Results (heap allocator).
@@ -160,7 +157,6 @@ History :: struct {
 	mine:        string, // owned: the email the shown list is limited to ("" = all authors)
 	files:       map[string]^Commit_Files, // by hash (owned keys)
 	open:        map[string]bool, // opened commits by hash (owned keys)
-	diffs:       map[string]^Document, // by hash + "\x00" + path (owned keys); never freed before the app
 	rows:        [dynamic]History_Row,
 	sel:         int,
 	scroll:      int,
@@ -170,7 +166,6 @@ History :: struct {
 	gen:         int, // bumped by each full read: older list reads are dropped
 	dirty:       bool, // HEAD, refs, or the index changed since the last read
 	refreshes:   int, // full reads started (tests and diagnostics)
-	want:        string, // owned: the diff to show when it is read (the last one asked for)
 	q:           Side_Query, // f and / (sidebar_query.odin)
 	saved:       History_Saved, // the full list while a filter shows its matches
 	fgen:        int, // bumped by each filter search: older ones are dropped
@@ -372,8 +367,7 @@ history_worker :: proc(job: ^History_Job) {
 		history_filter_scan(job)
 		return
 	}
-	limit := MAX_HISTORY_DIFF if job.kind == .Diff else MAX_HISTORY_OUT
-	job.out, job.cut, job.ok = history_git(job, job.args[:], limit)
+	job.out, job.cut, job.ok = history_git(job, job.args[:], MAX_HISTORY_OUT)
 	if job.kind != .Log {
 		return
 	}
@@ -504,16 +498,10 @@ history_stop :: proc(h: ^History) {
 		delete(k)
 	}
 	delete(h.open)
-	for k, d in h.diffs {
-		delete(k)
-		doc_destroy(d)
-	}
-	delete(h.diffs)
 	delete(h.rows)
 	delete(h.email)
 	delete(h.prefix)
 	delete(h.mine)
-	delete(h.want)
 	h^ = {}
 }
 
@@ -542,8 +530,6 @@ history_poll :: proc(app: ^App) -> bool {
 			history_take_log(app, job)
 		case .Files:
 			history_take_files(app, job)
-		case .Diff:
-			history_take_diff(app, job)
 		case .Filter:
 			history_take_found(app, job)
 			if job.gen == h.fgen && h.saved.on {
@@ -896,12 +882,7 @@ parse_commit_files :: proc(arena: ^virtual.Arena, out: string) -> []Commit_File 
 
 // ---------------------------------------------------------------- a file's diff
 
-@(private)
-diff_key :: proc(hash, path: string, allocator := context.temp_allocator) -> string {
-	return strings.concatenate({hash, "\x00", path}, allocator)
-}
-
-// Shows the diff of the selected file row: at once when it was read, else when it is.
+// Shows the diff of the selected file row in the diff view.
 @(private)
 history_open_file :: proc(app: ^App) {
 	h := &app.history
@@ -909,143 +890,56 @@ history_open_file :: proc(app: ^App) {
 		return
 	}
 	row := h.rows[h.sel]
-	c := h.commits[row.commit]
-	f := h.files[c.hash].files[row.file]
-	key := diff_key(c.hash, f.path)
-	if d, ok := h.diffs[key]; ok {
-		history_show_diff(app, d)
-		return
-	}
-	delete(h.want)
-	h.want = strings.clone(key)
-	set_message(app, "%s %s: reading the diff…", c.short, f.path)
-	for j in h.jobs {
-		if j.kind == .Diff && j.key == key {
-			return
-		}
-	}
-	job := history_job(app, .Diff)
-	job.key = strings.clone(key)
-	job_args(job, "diff-tree", "-p", "-M", "--relative", "--no-color", "--no-ext-diff", "--no-textconv", "--no-commit-id")
-	if len(c.parent) > 0 {
-		job_args(job, c.parent, c.hash)
-	} else {
-		job_args(job, "--root", c.hash)
-	}
-	job_args(job, "--", f.path)
-	if len(f.old_path) > 0 {
-		job_args(job, f.old_path) // rename detection needs both paths
-	}
-	history_job_start(app, job)
+	history_show_commit_file(app, h.commits[row.commit], row.file)
 }
 
-@(private)
-history_take_diff :: proc(app: ^App, job: ^History_Job) {
+// Shows file `i` of commit `c` (its files read) in the diff view (diff_view.odin),
+// Inline or Split: the commit's side against its first parent's (a root commit:
+// nothing), both read from Git objects, so edits on disk or in the index never show in
+// it. Read on a worker when first shown; a commit never changes, so the view is kept.
+// Lines under the title say which commit, who, the parent, and the keys for the
+// commit's other files.
+history_show_commit_file :: proc(app: ^App, c: History_Commit, i: int) {
 	h := &app.history
-	want := h.want == job.key
-	if want {
-		delete(h.want)
-		h.want = ""
-	}
-	if !job.ok {
-		if want {
-			set_message(app, "history: git diff-tree failed")
-		}
+	cf, ok := h.files[c.hash]
+	if !ok || i < 0 || i >= len(cf.files) {
 		return
 	}
-	d, ok := h.diffs[job.key]
-	if !ok {
-		hash := job.key[:strings.index_byte(job.key, 0)]
-		path := job.key[len(hash) + 1:]
-		c, f, found := history_find_file(h, hash, path)
-		if !found {
-			return
-		}
-		d = history_diff_doc(c, f, job.out, job.cut)
-		h.diffs[strings.clone(job.key)] = d
+	f := cf.files[i]
+	src := Diff_Source{commit = true, base = c.parent, head = c.hash, path = f.path, old_path = f.old_path}
+	key := diff_view_key(src)
+	defer delete(key)
+	v, found := app.diff.views[key]
+	if !found {
+		v = diff_view_new(app, key, fmt.tprintf("%s @%s", f.path, c.short), fmt.tprintf("commit %s", c.short), src)
+		history_diff_header(v, c, f, i, len(cf.files), cf.stats.cut)
+		diff_view_rebuild(app, v, false)
 	}
-	// Shown only when the user did not move on meanwhile: History still has the keyboard
-	// and that file is still selected. The rows may have been rebuilt (a size read): the
-	// selection stays on its file then.
-	if want && app.mode == .Changes && app.changes.tab == .History && history_sel_is(h, job.key) {
-		history_show_diff(app, d)
+	if !v.loaded || len(v.data.error) > 0 {
+		diff_view_read(app, v)
+	}
+	diff_view_show_doc(app, v)
+	if v.loaded {
+		set_message(app, "%s: commit %s, read-only (d s: Inline or Split; ] f [ f: its other files)", f.path, c.short)
+	} else {
+		set_message(app, "%s %s: reading the diff…", c.short, f.path)
 	}
 }
 
-// Whether the selected row is the file of diff key `key` (diff_key).
+// The lines under a commit diff's title: the commit, its author and parent, and the
+// file's place among the commit's files with the keys that matter here.
 @(private)
-history_sel_is :: proc(h: ^History, key: string) -> bool {
-	if h.sel < 0 || h.sel >= len(h.rows) || h.rows[h.sel].kind != .File {
-		return false
-	}
-	row := h.rows[h.sel]
-	if row.commit < 0 || row.commit >= len(h.commits) {
-		return false
-	}
-	hash := h.commits[row.commit].hash
-	cf, ok := h.files[hash]
-	if !ok || row.file < 0 || row.file >= len(cf.files) {
-		return false
-	}
-	return diff_key(hash, cf.files[row.file].path) == key
-}
-
-@(private)
-history_find_file :: proc(h: ^History, hash, path: string) -> (c: History_Commit, f: Commit_File, ok: bool) {
-	cf, has := h.files[hash]
-	if !has {
-		return
-	}
-	for cm in h.commits {
-		if cm.hash != hash {
-			continue
-		}
-		for file in cf.files {
-			if file.path == path {
-				return cm, file, true
-			}
-		}
-	}
-	return
-}
-
-// The document of a commit's diff of one file: a short header, then git's diff, with
-// colors for added, removed, and hunk lines.
-@(private)
-history_diff_doc :: proc(c: History_Commit, f: Commit_File, diff: []u8, cut: bool) -> ^Document {
-	b := strings.builder_make()
-	fmt.sbprintf(&b, "%s %s\n", c.short, c.subject)
-	fmt.sbprintf(&b, "%s <%s>, %s\n", c.author, c.email, c.date)
-	what := commit_file_what(f)
+history_diff_header :: proc(v: ^Diff_View, c: History_Commit, f: Commit_File, i, n: int, cut: bool) {
+	short_parent := c.parent[:min(len(c.parent), len(c.short))]
+	vs: string
 	switch {
 	case c.parents == 0:
-		fmt.sbprintf(&b, "%s: %s; a root commit, compared with nothing\n", f.path, what)
+		vs = "a root commit: compared with nothing"
 	case c.parents > 1:
-		fmt.sbprintf(&b, "%s: %s; a merge, compared with its first parent %s\n", f.path, what, c.parent[:min(len(c.parent), len(c.short))])
+		vs = fmt.tprintf("a merge: compared with its first parent %s", short_parent)
 	case:
-		fmt.sbprintf(&b, "%s: %s; compared with the parent %s\n", f.path, what, c.parent[:min(len(c.parent), len(c.short))])
+		vs = fmt.tprintf("compared with its parent %s", short_parent)
 	}
-	strings.write_string(&b, "This is the commit's diff, read-only; not the file on disk.\n\n")
-	header := len(b.buf)
-	strings.write_bytes(&b, diff)
-	if len(diff) == 0 {
-		strings.write_string(&b, "(no text changes)\n")
-	}
-	if cut {
-		fmt.sbprintf(&b, "\n… the diff is cut at %d MiB\n", MAX_HISTORY_DIFF / (1024 * 1024))
-	}
-	text := b.buf[:]
-	d := doc_from_bytes(fmt.aprintf("%s @%s", f.path, c.short), text)
-	d.git_view = true
-	d.binary = false // git's text; a NUL in it is shown as text
-	build_line_index(d)
-	d.spans = diff_spans(d, header)
-	sync.atomic_store(&d.hl_state, .Ready)
-	return d
-}
-
-@(private)
-commit_file_what :: proc(f: Commit_File) -> string {
 	what: string
 	switch f.status {
 	case 'A':
@@ -1061,55 +955,111 @@ commit_file_what :: proc(f: Commit_File) -> string {
 	case:
 		what = "modified"
 	}
-	if f.binary {
-		return fmt.tprintf("%s, binary", what)
-	}
-	return fmt.tprintf("%s, +%d −%d", what, f.added, f.removed)
+	count := fmt.tprintf("file %d of %d%s", i + 1, n, "+" if cut else "")
+	append(&v.header, fmt.aprintf("%s %s", c.short, c.subject))
+	append(&v.header, fmt.aprintf("%s <%s>, %s · %s", c.author, c.email, c.date, vs))
+	append(&v.header, fmt.aprintf("%s, %s · ] f / [ f: next / previous file · Enter on a line: the file here, which may differ", count, what))
 }
 
-// Colors for a diff: the header (from 0 to `header`) as comments, then per line.
-@(private)
-diff_spans :: proc(d: ^Document, header: int) -> []syntax.Span {
-	out := make([dynamic]syntax.Span, runtime.heap_allocator())
-	for line in 0 ..< line_count(d) {
-		s, e := line_start(d, line), line_end(d, line)
-		if e <= s {
-			continue
-		}
-		t := string(d.text[s:e])
-		kind := syntax.Kind.Plain
-		switch {
-		case s < header:
-			kind = .Keyword if line == 0 else .Comment
-		case strings.has_prefix(t, "+++") || strings.has_prefix(t, "---"):
-			kind = .Comment
-		case t[0] == '+':
-			kind = .String // green
-		case t[0] == '-':
-			kind = .Namespace // red
-		case strings.has_prefix(t, "@@"):
-			kind = .Function
-		case t[0] != ' ':
-			kind = .Comment // diff --git, index, rename, mode, Binary files ...
-		}
-		if kind != .Plain {
-			append(&out, syntax.Span{u32(s), u32(e), kind})
+// ] f, [ f in a commit's diff: the commit's next or previous file (it wraps); History's
+// selection follows when the file is listed. Returns false when the diff shown is not
+// a commit's.
+history_diff_file_step :: proc(app: ^App, fwd: bool) -> bool {
+	v := diff_view_shown(app)
+	if v == nil || !v.src.commit {
+		return false
+	}
+	h := &app.history
+	cf, has := h.files[v.src.head]
+	c, found := history_commit_by_hash(h, v.src.head)
+	if !has || !found || len(cf.files) == 0 {
+		set_message(app, "] f: commit %s is not in the History list now (Cmd-9)", v.src.head[:min(len(v.src.head), 7)])
+		return true
+	}
+	at := -1
+	for f, k in cf.files {
+		if f.path == v.src.path {
+			at = k
 		}
 	}
-	return out[:]
+	next := 0
+	if at >= 0 {
+		next = (at + (1 if fwd else -1) + len(cf.files)) % len(cf.files)
+	} else if !fwd {
+		next = len(cf.files) - 1
+	}
+	for row, k in h.rows {
+		if row.kind == .File && h.commits[row.commit].hash == c.hash && row.file == next {
+			h.sel = k
+			history_move(app, 0)
+		}
+	}
+	history_show_commit_file(app, c, next)
+	return true
 }
 
-// Shows a diff document in the reader (one jump: Ctrl-O comes back). The sidebar stays;
-// the code gets the keyboard.
+// The listed commit with hash `hash` (also in the full list a filter keeps aside).
 @(private)
-history_show_diff :: proc(app: ^App, d: ^Document) {
-	if d != app.doc {
-		push_jump(app)
-		switch_doc(app, d, d.last if d.has_last else View_State{})
-		ensure_visible(app, false)
+history_commit_by_hash :: proc(h: ^History, hash: string) -> (c: History_Commit, ok: bool) {
+	for cm in h.commits {
+		if cm.hash == hash {
+			return cm, true
+		}
 	}
+	if h.saved.on {
+		for cm in h.saved.commits {
+			if cm.hash == hash {
+				return cm, true
+			}
+		}
+	}
+	return
+}
+
+// Enter on a code row of a commit's diff: the file of the same path in the opened
+// folder, at the row's line on the commit's side (a removed line: where it was). The
+// file here is today's, not the commit's: the message says so when its text (with
+// unsaved edits) is not the commit's, and nothing opens for a file the commit deleted
+// or one that is not here now (moved or deleted since).
+@(private)
+commit_diff_open_file :: proc(app: ^App, v: ^Diff_View, line: int) {
+	short := v.src.head[:min(len(v.src.head), 7)]
+	switch {
+	case !v.loaded || v.data.pr == nil:
+		set_message(app, "reading the diff…")
+		return
+	case len(v.data.error) > 0:
+		set_message(app, "%s", v.data.error)
+		return
+	case v.data.pr.status == .Deleted:
+		set_message(app, "%s: deleted by commit %s; no file to open", v.src.path, short)
+		return
+	}
+	full := join_path(app.root, v.src.path)
+	defer delete(full)
+	if !os.exists(full) {
+		set_message(app, "%s: not in the working tree now (moved or deleted after commit %s)", v.src.path, short)
+		return
+	}
+	target, removed := diff_new_target(v, line)
+	commit_text := v.data.new.text if v.data.new != nil else nil
+	if !open_path(app, strings.clone(v.src.path, context.temp_allocator)) {
+		return
+	}
+	d := app.doc
+	same := bytes.equal(d.text, commit_text)
+	app.view.cursor = first_non_blank(d, clamp(target, 0, line_count(d) - 1))
+	app.view.want_col = visual_col(d, app.view.cursor)
+	ensure_visible(app, true)
 	app.mode = .Normal
-	set_message(app, "%s: the commit's diff (read-only)", d.path)
+	note := ""
+	switch {
+	case !same:
+		note = fmt.tprintf(" (near: the file here differs from commit %s)", short)
+	case removed:
+		note = " (a removed line: where it was)"
+	}
+	set_message(app, "%s:%d%s", v.src.path, target + 1, note)
 }
 
 // ---------------------------------------------------------------- rows

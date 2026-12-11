@@ -9,9 +9,12 @@ import nav "../navcore"
 // The diff view (navcore/diff_view.odin) in the reader. Inline: the usual reader, with
 // the old and new line numbers in the gutter, a − or + sign, and a tint per row.
 // Split: the code area in two halves, old text left and new text right, each with its
-// own line numbers; a row with one side only leaves the other side empty. The reader's
-// line of a row is drawn on its own side (a removed line: the left) with the cursor,
-// the selection, and the search matches; the other side is drawn from its text.
+// own line numbers; a row with one side only leaves the other side empty. Rows that are
+// not code (the title, its lines, notes, hidden lines, threads) go across both halves
+// from the left edge (diff_full_row_x; a click there finds its column the same way).
+// The reader's line of a row is drawn on its own side (a removed line: the left) with
+// the cursor, the selection, and the search matches; the other side is drawn from its
+// text.
 
 C_DIFF_DEL_CUR :: Color{88, 46, 52, 255} // a removed line under the cursor
 C_DIFF_EMPTY :: Color{25, 26, 29, 255} // Split: no line on this side
@@ -45,6 +48,20 @@ layout_diff :: proc(gc: ^Glyph_Cache, l: ^Layout, v: ^nav.Diff_View) -> (cols: i
 	return max((l.code_r - l.gutter_w - cw) / cw, 1)
 }
 
+// Split: the x where a row that is not code starts, across both halves; ok is false
+// for code rows and in Inline.
+diff_full_row_x :: proc(gc: ^Glyph_Cache, l: Layout, app: ^nav.App, line: int) -> (x: int, ok: bool) {
+	v := nav.diff_view_shown(app)
+	if v == nil || l.split_x == 0 {
+		return 0, false
+	}
+	#partial switch nav.diff_row_at(v, line).kind {
+	case .Title, .Header, .Note, .Gap, .Comment:
+		return l.code_x + gc.cell_w, true
+	}
+	return 0, false
+}
+
 // The x where the code text starts in the half of the code area at `x`.
 code_text_x :: proc(l: ^Layout, x: int) -> int {
 	if l.split_x > 0 && x >= l.split_x {
@@ -56,7 +73,7 @@ code_text_x :: proc(l: ^Layout, x: int) -> int {
 @(private = "file")
 diff_row_bg :: proc(kind: nav.Diff_Row_Kind, old_side, cur: bool) -> (c: Color, ok: bool) {
 	switch kind {
-	case .Title:
+	case .Title, .Header:
 		return C_STATUS, true
 	case .Comment:
 		return C_DIFF_COMMENT_CUR if cur else C_DIFF_COMMENT, true
@@ -129,13 +146,14 @@ build_diff_split :: proc(r: ^Renderer, app: ^nav.App, l: Layout, v: ^nav.Diff_Vi
 		row := nav.diff_row_at(v, line)
 		is_cur := line == cur
 		#partial switch row.kind {
-		case .Title, .Note, .Gap, .Comment:
+		case .Title, .Header, .Note, .Gap, .Comment:
 			// One row across both halves: what the view is, a message, hidden lines, or a
 			// review thread's line.
 			if c, ok := diff_row_bg(row.kind, false, is_cur); ok {
 				push_rect(r, l.code_x, y, l.code_r - l.code_x, lh, c)
 			}
-			diff_draw_line(r, app, d, line, l.code_x + cw, y, full_cols, true, 0)
+			fx, _ := diff_full_row_x(gc, l, app, line)
+			diff_draw_line(r, app, d, line, fx, y, full_cols, true, 0)
 			continue
 		}
 		text_old, _, _ := nav.diff_row_text(row)

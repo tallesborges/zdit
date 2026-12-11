@@ -353,7 +353,7 @@ test_history_find_filter :: proc(t: ^testing.T) {
 	testing.expect(t, wait(app, settled))
 	testing.expect(t, slice.equal(subjects(app), []string{"needle in the past"}), fmt.tprint(subjects(app)))
 	testing.expect(t, h.saved.on && !h.more)
-	testing.expect_value(t, len(h.diffs), 0)
+	testing.expect_value(t, len(app.diff.views), 0)
 	handle_event(app, Key.Enter)
 	testing.expect_value(t, key_context(app), Key_Context.History_Filter)
 	handle_event(app, 'l') // open its files, in the filter

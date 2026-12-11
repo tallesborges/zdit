@@ -167,22 +167,39 @@ open_commit :: proc(t: ^testing.T, app: ^App, loc := #caller_location) {
 	testing.expect(t, wait(app, idle), "the files were not read", loc = loc)
 }
 
-// Selects file `path` under the selected commit and shows its diff.
+// Selects file `path` under the selected commit and shows its diff view, read.
 @(private = "file")
-show_file :: proc(t: ^testing.T, app: ^App, path: string, loc := #caller_location) -> ^Document {
+show_file :: proc(t: ^testing.T, app: ^App, path: string, loc := #caller_location) -> ^Diff_View {
 	h := &app.history
 	for i := h.sel; i < len(h.rows); i += 1 {
 		if h.rows[i].kind == .File && history_row_file(app, h.rows[i]).path == path {
 			h.sel = i
 			handle_event(app, Key.Enter)
-			if !testing.expect(t, wait(app, proc(app: ^App) -> bool {return app.mode == .Normal && app.doc != nil && app.doc.git_view}), "the diff was not shown", loc = loc) {
+			if !testing.expect(t, wait(app, proc(app: ^App) -> bool {
+					v := diff_view_shown(app)
+					return app.mode == .Normal && v != nil && v.loaded && len(app.diff.jobs) == 0
+				}), "the diff was not shown", loc = loc) {
 				return nil
 			}
-			return app.doc
+			return diff_view_shown(app)
 		}
 	}
 	testing.expectf(t, false, "no file %q", path, loc = loc)
 	return nil
+}
+
+// The reader's lines of a diff view from its second row (the title's lines, then the
+// rows) as "kind text" lines.
+@(private = "file")
+view_rows :: proc(v: ^Diff_View) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for row, i in v.rows {
+		if i == 0 {
+			continue
+		}
+		fmt.sbprintf(&b, "%v %s\n", row.kind, string(v.doc.text[line_start(v.doc, i):line_end(v.doc, i)]))
+	}
+	return strings.to_string(b)
 }
 
 @(test)
@@ -237,37 +254,75 @@ test_history :: proc(t: ^testing.T) {
 	testing.expect(t, !h.open[h.commits[h.rows[h.sel].commit].hash])
 	type(app, "l")
 
-	// The rename's diff: the commit's, read-only, with both paths; Ctrl-O comes back.
+	// The rename's diff, in the diff view: the commit's sides from Git objects, with both
+	// paths, the commit's lines under the title; Ctrl-O comes back.
 	before := app.view
-	d := show_file(t, app, "b.txt")
-	if d == nil {
+	rename := h.commits[h.rows[h.sel].commit]
+	v := show_file(t, app, "b.txt")
+	if v == nil {
 		return
 	}
-	text := string(d.text)
-	testing.expect(t, strings.has_prefix(text, fmt.tprintf("%s rename and delete\nMe <me@example.com>, ", h.commits[h.rows[h.sel].commit].short)), text)
-	testing.expect(t, strings.contains(text, "b.txt: renamed from a.txt, +1 −0; compared with the parent "), text)
-	testing.expect(t, strings.contains(text, "rename from a.txt\nrename to b.txt\n"), text)
-	testing.expect(t, strings.contains(text, "\n+three\n"), text)
-	testing.expect(t, !strings.contains(text, "four"), "the working tree's line is in the diff")
-	testing.expect_value(t, d.path, fmt.tprintf("b.txt @%s", h.commits[h.rows[h.sel].commit].short))
-	testing.expect(t, len(doc_spans(d)) > 0)
+	testing.expect(t, v.src.commit && v.src.head == rename.hash && v.src.base == rename.parent)
+	testing.expect_value(t, v.src.old_path, "a.txt")
+	testing.expect_value(t, v.doc.path, fmt.tprintf("b.txt @%s", rename.short))
+	testing.expect_value(t, string(v.data.old.text), "one\ntwo\n")
+	testing.expect_value(t, string(v.data.new.text), "one\ntwo\nthree\n") // not the later "four"
+	testing.expect_value(t, v.data.pr.status, Pr_Diff_Status.Renamed)
+	testing.expect_value(t, view_rows(v), fmt.tprintf("Header %s rename and delete\nHeader Me <me@example.com>, 2027-01-15 · compared with its parent %s\nHeader file 1 of 2, renamed from a.txt · ] f / [ f: next / previous file · Enter on a line: the file here, which may differ\nContext one\nContext two\nAdded three\n", rename.short, rename.parent[:len(rename.short)]))
+	title := string(v.doc.text[:line_end(v.doc, 0)])
+	testing.expect(t, strings.has_prefix(title, fmt.tprintf("a.txt → b.txt  commit %s  +1 −0   [Inline]  Split  ", rename.short)), title)
+	testing.expect(t, len(doc_spans(v.doc)) > 0)
+	// d s: Split, and back; the rows keep the commit's sides.
+	type(app, "ds")
+	testing.expect_value(t, v.mode, Diff_Mode.Split)
+	testing.expect(t, strings.contains(string(v.doc.text), "Inline  [Split]"))
+	type(app, "ds")
+	testing.expect_value(t, v.mode, Diff_Mode.Inline)
+	// Enter on the added line: b.txt here, whose text is not the commit's: near.
+	type(app, "G")
+	handle_event(app, Key.Enter)
+	testing.expect_value(t, app.doc.path, "b.txt")
+	testing.expect_value(t, line_of(app.doc, app.view.cursor), 2)
+	testing.expect(t, strings.contains(app.message, "near: the file here differs from commit"), app.message)
 	handle_event(app, Key.Ctrl_O)
+	testing.expect(t, diff_view_shown(app) == v)
+	for k := 0; k < 4 && diff_view_shown(app) == v; k += 1 {
+		handle_event(app, Key.Ctrl_O) // the diff's own jumps (G), then the file
+	}
 	testing.expect_value(t, app.doc.path, "b.txt")
 	testing.expect_value(t, app.view, before)
 
-	// An edit on disk does not reach the commit's diff.
+	// An edit on disk does not reach the commit's diff; shown again without Git.
 	_ = os.write_entire_file(fmt.tprintf("%s/b.txt", e.dir), "changed on disk\n")
 	testing.expect(t, wait(app, proc(app: ^App) -> bool {return strings.has_prefix(string(app.doc.text), "changed")}))
 	handle_event(app, Key.History)
 	testing.expect_value(t, app.mode, Mode.Changes)
-	d2 := show_file(t, app, "b.txt")
-	testing.expect(t, d2 == d && string(d2.text) == text, "the diff changed")
-	// The deleted binary file.
+	text := string(v.doc.text)
+	v2 := show_file(t, app, "b.txt")
+	testing.expect(t, v2 == v && string(v2.doc.text) == text, "the diff changed")
+	// ] f: the commit's next file, the deleted binary one; History's selection follows.
+	type(app, "]f")
+	v3 := diff_view_shown(app)
+	if testing.expect(t, wait(app, proc(app: ^App) -> bool {v := diff_view_shown(app); return v != nil && v.loaded}) && v3 != nil && v3.src.path == "bin.dat") {
+		testing.expect(t, v3.data.binary && v3.data.pr.status == .Deleted)
+		testing.expect(t, strings.contains(string(v3.doc.text), "file 2 of 2, deleted") && strings.contains(string(v3.doc.text), "A binary file"), string(v3.doc.text))
+		testing.expect_value(t, history_row_file(app, h.rows[h.sel]).path, "bin.dat")
+		// Enter on it: the commit deleted it, nothing opens.
+		type(app, "G")
+		handle_event(app, Key.Enter)
+		testing.expect(t, diff_view_shown(app) == v3)
+	}
+	type(app, "[f")
+	testing.expect(t, diff_view_shown(app) == v)
+
+	// The merge: compared with its first parent, from History's own list.
 	handle_event(app, Key.History)
-	select_commit(t, app, "rename and delete")
-	d3 := show_file(t, app, "bin.dat")
-	if d3 != nil {
-		testing.expect(t, strings.contains(string(d3.text), "deleted file mode") && strings.contains(string(d3.text), "Binary files"), string(d3.text))
+	select_commit(t, app, "merge side")
+	merge = h.commits[h.rows[h.sel].commit]
+	vm := show_file(t, app, "s.txt")
+	if vm != nil {
+		testing.expect(t, vm.src.base == merge.parent && len(vm.data.old.text) == 0 && string(vm.data.new.text) == "s\n")
+		testing.expect(t, strings.contains(string(vm.doc.text), "a merge: compared with its first parent"), string(vm.doc.text))
 	}
 
 	// Load more: the rest, down to the root commit (compared with nothing).
@@ -282,9 +337,15 @@ test_history :: proc(t: ^testing.T) {
 	select_commit(t, app, "root")
 	open_commit(t, app)
 	testing.expect_value(t, under(app), "note root commit: compared with nothing\nA a.txt +2 -0\nA bin.dat binary\n")
-	d4 := show_file(t, app, "a.txt")
-	if d4 != nil {
-		testing.expect(t, strings.contains(string(d4.text), "a root commit, compared with nothing") && strings.contains(string(d4.text), "new file mode"), string(d4.text))
+	v4 := show_file(t, app, "a.txt")
+	if v4 != nil {
+		testing.expect(t, v4.src.base == "" && len(v4.data.old.text) == 0 && string(v4.data.new.text) == "one\ntwo\n" && v4.data.pr.status == .Added)
+		testing.expect(t, strings.contains(string(v4.doc.text), "a root commit: compared with nothing"), string(v4.doc.text))
+		// a.txt is not in the working tree now (renamed later): nothing opens.
+		type(app, "G")
+		handle_event(app, Key.Enter)
+		testing.expect(t, diff_view_shown(app) == v4)
+		testing.expect(t, strings.contains(app.message, "not in the working tree now"), app.message)
 	}
 
 	// Only mine: the other author's commit goes; m again: all authors.

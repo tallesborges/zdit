@@ -141,10 +141,10 @@ test_history_pane :: proc(t: ^testing.T) {
 	relayout(st)
 	// A click on the file: its diff in the reader; the sidebar stays.
 	testing.expect(t, changes_pane_mouse_down(st, name_x, row_y(app, h.sel + 2), 1))
-	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.doc != nil && app.doc.git_view}))
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {v := nav.diff_view_shown(app); return v != nil && v.loaded}))
 	testing.expect(t, strings.has_prefix(app.doc.path, "src/lib.rs @"))
 	testing.expect(t, app.mode == .Normal && app.changes.shown)
-	testing.expect(t, strings.contains(string(app.doc.text), "+pub fn helper() {}"))
+	testing.expect(t, strings.contains(string(app.doc.text), "\npub fn helper() {}"))
 	// A new window from a diff shows the folder only.
 	args := new_window_args(app, "zdit", context.temp_allocator)
 	testing.expect_value(t, args[len(args) - 1], dir)
@@ -196,6 +196,6 @@ test_history_pane :: proc(t: ^testing.T) {
 		}
 	}
 	nav.history_activate(app)
-	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return app.doc != nil && app.doc.git_view && strings.has_prefix(app.doc.path, "src/main.rs")}))
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {v := nav.diff_view_shown(app); return v != nil && v.loaded && strings.has_prefix(app.doc.path, "src/main.rs")}))
 	offscreen_png(t, st, 2400, 1400, fmt.tprintf("%s/history-diff.png", dir_png))
 }
