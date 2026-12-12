@@ -91,23 +91,37 @@ test_git_head_follows_head_only_switch :: proc(t: ^testing.T) {
 
 		// Same commit, same files: only HEAD changes.
 		where_ := fmt.tprintf("%s/%s", top, c.git_dir)
-		status, _ := head_sh(where_, "git status --porcelain")
+		status, _ := head_sh(where_, "git --no-optional-locks status --porcelain")
 		_, ok := head_sh(where_, fmt.tprintf("git switch -q -c %s", c.after))
 		testing.expect(t, ok)
-		after, _ := head_sh(where_, "git status --porcelain")
+		after, _ := head_sh(where_, "git --no-optional-locks status --porcelain")
 		testing.expect_value(t, after, status)
 		@(static) want: string
 		want = c.after
 		testing.expectf(t, head_wait(&app, proc(app: ^App) -> bool {return head_idle(app) && git_head(app).branch == want}), "%s: still %q", c.root, git_head(&app).branch)
 
-		// No read starts another (zdit's reads never write HEAD): quiet for a while.
+		// No read starts another (zdit's reads never write HEAD). The switch itself may
+		// start a read or two more: Git writes refs/heads/<new> and HEAD (each a lock
+		// file renamed), and FSEvents can deliver them in separate batches after the
+		// label was read. So: the reads settle (0.4 s without one) within the deadline,
+		// and only a few follow the switch; a loop would never settle.
 		n := app.changes.refreshes
-		start := time.tick_now()
-		for time.duration_seconds(time.tick_since(start)) < 0.4 {
+		last, seen := time.tick_now(), n
+		start := last
+		settled := false
+		for time.duration_seconds(time.tick_since(start)) < 10 {
 			app_tick(&app)
+			if app.changes.refreshes != seen || !head_idle(&app) {
+				seen, last = app.changes.refreshes, time.tick_now()
+			} else if time.duration_seconds(time.tick_since(last)) >= 0.4 {
+				settled = true
+				break
+			}
 			time.sleep(5 * time.Millisecond)
 		}
-		testing.expectf(t, app.changes.refreshes == n, "%s: %d reads after the switch", c.root, app.changes.refreshes - n)
+		testing.expectf(t, settled, "%s: the reads do not stop (%d after the switch)", c.root, app.changes.refreshes - n)
+		testing.expectf(t, app.changes.refreshes - n <= 3, "%s: %d reads after the switch", c.root, app.changes.refreshes - n)
+		testing.expect_value(t, git_head(&app).branch, c.after)
 		testing.expect_value(t, app.branches.reads, 0)
 	}
 }
