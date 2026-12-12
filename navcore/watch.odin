@@ -236,6 +236,90 @@ watch_callback :: proc "c" (stream: rawptr, info: rawptr, count: c.size_t, paths
 	}
 }
 
+// ---------------------------------------------------------------- Git HEAD
+
+// Watches the HEAD file of the project's worktree when it is outside the folder's
+// watcher (a linked worktree's Git folder, or the repository's .git above a subfolder
+// project): FSEvents on that Git folder, so a HEAD replaced by a rename (Git writes
+// HEAD.lock, then renames it) is seen too. Only HEAD counts; zdit's own Git reads never
+// write it.
+Head_Watch :: struct {
+	dir:     string, // the Git folder as Git named it (owned); "" when not watching
+	head:    string, // the real path of its HEAD file (owned)
+	stream:  rawptr,
+	queue:   rawptr,
+	changed: bool, // atomic: HEAD changed, or the Git folder went or moved
+	notify:  proc(),
+}
+
+// Watches HEAD in Git folder `dir` ("" stops). Cheap when it watches `dir` already.
+head_watch_set :: proc(hw: ^Head_Watch, dir: string, notify: proc()) {
+	if dir == hw.dir {
+		return
+	}
+	head_watch_stop(hw)
+	if len(dir) == 0 {
+		return
+	}
+	hw.dir = strings.clone(dir)
+	buf: [1025]u8
+	real := realpath(strings.clone_to_cstring(dir, context.temp_allocator), &buf[0])
+	if real == nil {
+		return
+	}
+	hw.head = strings.concatenate({string(real), "/HEAD"})
+	hw.notify = notify
+	path := string(real)
+	cfpath := CFStringCreateWithBytes(nil, raw_data(path), len(path), CF_STRING_ENCODING_UTF8, false)
+	paths := CFArrayCreate(nil, &cfpath, 1, &kCFTypeArrayCallBacks)
+	CFRelease(cfpath)
+	defer CFRelease(paths)
+	ctx := FS_Event_Stream_Context{info = hw}
+	hw.stream = FSEventStreamCreate(nil, head_watch_callback, &ctx, paths, FS_EVENT_SINCE_NOW, WATCH_LATENCY, FS_CREATE_FILE_EVENTS | FS_CREATE_WATCH_ROOT)
+	if hw.stream == nil {
+		return
+	}
+	hw.queue = dispatch_queue_create("zdit.head", nil)
+	FSEventStreamSetDispatchQueue(hw.stream, hw.queue)
+	if !FSEventStreamStart(hw.stream) {
+		FSEventStreamInvalidate(hw.stream)
+		FSEventStreamRelease(hw.stream)
+		dispatch_release(hw.queue)
+		hw.stream, hw.queue = nil, nil
+	}
+}
+
+head_watch_stop :: proc(hw: ^Head_Watch) {
+	if hw.stream != nil {
+		FSEventStreamStop(hw.stream)
+		FSEventStreamInvalidate(hw.stream)
+		dispatch_sync_f(hw.queue, nil, proc "c" (_: rawptr) {})
+		FSEventStreamRelease(hw.stream)
+		dispatch_release(hw.queue)
+		hw.stream, hw.queue = nil, nil
+	}
+	delete(hw.dir)
+	delete(hw.head)
+	hw.dir, hw.head = "", ""
+	sync.atomic_store(&hw.changed, false)
+}
+
+@(private)
+head_watch_callback :: proc "c" (stream: rawptr, info: rawptr, count: c.size_t, paths: rawptr, flags: [^]u32, ids: [^]u64) {
+	context = runtime.default_context()
+	hw := (^Head_Watch)(info)
+	list := ([^]cstring)(paths)
+	for i in 0 ..< int(count) {
+		if string(list[i]) == hw.head || flags[i] & (FS_MUST_SCAN_SUBDIRS | FS_USER_DROPPED | FS_KERNEL_DROPPED | FS_ROOT_CHANGED) != 0 {
+			sync.atomic_store(&hw.changed, true)
+			if hw.notify != nil {
+				hw.notify()
+			}
+			return
+		}
+	}
+}
+
 // ---------------------------------------------------------------- open file
 
 // Watches the open file with kqueue, which reports writes within milliseconds

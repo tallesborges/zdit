@@ -123,6 +123,7 @@ App :: struct {
 	hl:           Highlighter,
 	hl_seen:      int, // highlight jobs already reflected on screen
 	watcher:      Watcher,
+	head_watch:   Head_Watch, // the worktree's HEAD when the folder's watcher does not see it (changes_poll)
 	file_watch:   File_Watch,
 	watch_started: bool,
 	rescan:       ^File_List, // a new file list being collected after files were added or removed
@@ -1291,6 +1292,7 @@ app_destroy :: proc(app: ^App) {
 	projects_destroy(&app.projects)
 	gutter_destroy(&app.gutter)
 	watcher_stop(&app.watcher)
+	head_watch_stop(&app.head_watch)
 	grep_stop(&app.grep)
 	changes_stop(&app.changes)
 	history_stop(&app.history)
