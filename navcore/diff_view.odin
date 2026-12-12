@@ -750,14 +750,8 @@ diff_view_text :: proc(v: ^Diff_View, note: string) -> (text: []u8, spans: []syn
 		at := len(b)
 		switch row.kind {
 		case .Title:
-			name := v.src.path if len(v.src.old_path) == 0 else fmt.tprintf("%s → %s", v.src.old_path, v.src.path)
-			append(&b, ..transmute([]u8)fmt.tprintf("%s  %s", name, v.title))
-			if v.loaded && len(v.data.error) == 0 && !v.data.binary {
-				append(&b, ..transmute([]u8)fmt.tprintf("  +%d −%d", v.added, v.removed))
-			}
-			append(&out, syntax.Span{u32(at), u32(len(b)), .Keyword})
-			// Both modes, the shown one in brackets; a click on one shows it.
-			append(&b, "   ")
+			// The two modes first, so a narrow reader still shows both and the key that
+			// switches them; then what is compared, the sizes, and the file.
 			for m in Diff_Mode {
 				word := "Inline" if m == .Inline else "Split"
 				lo := len(b)
@@ -766,9 +760,17 @@ diff_view_text :: proc(v: ^Diff_View, note: string) -> (text: []u8, spans: []syn
 				append(&out, syntax.Span{u32(lo), u32(len(b)), .String if m == v.mode else .Comment})
 				append(&b, ' ')
 			}
-			hint := " d s switches"
+			hint := " d s: switch"
 			append(&b, ..transmute([]u8)hint)
 			append(&out, syntax.Span{u32(len(b) - len(hint)), u32(len(b)), .Comment})
+			at = len(b)
+			name := v.src.path if len(v.src.old_path) == 0 else fmt.tprintf("%s → %s", v.src.old_path, v.src.path)
+			append(&b, ..transmute([]u8)fmt.tprintf("   %s", v.title))
+			if v.loaded && len(v.data.error) == 0 && !v.data.binary {
+				append(&b, ..transmute([]u8)fmt.tprintf("  +%d −%d", v.added, v.removed))
+			}
+			append(&b, ..transmute([]u8)fmt.tprintf("  %s", name))
+			append(&out, syntax.Span{u32(at), u32(len(b)), .Keyword})
 		case .Header:
 			if row.count < len(v.header) {
 				append(&b, ..transmute([]u8)v.header[row.count])

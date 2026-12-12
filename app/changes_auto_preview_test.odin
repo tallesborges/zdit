@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -33,6 +34,50 @@ GIT_AUTHOR_DATE=1800000100 GIT_COMMITTER_DATE=1800000100 git commit -q -m 'Tune 
 awk 'NR==20{print "pub fn step_20() -> u32 { 200 }"; next} NR==70{next} {print}' src/steps.rs > .t && cat .t > src/steps.rs && rm .t
 printf 'fn main() {\n    run();\n    done();\n}\n' > src/main.rs
 `
+
+// The ASCII glyphs drawn on the reader's first row (the diff's title) between x0 and x1,
+// in order, without the blanks.
+@(private = "file")
+title_text :: proc(r: ^Renderer, l: Layout, x0, x1: int) -> string {
+	gc := &r.gc
+	chars := make(map[[4]f32]rune, 128, context.temp_allocator)
+	for ch in rune(33) ..= 126 {
+		g := glyph_get(gc, ch)
+		chars[{f32(g.u), f32(g.v), f32(g.w), f32(g.h)}] = ch
+	}
+	Cell :: struct {
+		x:  int,
+		ch: rune,
+	}
+	cells := make([dynamic]Cell, context.temp_allocator)
+	for i in r.insts {
+		x, y := int(i.pos.x + i.size.x / 2), int(i.pos.y + i.size.y / 2)
+		if i.uv_size.x == 0 || x < x0 || x >= x1 || y < l.text_y || y >= l.text_y + gc.line_h {
+			continue
+		}
+		if ch, ok := chars[{i.uv.x, i.uv.y, i.uv_size.x, i.uv_size.y}]; ok {
+			append(&cells, Cell{x, ch})
+		}
+	}
+	slice.sort_by(cells[:], proc(a, b: Cell) -> bool {return a.x < b.x})
+	b := strings.builder_make(context.temp_allocator)
+	for c in cells {
+		strings.write_rune(&b, c.ch)
+	}
+	return strings.to_string(b)
+}
+
+// The diff's title as drawn between the sidebar and the tree (the reader's width with
+// the sidebar shown): both modes and the key that switches them are on screen, then
+// what is compared. `what`: the start of that part, without blanks.
+@(private = "file")
+title_controls :: proc(t: ^testing.T, st: ^State, what: string, loc := #caller_location) {
+	st.app.view.top, st.app.view.left = 0, 0
+	l := st.layout
+	build_frame(&st.r, &st.app, l)
+	shown := title_text(&st.r, l, l.code_x, l.code_r)
+	testing.expectf(t, strings.has_prefix(shown, fmt.tprintf("[Inline]Splitds:switch%s", what)), "title drawn: %q", shown, loc = loc)
+}
 
 @(test)
 test_auto_preview_keys :: proc(t: ^testing.T) {
@@ -114,15 +159,31 @@ test_auto_preview_keys :: proc(t: ^testing.T) {
 	defer delete(st.r.insts)
 	relayout(st)
 	preview, save := os.lookup_env("ZDIT_PREVIEW_DIR", context.temp_allocator)
+	title_controls(t, st, "unstaged:index")
 	if save {
 		pane_mouse = {}
 		offscreen_png(t, st, W, H, fmt.tprintf("%s/changes-auto-preview.png", preview))
 	}
+	app.view = {}
 
 	// Esc: the diff stays (a key moved to it) as a tab; Ctrl-O back to src/main.rs.
 	key_esc := key_event("\x1b", "\x1b", 53, {})
 	handle_key(st, key_esc)
 	testing.expect(t, app.mode == .Normal && nav.diff_view_shown(app) == v && nav.tab_index(app, app.doc) >= 0)
+	// A click on "Split" in the title, where it is drawn: Split; d s back to Inline.
+	{
+		app.view = {}
+		relayout(st)
+		l := st.layout
+		cw := st.r.gc.cell_w
+		col := nav.visual_col(app.doc, v.mode_at[.Split][0] + 1)
+		testing.expect(t, l.gutter_w + col * cw < l.code_r, "Split is not on screen")
+		mouse_down(st, l.gutter_w + col * cw + cw / 2, l.text_y + st.r.gc.line_h / 2, 1, false)
+		mouse.drag = .None
+		testing.expect_value(t, v.mode, nav.Diff_Mode.Split)
+		type(st, "ds")
+		testing.expect_value(t, v.mode, nav.Diff_Mode.Inline)
+	}
 	handle_key(st, key_event("\x0f", "o", 31, {.Control}))
 	testing.expect(t, app.doc == main_doc)
 
@@ -144,10 +205,12 @@ test_auto_preview_keys :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.mode, nav.Mode.Changes)
 	text = string(app.doc.text)
 	testing.expect(t, strings.contains(text, "{ 41 }") && strings.contains(text, "{ 800 }") && !strings.contains(text, "{ 200 }"))
+	title_controls(t, st, fmt.tprintf("commit%s", commit.short))
 	if save {
 		pane_mouse = {}
 		offscreen_png(t, st, W, H, fmt.tprintf("%s/history-auto-preview.png", preview))
 	}
+	app.view = {}
 	// Esc: the commit diff stays as a visit; Ctrl-O back to src/main.rs.
 	handle_key(st, key_esc)
 	testing.expect(t, app.mode == .Normal && nav.diff_view_shown(app) == hv)

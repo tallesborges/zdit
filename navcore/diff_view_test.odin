@@ -278,7 +278,7 @@ test_diff_view_flow :: proc(t: ^testing.T) {
 	testing.expect_value(t, v.mode, Diff_Mode.Inline)
 	testing.expect_value(t, v.added, 2)
 	testing.expect_value(t, v.removed, 2)
-	testing.expect(t, strings.has_prefix(line_text(d, 0), "src/main.rs  unstaged: index → working tree  +2 −2"))
+	testing.expect(t, strings.has_prefix(line_text(d, 0), "[Inline]  Split   d s: switch   unstaged: index → working tree  +2 −2  src/main.rs"))
 	row := cur_row(app)
 	testing.expect_value(t, row.kind, Diff_Row_Kind.Removed)
 	testing.expect_value(t, row.old_line, 24)

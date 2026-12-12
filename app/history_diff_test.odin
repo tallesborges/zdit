@@ -116,7 +116,7 @@ test_history_diff_keys :: proc(t: ^testing.T) {
 	testing.expect(t, app.mode == .Normal && app.changes.shown)
 	testing.expect_value(t, v.mode, nav.Diff_Mode.Inline)
 	title := string(app.doc.text[:nav.line_end(app.doc, 0)])
-	testing.expect(t, strings.has_suffix(title, "[Inline]  Split   d s switches"), title)
+	testing.expect(t, strings.has_prefix(title, "[Inline]  Split   d s: switch   commit "), title)
 	testing.expect(t, strings.contains(string(app.doc.text), "file 1 of 2, modified"))
 	// The commit's side: not the later line on disk.
 	testing.expect(t, !strings.contains(string(v.data.new.text), "later"))
@@ -139,7 +139,7 @@ test_history_diff_keys :: proc(t: ^testing.T) {
 	type(st, "ds")
 	testing.expect_value(t, v.mode, nav.Diff_Mode.Split)
 	title = string(app.doc.text[:nav.line_end(app.doc, 0)])
-	testing.expect(t, strings.has_suffix(title, " Inline  [Split]  d s switches"), title)
+	testing.expect(t, strings.has_prefix(title, " Inline  [Split]  d s: switch   commit "), title)
 	if save {
 		pane_mouse = {}
 		offscreen_png(t, st, W, H, fmt.tprintf("%s/history-diff-split.png", preview))
