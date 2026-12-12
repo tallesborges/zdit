@@ -376,6 +376,30 @@ test_diff_view_staged_and_new :: proc(t: ^testing.T) {
 	keys(app, "j")
 	testing.expect_value(t, line_text(app.doc, cur_line(app)), "fn staged() {}")
 
+	// d on the unstaged file's row (not a hunk): all its unstaged hunks, none of the
+	// staged one, the cursor at the first.
+	open_changes(app)
+	if !select_change(t, app, .Unstaged, "src/main.rs") {
+		return
+	}
+	handle_event(app, 'd')
+	if !wait(t, app, loaded) {
+		return
+	}
+	uv := diff_view_shown(app)
+	testing.expect_value(t, app.doc.path, "src/main.rs @unstaged")
+	testing.expect_value(t, uv.added, 2)
+	testing.expect_value(t, uv.removed, 2)
+	testing.expect_value(t, cur_row(app).old_line, 19)
+	hunks := map[int]bool{}
+	defer delete(hunks)
+	for r in uv.rows {
+		if r.hunk >= 0 {
+			hunks[r.hunk] = true
+		}
+	}
+	testing.expect_value(t, len(hunks), 2)
+
 	// Untracked: all lines added, nothing on the old side.
 	open_changes(app)
 	if !select_change(t, app, .Untracked, "new.txt") {

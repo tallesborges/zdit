@@ -331,6 +331,43 @@ Binding :: struct {
 	chat:     bool,
 	// A command with no key of its own: the Cmd-P palette runs it (`label` says so).
 	palette:  bool,
+	// The selected rows it is for (key_target); empty: any. A key may have more lines
+	// in one view, one for each of these sets, when the sets do not overlap.
+	on:       Key_Targets,
+}
+
+// What the selected row of the view is, for the keys whose meaning depends on it
+// (Binding.on). Only the Branches tab has such keys (branches_key_target).
+Key_Target :: enum u8 {
+	None, // a view without such keys
+	Nothing_Selected, // no row: the list is empty, not read (yet), or the filter matches none
+	Worktree, // a worktree that opens here
+	Worktree_Review, // a PR review worktree zdit made, which resumes here
+	Worktree_Here, // the worktree this project is in
+	Worktree_Missing, // listed by Git, its folder gone
+	Worktree_Bare,
+	Worktree_Review_Elsewhere, // a PR review worktree that cannot resume here
+	Branch, // a branch no worktree has checked out
+	Branch_Worktree, // a branch checked out in a worktree that opens here; and so on
+	Branch_Review,
+	Branch_Here,
+	Branch_Missing,
+	Branch_Review_Elsewhere,
+}
+
+Key_Targets :: bit_set[Key_Target]
+
+// The selected row of the view `ctx` (the keyboard's, or the one Cmd-/ was opened from).
+key_target :: proc(app: ^App, ctx: Key_Context) -> Key_Target {
+	if ctx in BRANCHES_TAB {
+		return branches_key_target(app)
+	}
+	return .None
+}
+
+// Whether `b` is for the selected row `target` (see Binding.on).
+binding_for :: proc(b: ^Binding, target: Key_Target) -> bool {
+	return b.on == {} || target in b.on
 }
 
 // In table order within a group (key_sheet): what the Space overview and the Cmd-/
@@ -500,10 +537,10 @@ BINDINGS := [?]Binding {
 	{keys = {"k", "Up"}, does = "previous row", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"G"}, does = "last row", ctx = SIDEBAR + SIDEBAR_FILTER, group = .Move},
 	{keys = {"g g"}, does = "first row", ctx = SIDEBAR + SIDEBAR_FILTER, act = .List_Top, group = .Move},
-	{keys = {"l", "Right"}, does = "open the folder or file, or go into it", ctx = CHANGES_TAB, also = "expand", group = .Git},
+	{keys = {"l", "Right"}, does = "expand the folder or the file's hunks, or go into it (on a hunk: open the file there)", ctx = CHANGES_TAB, also = "expand", group = .Git},
 	{keys = {"h", "Left"}, does = "close it, or go to its folder", ctx = CHANGES_TAB, also = "collapse", group = .Git},
-	{keys = {"o", "Enter"}, does = "show the file or the change", ctx = CHANGES_TAB, also = "open hunk", group = .Git},
-	{keys = {"d"}, does = "the file's diff, read-only (inline; d s in it: split)", ctx = CHANGES_TAB, also = "diff view split side by side unified compare review", group = .Git},
+	{keys = {"o", "Enter"}, does = "open the file at the change (a folder: open or close it)", ctx = CHANGES_TAB, also = "open hunk show", group = .Git},
+	{keys = {"d"}, does = "view all changes in file (every hunk of its staged, unstaged, or untracked part, read-only, at the selected hunk; d s in it: split)", ctx = CHANGES_TAB, also = "diff view split side by side unified compare review hunks", group = .Git},
 	{keys = {"] c"}, does = "next hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Next, also = "change diff review preview Vim", group = .Git},
 	{keys = {"[ c"}, does = "previous hunk, shown in the code; the keyboard stays here", ctx = CHANGES_TAB, act = .Changes_Hunk_Prev, also = "change diff review preview Vim", group = .Git},
 	{keys = {"r"}, does = "read Git again", ctx = CHANGES_TAB + HISTORY_TAB, also = "refresh reload", group = .Git},
@@ -538,8 +575,22 @@ BINDINGS := [?]Binding {
 	{keys = {"F"}, does = "PR review: fetch the PR's base commit when it is not here (asks first)", ctx = PR_FILES, also = "pull request fetch base merge base", group = .Git},
 	// The Branches tab of the Git sidebar: worktrees, then local branches.
 	{keys = {"Tab"}, does = "the Changes tab", ctx = {.Branches}, also = "switch", group = .Git},
-	{keys = {"o", "l", "Enter", "Right"}, does = "a worktree: show it here as its project (a PR review resumes at its own head); a branch: its commits in History, read-only (nothing is checked out)", ctx = BRANCHES_TAB, also = "open switch worktree branch log commits inspect session project review", group = .Git},
-	{keys = {"w"}, does = "open the worktree: the selected one, or the one that has the branch checked out", ctx = BRANCHES_TAB, also = "worktree switch session project checked out", group = .Git},
+	// What o, l, Enter, Right, and w do depends on the selected row (branches_key_target):
+	// one line for each, so the help shows only what the keys do there.
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "open worktree (on a worktree: shown here as its project)", ctx = BRANCHES_TAB, on = {.Worktree}, also = "open switch worktree session project", group = .Git},
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "resume its PR review (on a PR review worktree zdit made: at the review's pinned head)", ctx = BRANCHES_TAB, on = {.Worktree_Review}, also = "open switch worktree session project review pull request", group = .Git},
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "nothing: already open as this project (on the worktree this project is in)", ctx = BRANCHES_TAB, on = {.Worktree_Here}, also = "open worktree current", group = .Git},
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "nothing: its folder is gone (on a worktree Git lists without its folder; git worktree prune clears it)", ctx = BRANCHES_TAB, on = {.Worktree_Missing}, also = "open worktree missing prune", group = .Git},
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "nothing: a bare repository has no files (on a bare worktree)", ctx = BRANCHES_TAB, on = {.Worktree_Bare}, also = "open worktree bare", group = .Git},
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "nothing: resume this PR review from PRs (on a PR review worktree that cannot resume here: Cmd-8, w; the status bar says why)", ctx = BRANCHES_TAB, on = {.Worktree_Review_Elsewhere}, also = "open worktree review pull request", group = .Git},
+	{keys = {"o", "l", "Enter", "Right"}, does = "view commit history (on a branch: in History, read-only; nothing is checked out)", ctx = BRANCHES_TAB, on = {.Branch, .Branch_Worktree, .Branch_Review, .Branch_Here, .Branch_Missing, .Branch_Review_Elsewhere}, also = "open branch log commits inspect", group = .Git},
+	{keys = {"w"}, does = "open associated worktree (on a branch: the worktree that has it checked out)", ctx = BRANCHES_TAB, on = {.Branch_Worktree}, also = "worktree switch session project checked out", group = .Git},
+	{keys = {"w"}, does = "resume the PR review of its worktree (on a branch checked out in a PR review worktree zdit made)", ctx = BRANCHES_TAB, on = {.Branch_Review}, also = "worktree switch session project checked out review pull request", group = .Git},
+	{keys = {"w"}, does = "nothing: its worktree is this project (on a branch checked out where this project is)", ctx = BRANCHES_TAB, on = {.Branch_Here}, also = "worktree checked out current", group = .Git},
+	{keys = {"w"}, does = "nothing: its worktree's folder is gone (on a branch checked out in a worktree without its folder)", ctx = BRANCHES_TAB, on = {.Branch_Missing}, also = "worktree checked out missing", group = .Git},
+	{keys = {"w"}, does = "nothing: resume its PR review from PRs (on a branch of a PR review worktree that cannot resume here: Cmd-8, w)", ctx = BRANCHES_TAB, on = {.Branch_Review_Elsewhere}, also = "worktree checked out review pull request", group = .Git},
+	{keys = {"w"}, does = "nothing: no worktree has it checked out (on a branch; Enter shows its commits)", ctx = BRANCHES_TAB, on = {.Branch}, also = "worktree checked out", group = .Git},
+	{keys = {"o", "l", "Enter", "Right", "w"}, does = "nothing: no worktree or branch is selected (the list is empty, not read yet, or the filter matches none)", ctx = BRANCHES_TAB, on = {.Nothing_Selected}, also = "open worktree branch empty", group = .Git},
 	{keys = {"r"}, does = "read the worktrees and branches again", ctx = BRANCHES_TAB, also = "refresh reload", group = .Git},
 	{keys = {"/"}, does = "filter: worktrees and branches whose name or path has the text", ctx = {.Branches}, also = "search narrow branches worktrees filter", group = .Search},
 	// A PR review's box: typing.
@@ -1251,7 +1302,7 @@ key_sheet_sort :: proc(rows: []int) {
 }
 
 // The keys of the hint, as indices into BINDINGS in key_sheet_sort order: after Space,
-// every key of the view; after another prefix, its chords in the view.
+// every key of the view (for its selected row: Binding.on); after another prefix, its chords in the view.
 key_hint_rows :: proc(app: ^App, out: ^[dynamic]int) {
 	clear(out)
 	p := key_pending(app)
@@ -1259,8 +1310,9 @@ key_hint_rows :: proc(app: ^App, out: ^[dynamic]int) {
 		return
 	}
 	ctx := key_context(app)
+	target := key_target(app, ctx)
 	for &b, i in BINDINGS {
-		if ctx not_in b.ctx {
+		if ctx not_in b.ctx || !binding_for(&b, target) {
 			continue
 		}
 		if p == .Space || len(binding_after(&b, p, context.temp_allocator)) > 0 {

@@ -20,6 +20,7 @@ Keys_Screen :: struct {
 	open:   bool,
 	run:    bool, // the command palette (Cmd-P)
 	ctx:    Key_Context, // the view it was opened from
+	target: Key_Target, // its selected row then: the view's part lists the keys for it
 	query:  [dynamic]u8,
 	rows:   [dynamic]Key_Row,
 	here:   int, // keys of `ctx` (heading rows not counted)
@@ -57,6 +58,7 @@ screen_open :: proc(app: ^App, run: bool) {
 	}
 	prefix_clear(app)
 	ks.ctx = key_context(app)
+	ks.target = key_target(app, ks.ctx)
 	ks.open = true
 	ks.run = run
 	clear(&ks.query)
@@ -280,6 +282,9 @@ keys_refilter :: proc(app: ^App) {
 		}
 		clear(&part)
 		for &b, i in BINDINGS {
+			if here && ks.ctx in b.ctx && !binding_for(&b, ks.target) {
+				continue // a line for another row of this view
+			}
 			if (ks.ctx in b.ctx) == here && matches(i, words) {
 				append(&part, i)
 			}

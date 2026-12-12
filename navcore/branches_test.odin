@@ -3,6 +3,7 @@ package navcore
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -634,4 +635,119 @@ test_branches_worktree_label :: proc(t: ^testing.T) {
 	testing.expect_value(t, branches_worktree_label(&b, 1), "fix (a-worktrees)")
 	testing.expect_value(t, branches_worktree_label(&b, 2), "fix (b-worktrees)")
 	free_all(context.temp_allocator)
+}
+
+// The help (the Space overview and the Cmd-/ list) shows what o, l, Enter, Right, and w
+// do on the selected row, and follows the selection as j / k move it: one line on a
+// worktree, two on a branch, and "nothing" where the keys open nothing.
+@(test)
+test_branches_help_follows_row :: proc(t: ^testing.T) {
+	tmp, _ := os.temp_directory(context.temp_allocator)
+	made, derr := os.make_directory_temp(tmp, "zdit-branches-help-*", context.allocator)
+	if !testing.expect(t, derr == nil) {
+		return
+	}
+	defer {
+		_ = os.remove_all(made)
+		delete(made)
+	}
+	real, _ := br_sh(made, "pwd -P")
+	top := strings.trim_space(real)
+	if out, ok := br_sh(top, BR_SCRIPT); !testing.expectf(t, ok, "fixture: %s", out) {
+		return
+	}
+	app: App
+	app_init(&app, fmt.tprintf("%s/repo", top))
+	defer app_destroy(&app)
+	set_viewport(&app, 40, 100, 40)
+	changes_set_rows(&app, 60)
+	testing.expect(t, br_wait(&app, proc(app: ^App) -> bool {return app.files_done}))
+
+	// The open keys' lines of the Space overview, "keys: does", in order.
+	open_lines :: proc(app: ^App) -> string {
+		handle_event(app, ' ')
+		app.hint.since = time.tick_add(time.tick_now(), -KEY_HINT_DELAY)
+		key_hint_tick(app)
+		items := make([dynamic]Key_Overview_Item, context.temp_allocator)
+		key_overview(app, &items)
+		handle_event(app, Key.Escape) // ends the prefix only
+		lines := make([dynamic]string, context.temp_allocator)
+		for it in items {
+			if strings.contains(it.keys, "Enter") || it.keys == "w" {
+				append(&lines, fmt.tprintf("%s: %s", it.keys, it.does))
+			}
+		}
+		return strings.join(lines[:], " | ", context.temp_allocator)
+	}
+	// The same keys' lines of the Cmd-/ list, in the view's part.
+	list_lines :: proc(app: ^App) -> string {
+		handle_event(app, Key.Keys)
+		lines := make([dynamic]string, context.temp_allocator)
+		for row in app.keys.rows[:app.keys.split] {
+			if row.binding >= 0 && !BINDINGS[row.binding].chat {
+				b := &BINDINGS[row.binding]
+				if slice.contains(b.keys, "w") || slice.contains(b.keys, "Enter") {
+					append(&lines, fmt.tprintf("%s: %s", binding_keys(b), overview_does(b.does)))
+				}
+			}
+		}
+		handle_event(app, Key.Escape)
+		return strings.join(lines[:], " | ", context.temp_allocator)
+	}
+
+	// Before the list is read: no row.
+	handle_event(&app, Key.Branches)
+	testing.expect_value(t, branches_key_target(&app), Key_Target.Nothing_Selected)
+	testing.expect_value(t, open_lines(&app), "o, l, Enter, Right, w: nothing: no worktree or branch is selected")
+	if !testing.expect(t, br_wait(&app, br_idle)) {
+		return
+	}
+
+	Want :: struct {
+		name:   string,
+		branch: bool,
+		target: Key_Target,
+		lines:  string,
+	}
+	wants := []Want {
+		{"wt-a", false, .Worktree, "o, l, Enter, Right, w: open worktree"},
+		{"feat-a", true, .Branch_Worktree, "o, l, Enter, Right: view commit history | w: open associated worktree"},
+		{"repo", false, .Worktree_Here, "o, l, Enter, Right, w: nothing: already open as this project"},
+		{"main", true, .Branch_Here, "o, l, Enter, Right: view commit history | w: nothing: its worktree is this project"},
+		{"feat-b", true, .Branch, "o, l, Enter, Right: view commit history | w: nothing: no worktree has it checked out"},
+		{"missing", false, .Worktree_Missing, "o, l, Enter, Right, w: nothing: its folder is gone"},
+		{"pr-7", false, .Worktree_Review, "o, l, Enter, Right, w: resume its PR review"},
+		{"pr-6", false, .Worktree_Review_Elsewhere, "o, l, Enter, Right, w: nothing: resume this PR review from PRs"},
+		{"pr-9", false, .Worktree, "o, l, Enter, Right, w: open worktree"},
+	}
+	for w in wants {
+		if !testing.expectf(t, br_select(&app, w.name, w.branch), "%s: not listed", w.name) {
+			continue
+		}
+		testing.expectf(t, branches_key_target(&app) == w.target, "%s: %v", w.name, branches_key_target(&app))
+		testing.expect_value(t, open_lines(&app), w.lines)
+		// Cmd-/: the same lines in the view's part, and none for other rows.
+		testing.expect_value(t, list_lines(&app), w.lines)
+		testing.expect_value(t, key_context(&app), Key_Context.Branches)
+	}
+
+	// The filter (after its typing): the row it keeps decides.
+	handle_event(&app, '/')
+	for r in "feat-a" {
+		handle_event(&app, r)
+	}
+	handle_event(&app, Key.Enter)
+	testing.expect_value(t, key_context(&app), Key_Context.Branches_Filter)
+	testing.expect(t, br_select(&app, "feat-a", true))
+	testing.expect_value(t, open_lines(&app), "o, l, Enter, Right: view commit history | w: open associated worktree")
+	testing.expect(t, br_select(&app, "wt-a"))
+	testing.expect_value(t, open_lines(&app), "o, l, Enter, Right, w: open worktree")
+
+	// The palette has no line for them (they are single keys), as before.
+	handle_event(&app, Key.Palette)
+	for row in app.keys.rows {
+		testing.expect(t, row.binding < 0 || BINDINGS[row.binding].on == {})
+	}
+	handle_event(&app, Key.Escape)
+	testing.expect(t, br_wait(&app, proc(app: ^App) -> bool {return len(app.branches.jobs) == 0}))
 }
