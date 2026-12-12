@@ -1015,30 +1015,44 @@ history_open_file :: proc(app: ^App) {
 // Lines under the title say which commit, who, the parent, and the keys for the
 // commit's other files.
 history_show_commit_file :: proc(app: ^App, c: History_Commit, i: int) {
-	h := &app.history
-	cf, ok := h.files[c.hash]
-	if !ok || i < 0 || i >= len(cf.files) {
+	v, f, _, ok := history_commit_view(app, c, i)
+	if !ok {
 		return
 	}
-	f := cf.files[i]
-	src := Diff_Source{commit = true, base = c.parent, head = c.hash, path = f.path, old_path = f.old_path}
-	key := diff_view_key(src)
-	defer delete(key)
-	v, found := app.diff.views[key]
-	if !found {
-		v = diff_view_new(app, key, fmt.tprintf("%s @%s", f.path, c.short), fmt.tprintf("commit %s", c.short), src)
-		history_diff_header(v, c, f, i, len(cf.files), cf.stats.cut)
-		diff_view_rebuild(app, v, false)
+	if !changes_peek_take(app, v) {
+		changes_peek_end(app, true, keep_diff = v)
+		if !v.loaded || len(v.data.error) > 0 {
+			diff_view_read(app, v)
+		}
+		diff_view_show_doc(app, v)
 	}
-	if !v.loaded || len(v.data.error) > 0 {
-		diff_view_read(app, v)
-	}
-	diff_view_show_doc(app, v)
 	if v.loaded {
 		set_message(app, "%s: commit %s, read-only (d s: Inline or Split; ] f [ f: its other files)", f.path, c.short)
 	} else {
 		set_message(app, "%s %s: reading the diff…", c.short, f.path)
 	}
+}
+
+// The diff view of file `i` of commit `c` (its files read), made (`made`) when it has
+// none; ok is false when the commit's files have no file `i`.
+@(private)
+history_commit_view :: proc(app: ^App, c: History_Commit, i: int) -> (v: ^Diff_View, f: Commit_File, made, ok: bool) {
+	cf, has := app.history.files[c.hash]
+	if !has || i < 0 || i >= len(cf.files) {
+		return
+	}
+	f = cf.files[i]
+	src := Diff_Source{commit = true, base = c.parent, head = c.hash, path = f.path, old_path = f.old_path}
+	key := diff_view_key(src)
+	defer delete(key)
+	found: bool
+	if v, found = app.diff.views[key]; !found {
+		v = diff_view_new(app, key, fmt.tprintf("%s @%s", f.path, c.short), fmt.tprintf("commit %s", c.short), src)
+		history_diff_header(v, c, f, i, len(cf.files), cf.stats.cut)
+		diff_view_rebuild(app, v, false)
+		made = true
+	}
+	return v, f, made, true
 }
 
 // The lines under a commit diff's title: the commit, its author and parent, and the
@@ -1513,11 +1527,13 @@ history_event :: proc(app: ^App, ev: Event) {
 		case .Page_Down, .Ctrl_D:
 			history_move(app, page)
 		case .Ctrl_O:
+			changes_peek_commit(app) // the diff shown: Ctrl-O goes back from it
 			jump_back(app)
 			if app.doc != nil {
 				app.mode = .Normal
 			}
 		case .Ctrl_I:
+			changes_peek_commit(app)
 			jump_forward(app)
 			if app.doc != nil {
 				app.mode = .Normal

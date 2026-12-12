@@ -1034,6 +1034,7 @@ test_keymap_parity :: proc(t: ^testing.T) {
 			if !prep(t, app, ctx) {
 				return
 			}
+			changes_peek_follow(app) // as the next frame would: the reader shows the selected row
 			before := probe_state(app)
 			handle_event(app, ev)
 			after := probe_state(app)

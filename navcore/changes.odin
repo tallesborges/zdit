@@ -342,6 +342,11 @@ changes_open_diff :: proc(app: ^App) {
 			hunk = &r.hunks[file.first_hunk]
 		}
 	}
+	if row.kind == .File && file.status != .Conflict {
+		if v, _ := diff_view_change(app, file); changes_peek_take(app, v) {
+			return // its whole diff was shown from the sidebar: it stays, with the keyboard
+		}
+	}
 	changes_peek_end(app, true)
 	diff_view_open_change(app, file, hunk)
 }

@@ -129,10 +129,10 @@ blur_changes :: proc(app: ^App) {
 }
 
 // Gives the keyboard back to where it was before the sidebar got it.
-// A hunk shown from the sidebar stays shown, as a visit (changes_peek.odin).
+// A row shown from the sidebar stays shown, as a visit (changes_peek.odin).
 @(private)
 close_changes :: proc(app: ^App) {
-	changes_peek_commit(app)
+	changes_peek_leave(app)
 	switch {
 	case app.changes.ret == .Tree && app.tree_shown:
 		app.mode = .Tree
@@ -633,15 +633,11 @@ changes_event :: proc(app: ^App, ev: Event) {
 	}
 }
 
-// A row key's move: a hunk row it reaches is shown in the reader (changes_peek.odin).
+// A row key's move: the reader shows the row it reaches (changes_peek.odin).
 @(private)
 changes_move_peek :: proc(app: ^App, delta: int) {
-	c := &app.changes
-	sel := c.sel
 	changes_move(app, delta)
-	if c.sel != sel {
-		changes_peek_selected(app)
-	}
+	changes_peek_follow(app)
 }
 
 // l, Right: opens a closed folder or file; on an open one, goes to its first row; on a

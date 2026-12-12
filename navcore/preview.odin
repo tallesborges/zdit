@@ -129,10 +129,10 @@ preview_selected :: proc(app: ^App) {
 }
 
 // Called when a list opens: ends an earlier preview (restoring it) and records where
-// the reader is. A hunk shown from the Changes sidebar stays shown, as a visit.
+// the reader is. A row shown from the Git sidebar ends as changes_peek_leave says.
 preview_begin :: proc(app: ^App) {
 	preview_end(app, true)
-	changes_peek_commit(app)
+	changes_peek_leave(app)
 	app.preview = {active = true, doc = app.doc, view = app.view}
 }
 

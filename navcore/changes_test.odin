@@ -282,14 +282,16 @@ F untracked Untracked fresh.txt
 	testing.expect_value(t, app.doc.path, "notes.md")
 	testing.expect_value(t, app.view, before)
 
-	// A deleted file cannot be opened: the sidebar keeps the keyboard and says why.
+	// A deleted file cannot be opened: the sidebar keeps the keyboard and says why. Its
+	// whole diff is shown, as a peek.
 	handle_event(app, Key.Changes)
 	testing.expect(t, wait_changes(&e))
 	testing.expect(t, select_row(app, "F unstaged Deleted gone.txt"))
 	handle_event(app, Key.Enter)
 	testing.expect_value(t, app.mode, Mode.Changes)
 	testing.expect_value(t, app.message, "gone.txt: deleted, nothing to open")
-	testing.expect_value(t, app.doc.path, "notes.md")
+	testing.expect_value(t, app.doc.path, "gone.txt @unstaged")
+	testing.expect(t, tab_index(app, app.doc) < 0)
 
 	// File rows with no hunks: a renamed file opens at its top, an untracked file too.
 	testing.expect(t, select_row(app, "F staged Renamed new_name.txt"))
@@ -966,22 +968,25 @@ printf 'b1\nb2\nB3\nb4\n' > src/b.txt
 	peeking(t, app, "src/b.txt:B3", tabs, jumps)
 	key(app, "[c")
 	peeking(t, app, "src/a.txt:CHANGED 20", tabs, jumps)
-	// k and j: a hunk row they reach is shown; a file row leaves the reader as it is.
+	// k and j: a hunk row they reach is shown; a file row shows the file's whole diff.
 	key(app, "k")
 	peeking(t, app, "src/a.txt:NEW A", tabs, jumps)
 	key(app, "k")
 	testing.expect_value(t, app.changes.rows[app.changes.sel].kind, Change_Row_Kind.File)
-	testing.expect_value(t, shown(app), "src/a.txt:NEW A")
+	testing.expect_value(t, app.doc.path, "src/a.txt @unstaged")
+	testing.expect(t, tab_index(app, app.doc) < 0 && len(app.tabs) == tabs && len(app.jumps) == jumps)
 	key(app, "jj")
 	peeking(t, app, "src/a.txt:CHANGED 20", tabs, jumps)
-	// h and l still close and open rows: closing the file selects it, and the peek stays.
+	// h and l still close and open rows: closing the file selects it (its diff shown).
 	key(app, "h")
 	testing.expect_value(t, app.changes.rows[app.changes.sel].kind, Change_Row_Kind.File)
 	key(app, "h")
 	testing.expect(t, !app.changes.rows[app.changes.sel].open)
 	key(app, "l")
 	testing.expect(t, app.changes.rows[app.changes.sel].open)
-	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
+	testing.expect_value(t, app.doc.path, "src/a.txt @unstaged")
+	key(app, "jj")
+	peeking(t, app, "src/a.txt:CHANGED 20", tabs, jumps)
 
 	// Esc: the code gets the keyboard on the hunk shown, now a tab; Ctrl-O goes back to
 	// where the review started, Ctrl-I returns.
@@ -997,19 +1002,19 @@ printf 'b1\nb2\nB3\nb4\n' > src/b.txt
 	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
 
 	// Enter on a peeked hunk opens it as before: one jump from where the review started.
-	// The selection stayed on a.txt's row: ]c goes on from there.
+	// The selection stayed on a.txt's last hunk: ]c goes on from there.
 	handle_event(app, Key.Changes)
 	key(app, "]c")
-	peeking(t, app, "src/a.txt:NEW A", len(app.tabs), len(app.jumps))
+	peeking(t, app, "src/b.txt:B3", len(app.tabs), len(app.jumps))
 	handle_event(app, Key.Enter)
 	testing.expect_value(t, app.mode, Mode.Normal)
-	testing.expect_value(t, shown(app), "src/a.txt:NEW A")
+	testing.expect_value(t, shown(app), "src/b.txt:B3")
 	handle_event(app, Key.Ctrl_O)
 	testing.expect_value(t, shown(app), "src/a.txt:CHANGED 20")
 
 	// Another panel from the sidebar: the peek stays, as a visit, and the list starts there.
 	handle_event(app, Key.Changes)
-	key(app, "[c")
+	key(app, "[c[c[c")
 	peeking(t, app, "notes.md:STAGED", len(app.tabs), len(app.jumps))
 	handle_event(app, Key.Files)
 	testing.expect_value(t, app.mode, Mode.Picker)

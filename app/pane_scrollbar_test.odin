@@ -44,7 +44,7 @@ done
 } | git fast-import --quiet
 git reset -q --hard
 i=1; while [ $i -le 40 ]; do mkdir -p "d$i"; printf 'n\n' > "d$i/new_file_$i.txt"; i=$((i + 1)); done
-printf 'two\n' >> a.txt
+i=1; while [ $i -le 200 ]; do echo "two $i"; i=$((i + 1)); done >> a.txt # a long diff: shown with the sidebar, it has a scroll bar too
 `
 
 @(test)
@@ -193,7 +193,9 @@ test_pane_scrollbar :: proc(t: ^testing.T) {
 	testing.expect_value(t, st.layout.sbar[3], c.view_rows * LH)
 	testing.expect(t, st.layout.sbar[1] + st.layout.sbar[3] <= st.layout.pane[3])
 
-	// A narrow window: the sidebar covers the code; its bar wins over the code's.
+	// A narrow window: the sidebar covers the code; its bar wins over the code's. The
+	// reader shows the selected file's diff (read first).
+	testing.expect(t, wait(app, proc(app: ^nav.App) -> bool {return len(app.diff.jobs) == 0 && !app.changes.peek.pending}))
 	relayout(st, 60 * CW, H)
 	l = st.layout
 	testing.expect(t, l.code_r == l.w && l.vbar[2] > 0 && l.sbar[2] > 0)

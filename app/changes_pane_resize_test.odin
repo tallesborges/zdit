@@ -51,7 +51,7 @@ git config commit.gpgsign false
 i=1; while [ $i -le 300 ]; do echo "line $i"; i=$((i+1)); done > long.txt
 printf 'one\n' > a.txt
 git add -A && git commit -q -m base
-printf 'two\n' >> a.txt
+i=1; while [ $i -le 200 ]; do echo "two $i"; i=$((i+1)); done >> a.txt # a long diff: shown with the sidebar, it has a scroll bar too
 `
 	state, out, errout, perr := nav.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
 	if !testing.expectf(t, perr == nil && state.exit_code == 0, "setup: %s%s", string(out), string(errout)) {
@@ -76,7 +76,7 @@ printf 'two\n' >> a.txt
 	relayout :: proc(st: ^State) {st.layout = layout(&st.app, &st.r.gc, st.px_w, st.px_h)}
 	nav.handle_event(app, nav.Key.Changes)
 	start = time.tick_now()
-	for (app.changes.result == nil || app.changes.job != nil) && time.duration_seconds(time.tick_since(start)) < 10 {
+	for (app.changes.result == nil || app.changes.job != nil || len(app.diff.jobs) > 0) && time.duration_seconds(time.tick_since(start)) < 10 {
 		nav.app_tick(app)
 		time.sleep(time.Millisecond)
 	}

@@ -250,6 +250,7 @@ app_tick :: proc(app: ^App) -> bool {
 	hl_changed |= prs_poll(app)
 	hl_changed |= branches_poll(app)
 	hl_changed |= diff_views_poll(app)
+	hl_changed |= changes_peek_follow(app, passive = true) // a Git read moved the sidebar's selection
 	hl_changed |= review_poll(app)
 	hl_changed |= symbols_poll(app)
 	hl_changed |= psym_poll(app)

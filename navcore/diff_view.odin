@@ -363,25 +363,7 @@ diff_view_open_change :: proc(app: ^App, file: Change_File, hunk: ^Change_Hunk) 
 		set_message(app, "%s: merge conflicts; no diff view", file.path)
 		return
 	}
-	src := Diff_Source{section = file.section, path = file.path, local = true}
-	if file.old_path != file.path {
-		src.old_path = file.old_path
-	}
-	key := diff_view_key(src)
-	defer delete(key)
-	v, found := app.diff.views[key]
-	if !found {
-		title: string
-		switch {
-		case file.section == .Staged:
-			title = "staged: HEAD → index"
-		case file.section == .Unstaged:
-			title = "unstaged: index → working tree"
-		case:
-			title = "untracked: a new file"
-		}
-		v = diff_view_new(app, key, fmt.tprintf("%s @%s", file.path, section_word(file.section)), title, src)
-	}
+	v, _ := diff_view_change(app, file)
 	v.has_want = hunk != nil
 	if hunk != nil {
 		v.want = {hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count}
@@ -391,6 +373,31 @@ diff_view_open_change :: proc(app: ^App, file: Change_File, hunk: ^Change_Hunk) 
 	if !v.loaded {
 		set_message(app, "%s: reading the diff…", file.path)
 	}
+}
+
+// The diff view of a changed file of the Git sidebar, made (`made`) when it has none.
+@(private)
+diff_view_change :: proc(app: ^App, file: Change_File) -> (v: ^Diff_View, made: bool) {
+	src := Diff_Source{section = file.section, path = file.path, local = true}
+	if file.old_path != file.path {
+		src.old_path = file.old_path
+	}
+	key := diff_view_key(src)
+	defer delete(key)
+	found: bool
+	if v, found = app.diff.views[key]; found {
+		return v, false
+	}
+	title: string
+	switch {
+	case file.section == .Staged:
+		title = "staged: HEAD → index"
+	case file.section == .Unstaged:
+		title = "unstaged: index → working tree"
+	case:
+		title = "untracked: a new file"
+	}
+	return diff_view_new(app, key, fmt.tprintf("%s @%s", file.path, section_word(file.section)), title, src), true
 }
 
 // A new view under `key` (copied), with `doc_path` as its reader path and `title` on its
@@ -1039,26 +1046,45 @@ diff_views_stop :: proc(app: ^App) {
 	}
 	delete(app.diff.jobs)
 	for _, v in app.diff.views {
-		diff_data_destroy(&v.data)
-		doc_destroy(v.doc)
-		delete(v.rows)
-		delete(v.open)
-		diff_comments_free(v)
-		delete(v.comments)
-		for l in v.header {
-			delete(l)
-		}
-		delete(v.header)
-		delete(v.key)
-		delete(v.title)
-		delete(v.src.path)
-		delete(v.src.old_path)
-		delete(v.src.base)
-		delete(v.src.head)
-		free(v)
+		diff_view_free(v)
 	}
 	delete(app.diff.views)
 	app.diff = {}
+}
+
+@(private)
+diff_view_free :: proc(v: ^Diff_View) {
+	diff_data_destroy(&v.data)
+	if v.doc != nil {
+		doc_destroy(v.doc)
+	}
+	delete(v.rows)
+	delete(v.open)
+	diff_comments_free(v)
+	delete(v.comments)
+	for l in v.header {
+		delete(l)
+	}
+	delete(v.header)
+	delete(v.key)
+	delete(v.title)
+	delete(v.src.path)
+	delete(v.src.old_path)
+	delete(v.src.base)
+	delete(v.src.head)
+	free(v)
+}
+
+// Forgets view `v`, made for a sidebar peek only: the caller checks that it is not a
+// tab, not shown, and not in the jumps. A read still running for it is dropped.
+@(private)
+diff_view_forget :: proc(app: ^App, v: ^Diff_View) {
+	delete_key(&app.diff.views, v.key)
+	d := v.doc
+	v.doc = nil
+	d.diff = nil
+	retire_unvisited(app, d) // with the references to it; frees it
+	diff_view_free(v)
 }
 
 // ---------------------------------------------------------------- worker
