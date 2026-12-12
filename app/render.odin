@@ -449,9 +449,9 @@ build_frame :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {
 	}
 	if hint := nav.reader_link_hint(app); len(hint) > 0 {
 		// The cursor on a Markdown link: its target (a table shows only the label).
-		push_str(r, hint, x, y, C_ACCENT)
+		x += push_str(r, hint, x, y, C_ACCENT) * gc.cell_w
 	}
-	build_status_right(r, app, l, right)
+	build_status_right(r, app, l, right, x)
 }
 
 build_document :: proc(r: ^Renderer, app: ^nav.App, l: Layout) {

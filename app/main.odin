@@ -555,9 +555,16 @@ Branches: the sidebar's fourth tab (Cmd-7; Tab goes Changes, History, PRs, Branc
        Git objects (nothing is checked out), with its commits' files and diffs as
        usual; History's first row names the branch, and b (or Enter on that row) goes
        back to Branches with HEAD's history again. w opens the selected worktree, or
-       the one that has the branch checked out. / filters both parts by name or path
+       the one that has the branch checked out. The Space help shows what these keys
+       do on the selected row: on a worktree o, l, Enter, Right, and w are one line;
+       on a branch Enter shows its history and w its worktree; a row they cannot open
+       says "nothing" and why. / filters both parts by name or path
        (it stays while History shows a branch; Esc: all). r reads again. Read-only:
-       nothing is created, removed, checked out, pruned, or fetched.
+       nothing is created, removed, checked out, pruned, or fetched. Outside a PR
+       review, the status bar's right side shows what this project has checked out
+       (⎇ branch, with a linked worktree's folder name when it differs, or
+       "detached" and the commit), from the last Git changes read; it gives way to
+       the left text when the window is narrow.
 Symbols: gs lists the declarations in the current file (Tree-sitter: Rust, Go, Odin
        functions, types, impls, modules, macros, file-level constants and variables;
        Markdown headings; Bash functions; Just recipes; TypeScript and TSX classes,
