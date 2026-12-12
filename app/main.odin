@@ -427,10 +427,13 @@ Changes: a sidebar on the right lists the Git changes, read-only: Staged (index 
        HEAD), Unstaged (working tree vs index), and Untracked files, grouped by folder,
        with +added -removed lines. Cmd-0 or Ctrl-Shift-G shows it and gives it the
        keyboard (again: hides it); the button at the right of the status bar shows or
-       hides it. Drag its left edge to resize it: Changes and History share the width,
-       it stays when the sidebar is hidden and shown again (until zdit quits), and it
-       leaves at least 30 cells of code (a narrower window: the sidebar covers the
-       code). Until it is dragged the width follows the window.
+       hides it. A project folder opened (not a file or a PR review) shows it once,
+       without the keyboard, when its first Git read finds changes; Cmd-0 then gives
+       it the keyboard. Drag its left edge to resize it: Changes and History share
+       the width, it stays when the sidebar is hidden and shown again (until zdit
+       quits), and it leaves at least 30 cells of code (a narrower window: the
+       sidebar covers the code; one shown by itself does not open there). Until it
+       is dragged the width follows the window.
        j/k or arrows choose, l/h or Right/Left open and close a folder or file (an
        open file lists its hunks), Enter or a click jumps to the file or hunk in the
        working tree (a removal: the line before it) and the sidebar stays; Ctrl-O goes
@@ -1034,6 +1037,9 @@ run :: proc(opt: Options, t_main: f64) -> int {
 		nav.projects_init(&st.app, recent_projects_path())
 		if !opt.lone {
 			nav.recent_add(st.app.projects.path, root) // file-first: once its project opens
+		}
+		if !opt.lone && len(opt.file) == 0 {
+			nav.changes_auto_show_arm(&st.app) // a folder opened: its changes, when it has some
 		}
 	}
 	if !launch_open(&st.app, opt, normal) {

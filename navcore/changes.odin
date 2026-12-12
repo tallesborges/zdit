@@ -175,6 +175,8 @@ Changes :: struct {
 	mark:      Change_Mark,
 	peek:      Changes_Peek, // a hunk shown from the sidebar (changes_peek.odin)
 	q:         Side_Query, // f and / (sidebar_query.odin)
+	auto_arm:  bool, // a folder was opened: its first Git read shows the sidebar when it has changes (changes_auto_show_arm)
+	auto_fit:  bool, // shown by that read, not yet laid out: the layout hides it again when it would cover the code
 }
 
 // True while git runs for the sidebar.
@@ -239,6 +241,7 @@ changes_poll :: proc(app: ^App) -> bool {
 		delete(job.root)
 		free(job)
 		changed = true
+		changes_auto_show(app)
 		change_mark_reconcile(app)
 		inline_after_read(app)
 		diff_views_after_changes(app)

@@ -134,7 +134,7 @@ review_leave :: proc(st: ^State) {
 	if s := session_of(st, origin); s != nil {
 		session_activate(st, s)
 	} else {
-		project_open_here(st, origin)
+		project_open_here(st, origin, changes = false)
 	}
 	nav.set_message(&st.app, "left the PR #%d review; its worktree stays at %s (Cmd-Shift-O shows it again)", number, path)
 }
@@ -163,7 +163,7 @@ review_remove :: proc(st: ^State, r: nav.Prs_Request, ask: proc(title, info, yes
 		root = strings.clone(root, context.temp_allocator)
 		origin = session_of(st, root)
 		if origin == nil || origin == target {
-			project_open_here(st, root)
+			project_open_here(st, root, changes = false)
 			origin = session_of(st, root)
 		}
 		if origin == nil || origin == target {

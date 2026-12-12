@@ -21,14 +21,18 @@ layout_changes_pane :: proc(app: ^nav.App, gc: ^Glyph_Cache, l: ^Layout, rows: i
 	if !app.has_files || !app.changes.shown {
 		return
 	}
-	defer {
-		pane_mouse.laid_tab = app.changes.tab
-		pane_mouse.laid_rev, pane_mouse.laid_scroll = pane_list(app)
-	}
 	cw := gc.cell_w
 	tree_cols := l.side_cols if l.side_w > 0 else 0
 	right := l.code_r // left of the chat pane when it is open
 	cols, overlay := nav.changes_pane_cols(right / cw, tree_cols, app.changes.cols)
+	nav.changes_auto_fit(app, overlay)
+	if !app.changes.shown {
+		return // opened by itself, it would cover the code
+	}
+	defer {
+		pane_mouse.laid_tab = app.changes.tab
+		pane_mouse.laid_rev, pane_mouse.laid_scroll = pane_list(app)
+	}
 	pw := min(cols * cw + cw / 2, right)
 	l.pane = {right - pw, 0, pw, l.text_h}
 	if !overlay {

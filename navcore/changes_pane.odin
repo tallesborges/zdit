@@ -6,7 +6,9 @@ import "core:strings"
 
 // The Git changes sidebar on the right of the code. Cmd-0 or Ctrl-Shift-G shows it and
 // gives it the keyboard; pressed again from the sidebar it hides it. The button at the right of
-// the status bar shows and hides it without moving the keyboard focus.
+// the status bar shows and hides it without moving the keyboard focus. A project folder
+// opened as a new session shows it once, without the keyboard, when its first Git read
+// lists changes (changes_auto_show).
 //
 // Rows: a title per section (staged, unstaged, untracked), the changed files grouped
 // by folder (a chain of folders with nothing else in them is one row, "src/core"), and
@@ -99,6 +101,7 @@ focus_changes :: proc(app: ^App) {
 @(private)
 show_changes :: proc(app: ^App) {
 	c := &app.changes
+	c.auto_arm, c.auto_fit = false, false
 	if !c.shown {
 		c.shown = true
 		changes_refresh(app)
@@ -116,8 +119,56 @@ show_changes :: proc(app: ^App) {
 
 hide_changes :: proc(app: ^App) {
 	app.changes.shown = false
+	app.changes.auto_arm, app.changes.auto_fit = false, false
 	if app.mode == .Changes {
 		close_changes(app)
+	}
+}
+
+// A project folder was opened as a new session (not a file, not a PR review): its first
+// Git read, the one the tree or the open file starts anyway, shows the sidebar once
+// when it lists staged, unstaged, or untracked changes (changes_auto_show).
+changes_auto_show_arm :: proc(app: ^App) {
+	if app.has_files && !app.lone && app.changes.result == nil && !app.changes.shown {
+		app.changes.auto_arm = true
+	}
+}
+
+// The session is no longer shown, or the user chose otherwise: the first read shows nothing.
+changes_auto_show_disarm :: proc(app: ^App) {
+	app.changes.auto_arm = false
+}
+
+// Called when a Git read is taken. Shows the Changes tab without the keyboard: the
+// code, its cursor, and the mode stay, and no row is previewed until the sidebar gets
+// the keyboard (changes_peek_follow). A clean folder, a failed read, and later reads
+// show nothing; showing, hiding, or focusing the sidebar first cancels it.
+@(private)
+changes_auto_show :: proc(app: ^App) {
+	c := &app.changes
+	if !c.auto_arm {
+		return
+	}
+	c.auto_arm = false
+	r := c.result
+	if c.shown || r == nil || len(r.error) > 0 || len(r.files) == 0 {
+		return
+	}
+	c.shown = true
+	c.tab = .Changes
+	c.auto_fit = true
+}
+
+// The layout's answer for a sidebar shown by changes_auto_show: when it would cover the
+// code (a narrow window), it goes away again. Called once, by the first layout.
+changes_auto_fit :: proc(app: ^App, overlay: bool) {
+	c := &app.changes
+	if !c.auto_fit {
+		return
+	}
+	c.auto_fit = false
+	if overlay {
+		c.shown = false
 	}
 }
 

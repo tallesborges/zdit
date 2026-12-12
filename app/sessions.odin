@@ -101,6 +101,7 @@ session_activate :: proc(st: ^State, s: ^Session) {
 	if s == nil || s == st.sess {
 		return
 	}
+	nav.changes_auto_show_disarm(&st.app) // left before its first Git read: it shows nothing later
 	old := &st.term
 	old.drag = false
 	old.hover, old.hover_pane = .None, nil
@@ -126,8 +127,9 @@ session_activate :: proc(st: ^State, s: ^Session) {
 
 // Opens `dir` in this window: shows it when it is open here, else adds it. Records it
 // in the recent list. With `file` (relative to `dir`), that file is shown there (a new
-// project then opens it instead of its README).
-project_open_here :: proc(st: ^State, dir: string, file := "") {
+// project then opens it instead of its README). A new project opened without a file
+// shows its Git changes once when it has some (`changes`; nav.changes_auto_show_arm).
+project_open_here :: proc(st: ^State, dir: string, file := "", changes := true) {
 	if !project_launchable(st, dir) {
 		return
 	}
@@ -136,7 +138,11 @@ project_open_here :: proc(st: ^State, dir: string, file := "") {
 	if s := session_of(st, root); s != nil {
 		session_activate(st, s)
 	} else {
-		session_activate(st, session_new(st, root, readme = len(file) == 0))
+		added := session_new(st, root, readme = len(file) == 0)
+		if changes && len(file) == 0 {
+			nav.changes_auto_show_arm(&added.app)
+		}
+		session_activate(st, added)
 		nav.set_message(&st.app, "%s added to this window (%d projects): Cmd-Shift-O switches", nav.project_name(root), len(st.sessions))
 	}
 	if len(file) > 0 {
