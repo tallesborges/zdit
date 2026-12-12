@@ -950,6 +950,39 @@ branches_worktree_open :: proc(app: ^App, w: Branches_Worktree) -> bool {
 
 // ---------------------------------------------------------------- actions
 
+// What the selected row is, for the help (Key_Target): o, l, Enter, Right, and w do
+// what branches_activate and branches_open_selected_worktree do with it, in the order
+// branches_open_checked checks a worktree.
+branches_key_target :: proc(app: ^App) -> Key_Target {
+	b := &app.branches
+	if b.sel < 0 || b.sel >= len(b.rows) || !branches_selectable(b.rows[b.sel]) {
+		return .Nothing_Selected
+	}
+	r := b.rows[b.sel]
+	wt := r.index
+	if r.kind == .Branch {
+		wt = b.branches[r.index].worktree
+		if wt < 0 || wt >= len(b.worktrees) {
+			return .Branch
+		}
+	}
+	w := b.worktrees[wt]
+	on_branch := r.kind == .Branch
+	switch {
+	case w.bare && !on_branch:
+		return .Worktree_Bare
+	case w.missing:
+		return .Branch_Missing if on_branch else .Worktree_Missing
+	case w.current:
+		return .Branch_Here if on_branch else .Worktree_Here
+	case w.review > 0 && len(w.review_why) > 0:
+		return .Branch_Review_Elsewhere if on_branch else .Worktree_Review_Elsewhere
+	case w.review > 0:
+		return .Branch_Review if on_branch else .Worktree_Review
+	}
+	return .Branch_Worktree if on_branch else .Worktree
+}
+
 // Enter, o, l, or a click: a worktree is shown here; a branch's commits in History.
 branches_activate :: proc(app: ^App) {
 	b := &app.branches

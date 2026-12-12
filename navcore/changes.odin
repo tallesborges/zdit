@@ -75,6 +75,18 @@ Changes_Result :: struct {
 	truncated:   bool, // stopped at a limit; some changes are not listed
 	took_ms:     f64,
 	body_bytes:  int, // bytes kept in hunk bodies
+	head:        Git_Head, // what is checked out where the project is
+}
+
+// The checkout of the project's worktree, read with the changes (changes_collect): its
+// HEAD file, so no Git command more. ok is false outside Git, or when HEAD names no
+// branch file (a reftable repository).
+Git_Head :: struct {
+	branch:   string, // the checked-out branch's short name; "" when detached
+	oid:      string, // detached: the commit
+	worktree: string, // a linked worktree: its folder's name; "" for the main one
+	git_dir:  string, // the worktree's Git folder, where HEAD is (absolute); "" outside Git
+	ok:       bool,
 }
 
 MAX_CHANGE_FILES :: 5000
@@ -200,7 +212,9 @@ changes_refresh :: proc(app: ^App) {
 @(private)
 changes_poll :: proc(app: ^App) -> bool {
 	c := &app.changes
-	if sync.atomic_exchange(&app.watcher.git_changed, false) {
+	git_changed := sync.atomic_exchange(&app.watcher.git_changed, false)
+	head_changed := sync.atomic_exchange(&app.head_watch.changed, false)
+	if git_changed || head_changed {
 		c.dirty = true
 		app.history.dirty = true // HEAD or a branch may have moved
 		app.branches.dirty = true
@@ -221,6 +235,7 @@ changes_poll :: proc(app: ^App) -> bool {
 		changes_build_rows(app, old)
 		changes_index_paths(c)
 		changes_result_destroy(old)
+		changes_watch_head(app)
 		delete(job.root)
 		free(job)
 		changed = true
@@ -237,6 +252,30 @@ changes_poll :: proc(app: ^App) -> bool {
 		changes_refresh(app)
 	}
 	return changed
+}
+
+// Watches the worktree's HEAD file when the folder's watcher does not see it as
+// .git/HEAD: a linked worktree, or a project at a subfolder (Head_Watch). A change of
+// HEAD alone (git switch -c on the same commit) then reads the changes again, and with
+// them the checkout (Git_Head).
+@(private)
+changes_watch_head :: proc(app: ^App) {
+	dir := ""
+	if r := app.changes.result; r != nil && app.watch_started && !app.lone && len(app.watcher.prefix) > 0 {
+		if g := r.head.git_dir; len(g) > 0 && g != strings.concatenate({app.watcher.prefix, ".git"}, context.temp_allocator) {
+			dir = g
+		}
+	}
+	started := dir != app.head_watch.dir && len(dir) > 0
+	head_watch_set(&app.head_watch, dir, app.hl.notify)
+	if started {
+		// HEAD may have changed while git ran, before the watch began: one file read.
+		r := app.changes.result
+		now := read_git_head(dir, "", "", context.temp_allocator)
+		if now.ok != r.head.ok || now.branch != r.head.branch || now.oid != r.head.oid {
+			sync.atomic_store(&app.head_watch.changed, true)
+		}
+	}
 }
 
 // Whether the Git changes must be kept fresh: the sidebar is shown, ]c used them, a file
@@ -534,7 +573,7 @@ changes_collect :: proc(job: ^Changes_Job, root: string, r: ^Changes_Result) {
 	append(&cmds[1], "diff")
 	append(&cmds[1], ..DIFF_ARGS)
 	append(&cmds[2], "ls-files", "-z", "--others", "--exclude-standard")
-	append(&cmds[3], "rev-parse", "--show-prefix")
+	append(&cmds[3], "rev-parse", "--show-prefix", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel")
 	// Started together: starting git took about 100 ms each on macOS (the /usr/bin/git shim).
 	for &c, i in cmds {
 		git_start(job, i, root, c[:])
@@ -557,10 +596,14 @@ changes_collect :: proc(job: ^Changes_Job, root: string, r: ^Changes_Result) {
 	}
 	staged, unstaged, others := outs[0], outs[1], outs[2]
 	// The opened folder inside the repository ("sub/"): conflict diffs name paths from the top.
-	prefix := strings.trim_right(string(outs[3]), "\n") if oks[3] else ""
+	where_ := strings.split(string(outs[3]), "\n", context.temp_allocator) if oks[3] else nil
+	prefix := where_[0] if len(where_) > 0 else ""
 	r.truncated = cuts[0] || cuts[1] || cuts[2]
 
 	context.allocator = arena
+	if len(where_) >= 4 {
+		r.head = read_git_head(where_[1], where_[2], where_[3])
+	}
 	parse_diff(r, .Staged, string(staged), prefix)
 	parse_diff(r, .Unstaged, string(unstaged), prefix)
 	if !oks[2] {
@@ -578,6 +621,44 @@ changes_collect :: proc(job: ^Changes_Job, root: string, r: ^Changes_Result) {
 		}
 	}
 	changes_finish(r, root)
+}
+
+// The checkout from the HEAD file of `git_dir` (copied with context.allocator); a
+// worktree is linked when its Git folder is not the common one.
+@(private)
+read_git_head :: proc(git_dir, common_dir, top: string, allocator := context.allocator) -> (h: Git_Head) {
+	context.allocator = allocator
+	h.git_dir = strings.clone(git_dir)
+	data, err := os.read_entire_file(join_path(git_dir, "HEAD"), context.temp_allocator)
+	if err != nil {
+		return
+	}
+	s := strings.trim_space(string(data))
+	if strings.has_prefix(s, "ref: refs/heads/") {
+		ref := s[len("ref: refs/heads/"):]
+		if ref == ".invalid" {
+			return // reftable: HEAD lives in the tables
+		}
+		h.branch = strings.clone(ref)
+	} else if review_oid_ok(s) {
+		h.oid = strings.clone(s)
+	} else {
+		return
+	}
+	if git_dir != common_dir {
+		h.worktree = strings.clone(project_name(top))
+	}
+	h.ok = true
+	return
+}
+
+// What the project has checked out, from the last changes read (Git_Head); ok is false
+// before it, outside Git, or when it could not be read.
+git_head :: proc(app: ^App) -> Git_Head {
+	if r := app.changes.result; r != nil {
+		return r.head
+	}
+	return {}
 }
 
 // Sets the jump lines, `exists`, `also`, and the per-section counts.

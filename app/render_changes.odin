@@ -650,9 +650,10 @@ build_pane_header :: proc(r: ^Renderer, app: ^nav.App, row: nav.Change_Row, x, r
 	}
 }
 
-// The right end of the status bar, over anything the left text drew there: the line
-// and column indicator `right`, then the ZDX chat and Git changes buttons.
-build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string) {
+// The right end of the status bar, over anything the left text drew there: the active
+// checkout (from `left_end` on, when it fits; checkout_label), the line and column
+// indicator `right`, then the ZDX chat and Git changes buttons. left_end < 0: no checkout.
+build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string, left_end := -1) {
 	gc := &r.gc
 	y := l.text_h
 	bx, _, bw, _ := changes_button(app, gc, l)
@@ -669,9 +670,18 @@ build_status_right :: proc(r: ^Renderer, app: ^nav.App, l: Layout, right: string
 	if badge_w == 0 || bstart < l.w / 3 {
 		badge, newer, bstart = "", "", start
 	}
-	if bw > 0 || len(right) > 0 || len(badge) > 0 {
-		cover := max(bstart - gc.cell_w, 0)
+	// Outside a review (the badge says which one), the branch or commit checked out
+	// here, only where the left text leaves room for it.
+	head, hstart := status_checkout(app, gc, bstart, left_end)
+	if len(badge) > 0 {
+		head, hstart = "", bstart
+	}
+	if bw > 0 || len(right) > 0 || len(badge) > 0 || len(head) > 0 {
+		cover := max(hstart - gc.cell_w, 0)
 		push_rect(r, cover, y, l.w - cover, l.h - y, C_STATUS)
+	}
+	if len(head) > 0 {
+		push_ui_str(r, head, hstart, y, C_DIM)
 	}
 	if len(badge) > 0 {
 		pad := gc.cell_w / 2
@@ -750,4 +760,37 @@ review_badge :: proc(app: ^nav.App) -> (badge, newer: string) {
 		newer = fmt.tprintf("newer head %s", nav.prs_short(rv.remote_head))
 	}
 	return
+}
+
+// The status bar's active checkout and where it starts, left of `end` (the review
+// badge or the line and column) and after `left_end` (the left text): "" and `end`
+// in a PR review session, when it does not fit, or with left_end < 0.
+status_checkout :: proc(app: ^nav.App, gc: ^Glyph_Cache, end, left_end: int) -> (label: string, start: int) {
+	if app.prs.review.on || left_end < 0 {
+		return "", end
+	}
+	label = checkout_label(app)
+	if len(label) == 0 {
+		return "", end
+	}
+	start = end - ui_width(gc, label) - 2 * gc.cell_w
+	if start < left_end + gc.cell_w {
+		return "", end
+	}
+	return
+}
+
+// The status bar's active checkout: "⎇ main", with the folder of a linked worktree when
+// its name is not the branch's ("⎇ main · wt-a"), or "⎇ detached a1b2c3d"; "" before the
+// first Git read, outside Git, or when HEAD could not be read.
+checkout_label :: proc(app: ^nav.App) -> string {
+	h := nav.git_head(app)
+	if !h.ok {
+		return ""
+	}
+	what := h.branch if len(h.branch) > 0 else fmt.tprintf("detached %s", nav.prs_short(h.oid))
+	if len(h.worktree) > 0 && h.worktree != h.branch {
+		return fmt.tprintf("⎇ %s · %s", what, h.worktree)
+	}
+	return fmt.tprintf("⎇ %s", what)
 }

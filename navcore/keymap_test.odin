@@ -49,7 +49,12 @@ is_chord :: proc(k: string) -> bool {
 // thing per view, and a global shortcut one thing everywhere.
 @(test)
 test_keymap_table_rules :: proc(t: ^testing.T) {
-	seen := make(map[string]Key_Contexts, 64, context.temp_allocator)
+	Seen :: struct {
+		key: string,
+		ctx: Key_Contexts,
+		on:  Key_Targets,
+	}
+	seen := make([dynamic]Seen, context.temp_allocator)
 	globals := make(map[string]bool, 32, context.temp_allocator)
 	for &b, i in BINDINGS {
 		testing.expectf(t, len(b.does) > 0 && b.ctx != {}, "binding %d: no text or no view", i)
@@ -88,10 +93,13 @@ test_keymap_table_rules :: proc(t: ^testing.T) {
 			case:
 				testing.expectf(t, false, "%q: not a key the table knows", k)
 			}
-			if prev, ok := seen[k]; ok {
-				testing.expectf(t, prev & b.ctx == {}, "%s: two meanings in one view", k)
+			// Lines for different selected rows (Binding.on) may share a key.
+			for prev in seen {
+				if prev.key == k {
+					testing.expectf(t, prev.ctx & b.ctx == {} || (prev.on != {} && b.on != {} && prev.on & b.on == {}), "%s: two meanings in one view", k)
+				}
 			}
-			seen[k] = seen[k] + b.ctx
+			append(&seen, Seen{k, b.ctx, b.on})
 		}
 	}
 	// Space is a prefix only where there is no text entry.
@@ -99,6 +107,23 @@ test_keymap_table_rules :: proc(t: ^testing.T) {
 		for &b in BINDINGS {
 			testing.expectf(t, b.text == .None || c not_in b.ctx, "%v: text entry in a Space view", c)
 		}
+	}
+	// A key with lines for selected rows has one line for every row the view can have.
+	for target in Key_Target.Nothing_Selected ..= Key_Target.Branch_Review_Elsewhere {
+		for c in ([]Key_Context{.Branches, .Branches_Filter}) {
+			for k in ([]string{"o", "l", "Enter", "Right", "w"}) {
+				n := 0
+				for &b in BINDINGS {
+					if c in b.ctx && !b.chat && binding_for(&b, target) && slice.contains(b.keys, k) {
+						n += 1
+					}
+				}
+				testing.expectf(t, n == 1, "%v, %v: %s has %d lines", c, target, k, n)
+			}
+		}
+	}
+	for &b in BINDINGS {
+		testing.expectf(t, b.on == {} || (.None not_in b.on && b.ctx <= BRANCHES_TAB), "%s: lines for selected rows outside the Branches tab", b.does)
 	}
 }
 
@@ -1531,10 +1556,10 @@ test_keys_screen :: proc(t: ^testing.T) {
 
 // The bindings of `ctx`, as the Space overview and the Cmd-/ list order them.
 @(private = "file")
-sheet_of :: proc(ctx: Key_Context) -> []int {
+sheet_of :: proc(ctx: Key_Context, target := Key_Target.None) -> []int {
 	rows := make([dynamic]int, context.temp_allocator)
 	for &b, i in BINDINGS {
-		if ctx in b.ctx {
+		if ctx in b.ctx && (b.on == {} || target in b.on) {
 			append(&rows, i)
 		}
 	}
@@ -1559,18 +1584,20 @@ test_keymap_groups :: proc(t: ^testing.T) {
 		testing.expectf(t, len(KEY_GROUP_NAMES[g]) > 0 && len(KEY_GROUP_ALSO[g]) > 0, "group %v: no name or words", g)
 	}
 	for ctx in Key_Context {
-		rows := sheet_of(ctx)
-		for k in 1 ..< len(rows) {
-			testing.expectf(t, BINDINGS[rows[k - 1]].group <= BINDINGS[rows[k]].group, "%v: groups out of order", ctx)
-		}
-		for a in 0 ..< len(rows) {
-			for b in a + 1 ..< len(rows) {
-				x, y := &BINDINGS[rows[a]], &BINDINGS[rows[b]]
-				if x.group != y.group || x.does != y.does {
-					continue
-				}
-				for m in a + 1 ..< b {
-					testing.expectf(t, BINDINGS[rows[m]].does == x.does, "%v: %q and its alias are apart", ctx, x.does)
+		for target in Key_Target {
+			rows := sheet_of(ctx, target)
+			for k in 1 ..< len(rows) {
+				testing.expectf(t, BINDINGS[rows[k - 1]].group <= BINDINGS[rows[k]].group, "%v: groups out of order", ctx)
+			}
+			for a in 0 ..< len(rows) {
+				for b in a + 1 ..< len(rows) {
+					x, y := &BINDINGS[rows[a]], &BINDINGS[rows[b]]
+					if x.group != y.group || x.does != y.does {
+						continue
+					}
+					for m in a + 1 ..< b {
+						testing.expectf(t, BINDINGS[rows[m]].does == x.does, "%v: %q and its alias are apart", ctx, x.does)
+					}
 				}
 			}
 		}
@@ -1625,10 +1652,19 @@ test_keys_screen_groups :: proc(t: ^testing.T) {
 	defer app_destroy(&app)
 	ks := &app.keys
 	for ctx in Key_Context {
+		// The Branches tab's part lists the lines for its selected row: a worktree here.
 		ks.ctx = ctx
+		ks.target = key_target(&app, ctx)
+		if ctx in BRANCHES_TAB {
+			ks.target = .Worktree
+		}
 		clear(&ks.query)
 		keys_refilter(&app)
-		testing.expectf(t, ks.here + ks.others == len(BINDINGS), "%v: %d + %d keys", ctx, ks.here, ks.others)
+		other_rows := 0
+		for &b in BINDINGS {
+			other_rows += 1 if ctx in b.ctx && !binding_for(&b, ks.target) else 0
+		}
+		testing.expectf(t, ks.here + ks.others + other_rows == len(BINDINGS), "%v: %d + %d keys", ctx, ks.here, ks.others)
 		here := make([dynamic]int, context.temp_allocator)
 		others := make([dynamic]int, context.temp_allocator)
 		heads := make(map[Key_Group]int, 16, context.temp_allocator)
@@ -1647,7 +1683,7 @@ test_keys_screen_groups :: proc(t: ^testing.T) {
 		for g, n in heads {
 			testing.expectf(t, n <= 2, "%v: %v heading %d times", ctx, g, n) // once per part
 		}
-		testing.expectf(t, slice.equal(here[:], sheet_of(ctx)), "%v: the view's keys differ from its sheet", ctx)
+		testing.expectf(t, slice.equal(here[:], sheet_of(ctx, ks.target)), "%v: the view's keys differ from its sheet", ctx)
 		rest := make([dynamic]int, context.temp_allocator)
 		for &b, i in BINDINGS {
 			if ctx not_in b.ctx {

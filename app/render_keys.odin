@@ -75,8 +75,8 @@ Sheet_Plan :: struct {
 }
 
 // Widest keys a column gets; longer ones end with "…" (the hint's texts are short
-// already: navcore.overview_does).
-SHEET_KEY_MAX :: 20
+// already: navcore.overview_does). The Branches tab's "o, l, Enter, Right, w" fits.
+SHEET_KEY_MAX :: 21
 // Cells between columns.
 SHEET_GAP :: 4
 
