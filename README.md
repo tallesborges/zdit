@@ -1,75 +1,49 @@
 # zdit
 
-zdit is a code navigator for macOS. You use it mostly with the keyboard, with keys like Vim's. It can also do small edits.
+![zdit: Fast, keyboard-first editing for macOS](docs/assets/hero.png)
 
-It is written in Odin and uses AppKit, Core Text, and Metal.
+zdit is a native macOS editor for reading code, making small edits, and reviewing changes with Vim-style keys. Open a single file without scanning the project first.
 
-## What it does
+![A Go function and its callers in the references list](docs/assets/demo.png)
 
-- Shows a folder as a file tree and the open file with syntax colors (Tree-sitter).
-- Finds files by name, text in all files, and declarations in a file or in the project.
-- Goes to a declaration and lists the uses of a name (`gd`, `gr`).
-- Shows Git changes in a sidebar, the commit history, and change marks next to the code.
-- Has a terminal panel (libghostty) and a chat pane for the ZDX agent.
-- Keeps several projects in one window.
-- Edits the open file in Insert mode. zdit writes the file only when you push Cmd-S.
+## Quickstart
 
-## Requirements
-
-- macOS 13 or later.
-- `odin`, `clang` (Xcode command line tools), and `git`.
-- For the terminal panel: `mise` (for Zig 0.15.2) and Xcode.
-- For text search in all files: `rg` (ripgrep).
-
-The first build gets the pinned Tree-sitter grammars and builds the pinned libghostty. This can take about 15 minutes.
-
-## Build and install
+You need macOS, full Xcode, Git, Odin, and mise. Install ripgrep (`rg`) for project search. The first build downloads dependencies and can take about 15 minutes.
 
 ```sh
-./build.sh            # optimized build at build/zdit
-./build.sh test       # run the tests
-./build.sh install    # copy to ~/.local/bin/zdit and make /Applications/zdit.app
+git clone https://github.com/tallesborges/zdit.git
+cd zdit
+./build.sh
+./build/zdit .
 ```
 
-`build.sh` gives all the commands and the options for app signing.
+Press `Space f`, type `app/main.odin`, then press `Enter`. Use `gs` to list declarations.
 
-## Open a folder
+## Everyday work
 
-```sh
-zdit                              # the current folder
-zdit ~/code/my-project            # a folder
-zdit ~/Downloads/notes.md         # a file alone (its project when a command needs it)
-zdit ~/code/my-project src/app.c  # a folder and a file in it
-zdit . src/app.c --line 42        # a file at line 42
-```
+- Search for files, text, or declarations across a project.
+- Find declarations (`gd`) and uses (`gr`) in the current file.
+- Inspect Git changes and commit history beside your code.
+- Review GitHub pull requests in separate worktrees with `gh`.
+- Open the terminal with `Cmd-J`.
+- Attach code to ZDX chat with `Cmd-L`.
 
-When you do not give a file, zdit shows the `README.md` of the folder (else `readme.md`). When the folder does not have one, zdit shows the file tree.
+Press `i` to edit and `Esc` to stop. Only `Cmd-S` saves your edits. `Cmd-/` lists shortcuts.
 
-The macOS app opens the last project that you used. If that folder is gone, it opens your home folder.
+## Benchmarks
 
-A file that you open with zdit from Finder (or with `zdit <file>`) opens in a new window, with only that file and no tree. zdit reads its project (the Git project of the file, else its folder) only when you use a command that needs it, such as Cmd-B or Space f; the file, its cursor, and its unsaved edits stay. Each file gets its own window, also when it is already open in another one. The app can open text and source files, but it is not their default app until you choose it in Finder (Get Info, Open with, Change All).
+Opening the VS Code 1.148.0 source tree (21,627 tracked files) on the same M2 Max MacBook Pro. Medians of five warm runs after one warm-up:
 
-## First keys
+| Metric | zdit `18effcf` | Zed 1.30.2 |
+|---|---:|---:|
+| First visible window | 0.18 s | 0.29 s |
+| Time until CPU settled | 0.20 s | 0.97 s |
+| Peak memory footprint | 123 MiB | 183 MiB |
 
-| Key | Action |
-| --- | --- |
-| Space f | Find a file by name |
-| Ctrl-Shift-F | Find text in all files |
-| gs | Declarations in this file |
-| gd / gr | Go to the declaration / list the uses |
-| vaf / vac / vaa | Select the function / class / argument around the cursor (`i`: only the inside) |
-| viw / vi" / vi( | Select the word / the string / inside the brackets (also `'` `` ` `` `[` `{`) |
-| S | Select a syntax node by its label |
-| Option-Up / Option-Down | Select a larger syntax node / go back a step |
-| Ctrl-O | Go back |
-| Cmd-B | Show or hide the file tree |
-| Cmd-0 | Git changes |
-| Cmd-J | Terminal |
-| Cmd-L | ZDX chat (start the engine first: `zdx service start engine`) |
-| Cmd-Option-N | Projects |
-| Cmd-P | All commands |
-| Cmd-/ | All keys |
-| i, then Esc | Start and stop Insert mode |
-| Cmd-S | Save the file |
+The editors do different work at launch. A quiet CPU does not mean every feature is ready. zdit indexes project symbols on demand, not at startup.
 
-For all keys and options, run `zdit --help`.
+## Docs
+
+- [Usage](docs/usage.md): Open projects and files, learn the keys, and connect ZDX.
+- [Development](docs/development.md): Build, test, install, and sign the Mac app.
+- [Benchmarks](docs/benchmarks.md): Method, samples, and full results.
