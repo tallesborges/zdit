@@ -1,5 +1,7 @@
 build/
 *.png
 !app/icon.png
+!docs/assets/hero.png
+!docs/assets/demo.png
 third_party/
 syntax/languages_gen.odin
